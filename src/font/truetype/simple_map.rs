@@ -1,4 +1,4 @@
-//! Simple TrueType character mapping (ISO 32000-1 9.6.6.4, ADR 0047).
+//! Simple TrueType character mapping (ISO 32000-1 9.6.6.4, ADRs 0047 and 0048).
 
 use std::collections::BTreeMap;
 
@@ -31,38 +31,70 @@ pub(super) fn gids(
     Ok(gids)
 }
 
+pub(super) fn direct_gids(tables: &Tables<'_>) -> Result<[u16; 256]> {
+    let directory = CmapDirectory::read(tables.required(b"cmap")?)?;
+    let (cmap, base) = if let Some(windows) = directory.get(3, 0)? {
+        let base = windows.symbol_base()?;
+        (windows, base)
+    } else if let Some(macintosh) = directory.get(1, 0)? {
+        (macintosh, 0)
+    } else {
+        return Err(Error::new(
+            "unsupported direct TrueType cmap: expected (3,0) or (1,0)",
+        ));
+    };
+    Ok(std::array::from_fn(|byte| cmap.gid(base | byte as u16)))
+}
+
 type ToCode = fn(&str) -> Option<u16>;
 
 fn selected_cmap(table: &[u8]) -> Result<(Cmap<'_>, ToCode)> {
-    if u16_at(table, 0)? != 0 {
-        return Err(bad("cmap version"));
+    let directory = CmapDirectory::read(table)?;
+    if let Some(microsoft) = directory.get(3, 1)? {
+        return Ok((microsoft, unicode));
     }
-    let num_records = usize::from(u16_at(table, 2)?);
-    let directory_end = 4 + num_records * 8;
-    let directory = table
-        .get(4..directory_end)
-        .ok_or_else(|| bad("truncated cmap directory"))?;
-    for (platform_encoding, to_code) in [
-        ([0, 3, 0, 1], unicode as ToCode),
-        ([0, 1, 0, 0], mac_os_code as ToCode),
-    ] {
-        if let Some(record) = directory
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .find(|record| record[..4] == platform_encoding)
-        {
-            let offset = u32_at(record, 4)? as usize;
-            let tail = table
-                .get(offset..)
-                .filter(|_| offset >= directory_end)
-                .ok_or_else(|| bad("cmap subtable offset"))?;
-            return Ok((Cmap::read(tail)?, to_code));
-        }
+    if let Some(macintosh) = directory.get(1, 0)? {
+        return Ok((macintosh, mac_os_code));
     }
     Err(Error::new(
         "unsupported simple TrueType cmap: expected (3,1) or (1,0)",
     ))
+}
+
+struct CmapDirectory<'a> {
+    table: &'a [u8],
+    records: &'a [[u8; 8]],
+}
+
+impl<'a> CmapDirectory<'a> {
+    fn read(table: &'a [u8]) -> Result<Self> {
+        if u16_at(table, 0)? != 0 {
+            return Err(bad("cmap version"));
+        }
+        let num_records = usize::from(u16_at(table, 2)?);
+        let directory = table
+            .get(4..4 + num_records * 8)
+            .ok_or_else(|| bad("truncated cmap directory"))?;
+        Ok(Self {
+            table,
+            records: directory.as_chunks::<8>().0,
+        })
+    }
+
+    fn get(&self, platform: u16, encoding: u16) -> Result<Option<Cmap<'a>>> {
+        let Some(record) = self.records.iter().find(|record| {
+            record[..2] == platform.to_be_bytes() && record[2..4] == encoding.to_be_bytes()
+        }) else {
+            return Ok(None);
+        };
+        let offset = u32_at(record, 4)? as usize;
+        let tail = self
+            .table
+            .get(offset..)
+            .filter(|_| offset >= 4 + self.records.len() * 8)
+            .ok_or_else(|| bad("cmap subtable offset"))?;
+        Ok(Some(Cmap::read(tail)?))
+    }
 }
 
 enum Cmap<'a> {
@@ -137,6 +169,30 @@ impl<'a> Cmap<'a> {
                 }
             }
         }
+    }
+
+    fn symbol_base(&self) -> Result<u16> {
+        let (start, len, segments): (u16, usize, &[CmapSegment<'_>]) = match self {
+            Self::Bytes(_) => return Ok(0),
+            Self::Trimmed { first, glyphs } => (*first, glyphs.len() / 2, &[]),
+            Self::Segments(segments) => (0, 0, segments),
+        };
+        // Only nonzero mappings establish the window, regardless of subtable
+        // spans that include zero entries or the format 4 terminator.
+        let mut bases = (0..len)
+            .map(|i| start + i as u16)
+            .chain(
+                segments
+                    .iter()
+                    .flat_map(|segment| segment.start..=segment.end),
+            )
+            .filter(|&code| self.gid(code) != 0)
+            .map(|code| code & 0xff00);
+        let base = bases.next().unwrap_or(0);
+        if matches!(base, 0 | 0xf000 | 0xf100 | 0xf200) && bases.all(|other| other == base) {
+            return Ok(base);
+        }
+        Err(bad("invalid Windows Symbol cmap range"))
     }
 }
 

@@ -1,6 +1,6 @@
 # ADR 0048: 単純 TrueType のシンボル用の文字コードを読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

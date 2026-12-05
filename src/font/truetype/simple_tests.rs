@@ -169,3 +169,125 @@ fn adr0047_i3_rejects_invalid_tables_before_rendering() {
     let data = simple_font(3, cmap(&[(3, 1, format0(&[]))]), Some(post));
     assert!(TrueType::parse_simple(&data, SimpleEncoding::WinAnsi).is_err());
 }
+
+fn format4_pair(mappings: [(u16, u16); 2]) -> Vec<u8> {
+    let [(a, a_gid), (b, b_gid)] = mappings;
+    // Three segments, each with identical start and end, including FFFF.
+    words(&[
+        4,
+        40,
+        0,
+        6,
+        4,
+        1,
+        2,
+        a,
+        b,
+        0xffff,
+        0,
+        a,
+        b,
+        0xffff,
+        a_gid.wrapping_sub(a),
+        b_gid.wrapping_sub(b),
+        1,
+        0,
+        0,
+        0,
+    ])
+}
+
+#[test]
+fn adr0048_i1_selects_each_windows_symbol_range_in_preference_to_macintosh() {
+    for base in [0, 0xf000, 0xf100, 0xf200] {
+        let windows = match base {
+            0 => format0(&[(0x00, 1), (0xff, 2)]),
+            0xf000 => format4_pair([(base, 1), (base + 0xff, 2)]),
+            _ => {
+                let mut gids = [0; 256];
+                gids[0] = 1;
+                gids[255] = 2;
+                format6(base, &gids)
+            }
+        };
+        let data = simple_font(
+            4,
+            cmap(&[(1, 0, format0(&[(0x00, 3), (0x20, 3)])), (3, 0, windows)]),
+            None,
+        );
+        let (_, gids) = TrueType::parse_simple_direct(&data).unwrap();
+        assert_eq!(gids[0], 1, "high byte {base:#06x}");
+        assert_eq!(gids[0xff], 2, "high byte {base:#06x}");
+        assert!(gids[1..255].iter().all(|&gid| gid == 0));
+    }
+}
+
+#[test]
+fn adr0048_i1_uses_macintosh_bytes_directly_when_windows_symbol_is_absent() {
+    let data = simple_font(
+        4,
+        cmap(&[
+            (3, 1, format0(&[(b'A', 3)])),
+            (1, 0, format0(&[(0x00, 1), (0xff, 2)])),
+        ]),
+        // A glyph supplied only through post must not fill an unmapped byte.
+        Some(post2(&[0, 36, 0, 0], &[])),
+    );
+    let (_, gids) = TrueType::parse_simple_direct(&data).unwrap();
+    assert_eq!(gids[0], 1);
+    assert_eq!(gids[0xff], 2);
+    assert!(gids[1..255].iter().all(|&gid| gid == 0));
+}
+
+#[test]
+fn adr0048_i1_an_empty_windows_symbol_mapping_still_overrides_macintosh() {
+    let data = simple_font(
+        2,
+        cmap(&[
+            (1, 0, format0(&[(0x20, 1)])),
+            (3, 0, format6(0x1234, &[0, 0])),
+        ]),
+        None,
+    );
+    let (_, gids) = TrueType::parse_simple_direct(&data).unwrap();
+    assert_eq!(gids, [0; 256]);
+}
+
+#[test]
+fn adr0048_i3_rejects_mixed_and_unrecognized_windows_symbol_ranges() {
+    for table in [
+        format4_pair([(0xf020, 1), (0xf120, 2)]),
+        format6(0xf320, &[1]),
+    ] {
+        let data = simple_font(3, cmap(&[(3, 0, table)]), None);
+        let Err(error) = TrueType::parse_simple_direct(&data) else {
+            panic!("expected a Windows Symbol range error");
+        };
+        assert!(
+            error.to_string().contains("Windows Symbol cmap range"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn adr0048_i3_requires_a_valid_preferred_direct_subtable() {
+    let data = simple_font(
+        2,
+        cmap(&[(1, 0, format0(&[(0x20, 1)])), (3, 0, words(&[6, 12, 0]))]),
+        None,
+    );
+    let Err(error) = TrueType::parse_simple_direct(&data) else {
+        panic!("expected a truncated cmap error");
+    };
+    assert!(error.to_string().contains("truncated cmap"), "{error}");
+
+    let data = simple_font(2, cmap(&[(3, 1, format0(&[(0x20, 1)]))]), None);
+    let Err(error) = TrueType::parse_simple_direct(&data) else {
+        panic!("expected an unsupported cmap error");
+    };
+    assert!(
+        error.to_string().contains("expected (3,0) or (1,0)"),
+        "{error}"
+    );
+}

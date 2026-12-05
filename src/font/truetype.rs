@@ -208,6 +208,13 @@ impl<'a> Tables<'a> {
 }
 
 impl TrueType {
+    pub(crate) fn parse_simple_direct(data: &[u8]) -> Result<(Self, [u16; 256])> {
+        let tables = Tables::read(data)?;
+        let font = Self::parse_outlines(&tables)?;
+        let gids = simple_map::direct_gids(&tables)?;
+        Ok((font, gids))
+    }
+
     pub(crate) fn parse_simple(
         data: &[u8],
         encoding: SimpleEncoding,

@@ -262,13 +262,21 @@ ISO 32000-1 の表 118 のうち、Identity 以外の 59 種をネイティブ�
 
 ### 単純 TrueType フォント
 
-`/Subtype /TrueType` で、`FontDescriptor` の `FontFile2` に埋め込んだ TrueType を使う。`Encoding` は名前付きの `/WinAnsiEncoding` または `/MacRomanEncoding` とする。`Flags` は符号なし 32 ビットの整数とし、`Nonsymbolic` が設定され、`Symbolic` がクリアされていることを求める（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
+`/Subtype /TrueType` で、`FontDescriptor` の `FontFile2` に埋め込んだ TrueType を使う。`Flags` は符号なし 32 ビットの整数とし、`Symbolic` と `Nonsymbolic` の一方が設定されていることを求める（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0048](adr/0048-render-symbolic-simple-truetype-fonts.md)）。
 
 文字列は一文字につき 1 バイトとし、横書きで描く。`FirstChar` と `LastChar` は 0〜255 の整数とする。`Widths` の配列には `FirstChar` から `LastChar` までのコードの幅が順に一つずつ必要である。その範囲外のコードの幅は `MissingWidth` を使う。省略時は 0 とする。同じグリフ ID を指すコードの輪郭は共有し、幅と `Tw` の適用は元のコードで決める。
 
-PDF の文字コードから ISO 32000-1 Annex D のグリフ名を引く。TrueType の `cmap` が `(3, 1)` を持つ場合は Adobe Glyph List の一つの Unicode 値を使う。`(3, 1)` がなく `(1, 0)` があれば、表 115 を反映した Mac OS Roman のコードを使う。同じ名前に複数のコードがあれば最小のコードを使う。どちらのサブテーブルもなければエラーにする。選んだサブテーブルは形式 0、4、6 を扱う。
+#### 名前付きのエンコーディング
+
+`Nonsymbolic` が設定されているフォントの `Encoding` は、名前付きの `/WinAnsiEncoding` と `/MacRomanEncoding` を扱う。PDF の文字コードから ISO 32000-1 Annex D のグリフ名を引く。TrueType の `cmap` が `(3, 1)` を持つ場合は Adobe Glyph List の一つの Unicode 値を使う。`(3, 1)` がなく `(1, 0)` があれば、表 115 を反映した Mac OS Roman のコードを使う。同じ名前に複数のコードがあれば最小のコードを使う。どちらのサブテーブルもなければエラーにする。選んだサブテーブルは形式 0、4、6 を扱う。
 
 `cmap` でグリフが得られない場合は、`post` バージョン 1 または 2 のグリフ名を調べる。`post` がないかバージョン 3 の場合、または `post` でも見つからない場合はグリフ ID 0 を使う。必要な辞書やテーブルの破損、使用時の範囲外のグリフ ID は描画前にエラーにする。
+
+#### フォント内の対応を直接使う場合
+
+`Symbolic` が設定されていれば `Encoding` を解決せず、TrueType の `cmap` を使う。`Nonsymbolic` が設定されていても、`Encoding` が省略されていれば同じ規則を使う。`(3, 0)` を優先し、なければ `(1, 0)` を使う。どちらもなければ描画前にエラーにする。選んだサブテーブルは形式 0、4、6 を扱う（[ADR 0048](adr/0048-render-symbolic-simple-truetype-fonts.md)）。
+
+`(3, 0)` ではグリフ ID 0 以外を指すコードが、一つの上位バイト `0x00`、`0xF0`、`0xF1`、`0xF2` のいずれかにそろうことを確かめる。その値を PDF の元の 1 バイトの前に付けてからサブテーブルを引く。値が許可された範囲から外れるか、対応が複数の範囲にまたがれば、描画前にエラーにする。`(1, 0)` は元の 1 バイトで引く。選んだサブテーブルに対応がなければ、グリフ ID 0 を使う。
 
 ## 画像と図版
 

@@ -297,12 +297,6 @@ impl Font {
     }
 
     fn load_simple(doc: &Document, font: &Dict) -> Result<Self> {
-        let encoding = match doc.get(font, "Encoding")? {
-            Some(Object::Name(n)) if n == b"WinAnsiEncoding" => SimpleEncoding::WinAnsi,
-            Some(Object::Name(n)) if n == b"MacRomanEncoding" => SimpleEncoding::MacRoman,
-            Some(other) => return Err(unsupported("Encoding", &other)),
-            None => return Err(Error::new("a simple TrueType font without an Encoding")),
-        };
         let descriptor = doc
             .get_dict(font, "FontDescriptor")?
             .ok_or_else(|| Error::new("a simple TrueType font without a FontDescriptor"))?;
@@ -316,15 +310,20 @@ impl Font {
         };
         const SYMBOLIC: u32 = 1 << 2;
         const NONSYMBOLIC: u32 = 1 << 5;
-        match flags & (SYMBOLIC | NONSYMBOLIC) {
-            NONSYMBOLIC => {}
-            SYMBOLIC => return Err(Error::new("unsupported symbolic TrueType font")),
+        let encoding = match flags & (SYMBOLIC | NONSYMBOLIC) {
+            SYMBOLIC => None,
+            NONSYMBOLIC => match doc.get(font, "Encoding")? {
+                Some(Object::Name(n)) if n == b"WinAnsiEncoding" => Some(SimpleEncoding::WinAnsi),
+                Some(Object::Name(n)) if n == b"MacRomanEncoding" => Some(SimpleEncoding::MacRoman),
+                Some(other) => return Err(unsupported("Encoding", &other)),
+                None => None,
+            },
             _ => {
                 return Err(Error::new(
                     "Flags must specify exactly one of Symbolic and Nonsymbolic",
                 ));
             }
-        }
+        };
         let code = |key: &str| match doc.get(font, key)? {
             Some(Object::Int(n)) => {
                 u8::try_from(n).map_err(|_| Error::new(format!("{key} is not a byte code")))
@@ -352,8 +351,11 @@ impl Font {
             Some(value) => doc.number(&value)?,
             None => Fixed::ZERO,
         };
-        let (font, gids) =
-            TrueType::parse_simple(&Self::truetype_data(doc, &descriptor)?, encoding)?;
+        let data = Self::truetype_data(doc, &descriptor)?;
+        let (font, gids) = match encoding {
+            Some(encoding) => TrueType::parse_simple(&data, encoding)?,
+            None => TrueType::parse_simple_direct(&data)?,
+        };
         let glyphs = font.glyph_count();
         let program = Program::TrueType {
             font,

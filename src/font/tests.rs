@@ -923,13 +923,12 @@ fn adr0047_i2_reads_the_width_at_byte_255_and_defaults_other_widths_to_zero() {
 }
 
 #[test]
-fn adr0047_i3_requires_valid_nonsymbolic_flags() {
+fn adr0047_i3_requires_valid_flags() {
     for (flags, diagnostic) in [
         (-1, "invalid Flags"),
         (4_294_967_296i64, "invalid Flags"),
         (0, "exactly one of Symbolic and Nonsymbolic"),
         (36, "exactly one of Symbolic and Nonsymbolic"),
-        (4, "unsupported symbolic TrueType font"),
     ] {
         let mut objects = simple_truetype_objects(
             "BT /F1 10 Tf <41> Tj ET",
@@ -942,4 +941,97 @@ fn adr0047_i3_requires_valid_nonsymbolic_flags() {
         let error = draw_objects(&objects).unwrap_err();
         assert!(error.message().contains(diagnostic), "{error}");
     }
+}
+
+fn direct_truetype_objects(
+    flags: u32,
+    encoding: &str,
+    content: &str,
+    subtables: &[(u16, u16, u16, &[u16])],
+) -> Vec<Vec<u8>> {
+    let mut cmap = vec![0; 4 + 8 * subtables.len()];
+    cmap[2..4].copy_from_slice(&(subtables.len() as u16).to_be_bytes());
+    for (index, &(platform, encoding, first, gids)) in subtables.iter().enumerate() {
+        let at = 4 + 8 * index;
+        let offset = cmap.len() as u32;
+        cmap[at..at + 2].copy_from_slice(&platform.to_be_bytes());
+        cmap[at + 2..at + 4].copy_from_slice(&encoding.to_be_bytes());
+        cmap[at + 4..at + 8].copy_from_slice(&offset.to_be_bytes());
+        // Format 6 stores a contiguous character range and one glyph ID per code.
+        for value in [6, 10 + 2 * gids.len() as u16, 0, first, gids.len() as u16]
+            .into_iter()
+            .chain(gids.iter().copied())
+        {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+
+    let glyphs = [
+        Vec::new(),
+        simple(&[&[
+            (0, 0, true),
+            (400, 0, true),
+            (400, 1000, true),
+            (0, 1000, true),
+        ]]),
+        Vec::new(),
+    ];
+    let mut objects = text_objects(&Text::default(), content);
+    objects[4] = format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /X {encoding} \
+         /FontDescriptor 7 0 R /FirstChar 32 /LastChar 34 /Widths [500 700 300] >>"
+    )
+    .into_bytes();
+    objects[6] =
+        format!("<< /Type /FontDescriptor /FontName /X /Flags {flags} /FontFile2 8 0 R >>")
+            .into_bytes();
+    objects[7] = stream(
+        "",
+        &font_with_tables(&glyphs, false, 1000, &[(b"cmap", cmap)]),
+    );
+    objects
+}
+
+#[test]
+fn adr0048_i1_i2_a1_draws_windows_symbols_without_resolving_the_pdf_encoding() {
+    let expected = render(
+        &Text::default(),
+        "3 2 4 10 re f 10 2 4 10 re f 20 2 4 10 re f",
+    )
+    .unwrap();
+    for encoding in ["/Encoding /WinAnsiEncoding", "/Encoding 9 0 R"] {
+        let mut objects = direct_truetype_objects(
+            4,
+            encoding,
+            "BT /F1 10 Tf 2 Tw 3 2 Td <20212221> Tj ET",
+            &[(1, 0, 0x20, &[2, 2, 2]), (3, 0, 0xf120, &[1, 1, 0])],
+        );
+        // Resolving this Encoding would fail because the indirect object refers to itself.
+        objects.push(b"9 0 R".to_vec());
+        assert_eq!(draw_objects(&objects).unwrap(), expected, "{encoding}");
+    }
+}
+
+#[test]
+fn adr0048_i1_a1_draws_macintosh_codes_directly_when_pdf_encoding_is_omitted() {
+    let objects = direct_truetype_objects(
+        32,
+        "",
+        "BT /F1 10 Tf 3 2 Td <ff> Tj ET",
+        &[(1, 0, 0xff, &[1])],
+    );
+    let expected = render(&Text::default(), "3 2 4 10 re f").unwrap();
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+}
+
+#[test]
+fn adr0048_i3_rejects_the_out_of_range_glyph_used_by_a_symbol() {
+    let objects = direct_truetype_objects(
+        4,
+        "/Encoding /WinAnsiEncoding",
+        "BT /F1 10 Tf <21> Tj ET",
+        &[(3, 0, 0xf121, &[3])],
+    );
+    let error = draw_objects(&objects).unwrap_err();
+    assert!(error.message().contains("glyph 3"), "{error}");
 }
