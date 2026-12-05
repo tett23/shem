@@ -1,6 +1,6 @@
 # ADR 0041: Form XObject 内の文字を描く
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

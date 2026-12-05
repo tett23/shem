@@ -14,7 +14,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 さらに、画像と図版の中身の描画（[ADR 0027](adr/0027-images-and-figures.md)、[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)、[ADR 0029](adr/0029-details-left-open-by-images-and-forms.md)）と、Form の展開、切り抜きの入れ子、JPEG の走査の上限（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）を実装し、v0.1.0-rc9 をプレリリースとして出した。
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
-横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。対応する埋め込みフォントは Form 内でも使える（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -246,7 +246,7 @@ CTM が特異なら資源を検査して描画を省く。
 - 内容は、ページの内容と同じ規則で読む。名前は Form の `Resources` から引く。省略時は、PDF 1.x では Form を置いたページの資源を使い、PDF 2.0 以降では空の辞書を使う。入れ子でも PDF 1.x の参照先はページである（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `BBox` のない Form は `a form without a BBox`、6 個の数でない `Matrix` は `malformed Matrix <値>` のエラーにする。
 - Form の中では、`Do` で画像と Form を置ける。入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form は `forms nested deeper than 8` のエラーにする。自身を置く Form も、このエラーで止まる。
-- Form の中の `BT` は `text in a form` のエラーにする。
+- Form の文字はページと同じ演算子で描く。文字には Form の `Matrix` と `BBox` のクリップを適用する。呼び出し前に選んだフォントと文字の状態を受け継ぎ、Form 内の `Tf` の名前は Form に適用される資源から引く。`Do` から戻るときは、呼び出し元のフォント、文字の状態、クリップを復元する（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
 - `Group`、`Ref`、`OC` を持つ Form は `unsupported <キー> <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。
 - Form の内容のエラーは、`offset` に Form の内容の中のバイトの位置を示す。
 - `BBox` の切り抜きは、ほかの切り抜きと同じく、塗りの覆いで縁をアンチエイリアスする。面積が 0 の `BBox` の Form は何も描かない。

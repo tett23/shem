@@ -1,6 +1,6 @@
 # ADR 0029: 画像の XObject と Form の、ADR が決めていなかった細部
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form の中の BT とそのエラー"}]
 
 ## 文脈
 

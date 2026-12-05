@@ -24,7 +24,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 ## v0.x：Golem に追従し、v1 に向けて広げる
 
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、Form の中の文字、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode`、`CCITTFaxDecode` である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode`、`CCITTFaxDecode` である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
@@ -39,7 +39,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **Form 内の文字**：現在対応している埋め込みフォントを Form からも使えるようにする。
 - **追加のフォント資源**：単純なフォント（Type 1 と TrueType）、標準 14 フォントの代替、エンコーディング、埋め込みの CMap、ストリーム形式の `CIDToGIDMap`、OpenType と埋め込みアウトラインの残りを扱う。
 - 内容のストリーム：インライン画像、Type 3 のフォントの `d0` と `d1`、`gs`
 - Type 3 フォント：グリフの内容ストリームを描画する。

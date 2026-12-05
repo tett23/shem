@@ -1155,12 +1155,9 @@ impl Renderer<'_> {
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = ops.iter().try_for_each(|op| {
-                if matches!(op.operator, Operator::BeginText) {
-                    return Err(Error::new("text in a form").at_offset(op.offset));
-                }
-                self.op(&op.operator).map_err(|e| e.at_offset(op.offset))
-            });
+            let drawn = ops
+                .iter()
+                .try_for_each(|op| self.op(&op.operator).map_err(|e| e.at_offset(op.offset)));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
@@ -1168,11 +1165,12 @@ impl Renderer<'_> {
         })();
         // Q, whatever the content left on the stack
         self.stack.truncate(depth);
-        self.state = self
-            .stack
-            .pop()
-            .expect("the state saved before the form")
-            .graphics;
+        let saved = self.stack.pop().expect("the state saved before the form");
+        self.state = saved.graphics;
+        // Do is allowed outside text objects. Clear any unfinished text from
+        // an error inside the form before returning to the caller.
+        self.text = saved.text;
+        self.text_clip.clear();
         self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
         result
     }
