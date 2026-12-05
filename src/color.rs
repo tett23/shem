@@ -42,6 +42,16 @@ pub enum Device {
 }
 
 impl Device {
+    /// A built-in device space selected by a content operator.
+    pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"DeviceGray" => Some(Self::Gray),
+            b"DeviceRGB" => Some(Self::Rgb),
+            b"DeviceCMYK" => Some(Self::Cmyk),
+            _ => None,
+        }
+    }
+
     /// The number of components.
     pub fn components(self) -> usize {
         match self {

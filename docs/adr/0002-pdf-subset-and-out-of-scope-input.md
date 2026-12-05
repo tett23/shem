@@ -1,6 +1,6 @@
 # ADR 0002: v0.1 が読む PDF の部分集合と、範囲の外の入力の扱い
 
-Status: superseded [{"by":["docs/adr/0033-draw-golem-gradient-shadings.md"],"part":"ページの内容での sh の扱い"}]
+Status: superseded [{"by":["docs/adr/0033-draw-golem-gradient-shadings.md"],"part":"ページの内容での sh の扱い"},{"by":["docs/adr/0036-read-pdf-cross-reference-streams-and-updates.md"],"part":"xref とオブジェクトの参照"},{"by":["docs/adr/0035-decode-pdf-filter-chains.md"],"part":"ストリームのフィルタ"},{"by":["docs/adr/0037-read-marked-content-and-compatibility-sections.md"],"part":"内容の区切りと未知の演算子"},{"by":["docs/adr/0038-draw-pdf-path-aliases-and-device-colors.md"],"part":"パス、デバイス色、平坦度の演算子"}]
 
 ## 文脈
 

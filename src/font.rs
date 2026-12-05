@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
-use crate::pdf::{Dict, Document, Object};
+use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use truetype::TrueType;
 
@@ -374,11 +374,11 @@ type FontCell = Arc<OnceLock<Result<Arc<Font>>>>;
 
 /// The fonts of one document, read once each and shared by the pages, the
 /// check and the rendering, and the threads (docs/adr/0011). A font is keyed
-/// by the object number of its Type 0 font dictionary; a font given directly
+/// by the reference to its Type 0 font dictionary; a font given directly
 /// in a resource dictionary is not kept.
 #[derive(Default)]
 pub struct FontCache {
-    table: Mutex<BTreeMap<u32, FontCell>>,
+    table: Mutex<BTreeMap<Ref, FontCell>>,
     loads: AtomicUsize,
 }
 
@@ -397,7 +397,7 @@ impl FontCache {
             .table
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .entry(r.num)
+            .entry(*r)
             .or_default()
             .clone();
         cell.get_or_init(|| {

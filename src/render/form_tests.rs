@@ -317,11 +317,11 @@ fn the_errors_of_a_form_name_its_object_and_offset() {
         "/X1 Do",
         &[form(
             &format!("/BBox [0 0 100 100] {NO_RESOURCES}"),
-            "0 0 10 10 re f 1 0 0 RG",
+            "0 0 10 10 re f 1 0 0 TJ",
         )],
     );
     assert!(
-        e.contains("page 1: object 5: offset 21: unsupported operator RG"),
+        e.contains("page 1: object 5: offset 21: unsupported operator TJ"),
         "{e}"
     );
     let e = error(
@@ -428,4 +428,19 @@ fn a_degenerate_bbox_draws_nothing() {
         )],
     );
     assert!(c.pixels.iter().all(|&v| v == 255));
+}
+
+#[test]
+fn adr0038_a1_form_inherits_flatness_and_draws_short_forms_and_device_colors() {
+    let content = "0 0 1 rg 1 0 0 RG 0 w 1 1 m 1 7 6 9 v 9 9 12 1 y b*";
+    let in_form = draw(
+        "0 0 20 20",
+        ".01 i /X1 Do",
+        &[form(
+            &format!("/BBox [0 0 20 20] /Matrix [1 0 0 1 2 2] {NO_RESOURCES}"),
+            content,
+        )],
+    );
+    let in_page = plain("0 0 20 20", &format!(".01 i 1 0 0 1 2 2 cm {content}"));
+    assert_eq!(in_form, in_page);
 }

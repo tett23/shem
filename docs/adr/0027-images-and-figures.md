@@ -1,6 +1,6 @@
 # ADR 0027: 画像と図版の中身を描く
 
-Status: superseded [{"by":["docs/adr/0028-details-left-open-by-images-and-figures.md","docs/adr/0029-details-left-open-by-images-and-forms.md"],"part":"決めていなかった細部"}]
+Status: superseded [{"by":["docs/adr/0028-details-left-open-by-images-and-figures.md","docs/adr/0029-details-left-open-by-images-and-forms.md"],"part":"決めていなかった細部"},{"by":["docs/adr/0035-decode-pdf-filter-chains.md"],"part":"画像と SMask のフィルタ"},{"by":["docs/adr/0038-draw-pdf-path-aliases-and-device-colors.md"],"part":"角度を保たない変換でのパスの幅 0 の線"}]
 
 ## 文脈
 

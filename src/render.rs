@@ -11,7 +11,8 @@ use crate::pdf::{Dict, Document, Page, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache};
 use crate::raster::{
     Canvas, Cap, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
-    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_styled_into,
+    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
+    stroke_styled_into,
 };
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ const MAX_FORMS_IN_PAGE: usize = 4096;
 const MAX_FORM_BYTES_IN_PAGE: usize = 1 << 26;
 const MAX_Q_DEPTH: usize = 64;
 const MAX_CLIPS: usize = 16;
+const DEFAULT_PATH_FLATNESS: Fixed = Fixed::from_raw(crate::raster::FLATNESS << 24);
 
 /// The size of the image of a page: the size of the MediaBox times dpi / 72,
 /// rounded up, computed exactly from the Q32.32 values.
@@ -225,6 +227,7 @@ const MIN_DASH_PERIOD: i128 = 16 * DASH_UNIT as i128;
 struct GraphicsState {
     ctm: Matrix,
     line_width: Fixed,
+    path_flatness: Fixed,
     // The caps (J), the joins (j) with the miter limit (M), and the dash
     // array with its phase (d), in user space (docs/adr/0025, 0027). The
     // array is shared, so that saving the state allocates nothing.
@@ -381,14 +384,18 @@ impl Renderer<'_> {
     /// The frame of the flattening of a curve of the page's path
     /// (docs/adr/0025): with a dash array, none, since the dashes are
     /// measured along the flattened curve; with a solid line and a CTM
-    /// that keeps angles, the margin of the stroke; otherwise the canvas
-    /// alone, since a stroke would be an error and a fill does not depend
-    /// on the margin (docs/adr/0022).
+    /// that keeps angles or a hairline, the margin of the stroke; otherwise
+    /// the canvas alone, since the stroke uses the user path (docs/adr/0022).
     fn curve_frame(&self) -> Frame {
         if !self.state.dash.is_empty() {
             return Frame::NONE;
         }
-        match stroke_half_width(&self.state.ctm, self.state.line_width) {
+        let half = if self.state.line_width == Fixed::ZERO {
+            Ok(128)
+        } else {
+            stroke_half_width(&self.state.ctm, self.state.line_width)
+        };
+        match half {
             Ok(half) => Frame::around(self.width, self.height, stroke_margin(half)),
             Err(_) => self.frame,
         }
@@ -463,14 +470,10 @@ impl Renderer<'_> {
     /// (docs/adr/0027): the outline is built in user space, in units of
     /// 2^−32, with the widths and the dashes as they are, and its points
     /// are mapped to the device as the points of a path are. The checks
-    /// find the errors without drawing: a width of 0, a dash period too
-    /// short for the bound of the scale, and points beyond the device.
+    /// find the errors without drawing: a dash period too short for the
+    /// bound of the scale, and points beyond the device. A hairline uses
+    /// the same dash measurements and builds its outline in device space.
     fn stroke_user_path(&mut self) -> Result<()> {
-        if self.state.line_width == Fixed::ZERO {
-            return Err(Error::new(
-                "zero-width stroke with a CTM that does not keep angles",
-            ));
-        }
         let ctm = self.state.ctm;
         let bound = scale_bound(&ctm);
         let half = div_round_i64(self.state.line_width.raw(), 2).max(1);
@@ -496,6 +499,9 @@ impl Renderer<'_> {
                 .any(|&(x, y)| beyond(x) || beyond(y))
             {
                 return Err(Error::new("stroke outside the range of coordinates"));
+            }
+            if self.state.line_width == Fixed::ZERO {
+                return self.stroke_affine_hairline(&dash, phase);
             }
             let style = Stroke {
                 half,
@@ -553,6 +559,42 @@ impl Renderer<'_> {
             mapped
         })();
         self.dash = dash;
+        result
+    }
+
+    fn stroke_affine_hairline(&mut self, dash: &[i64], phase: i64) -> Result<()> {
+        let style = Stroke {
+            half: 128,
+            cap: self.state.cap,
+            join: self.join(),
+            dash,
+            phase,
+            flatness: crate::raster::FLATNESS,
+        };
+        let margin = stroke_margin(style.half);
+        let reach = i64::from(i32::MAX) - margin;
+        let ctm = self.state.ctm;
+        let map = |(x, y)| {
+            to_device(&ctm, Fixed::from_raw(x), Fixed::from_raw(y))
+                .ok()
+                .filter(|&(x, y)| i64::from(x).abs() <= reach && i64::from(y).abs() <= reach)
+                .ok_or_else(|| Error::new("stroke outside the range of coordinates"))
+        };
+        let frame = Frame::around(self.width, self.height, margin);
+        let mut outline = std::mem::take(&mut self.outline);
+        outline.clear();
+        let result = stroke_mapped_hairline(
+            &self.user_path,
+            &style,
+            &frame,
+            &mut self.user_strokes,
+            &mut outline,
+            map,
+        );
+        if result.is_ok() && self.paint {
+            self.fill(&outline, self.state.stroke);
+        }
+        self.outline = outline;
         result
     }
 
@@ -755,7 +797,8 @@ impl Renderer<'_> {
         };
         let entry = entry.ok_or_else(|| Error::new("no such XObject in the resources"))?;
         let num = match &entry {
-            Object::Ref(r) => Some(r.num),
+            Object::Ref(r) if self.doc.has_reference(*r) => Some(r.num),
+            Object::Ref(r) => return Err(Error::new("an XObject is not a stream").at_object(r.num)),
             _ => None,
         };
         let placed = match num.and_then(|n| self.pictures.cached(n)) {
@@ -946,6 +989,9 @@ impl Renderer<'_> {
 
     /// The color space of a name of the resources (`cs`, `CS`).
     fn color_space(&self, name: &[u8]) -> Result<ColorSpace> {
+        if let Some(device) = Device::from_name(name) {
+            return self.device_color_space(device);
+        }
         let spaces = self
             .doc
             .get_dict(&self.resources, "ColorSpace")?
@@ -956,9 +1002,73 @@ impl Renderer<'_> {
         ColorSpace::load(self.doc, space)
     }
 
+    fn device_color_space(&self, device: Device) -> Result<ColorSpace> {
+        let default = match device {
+            Device::Gray => "DefaultGray",
+            Device::Rgb => "DefaultRGB",
+            Device::Cmyk => "DefaultCMYK",
+        };
+        let spaces = match self.resources.get(b"ColorSpace".as_slice()) {
+            Some(Object::Dict(dict)) => Some(Cow::Borrowed(dict)),
+            Some(_) => self
+                .doc
+                .get_dict(&self.resources, "ColorSpace")?
+                .map(Cow::Owned),
+            None => None,
+        };
+        if let Some(spaces) = spaces
+            && let Some(value) = self.doc.get(&spaces, default)?
+        {
+            return Err(Error::new(format!(
+                "unsupported {default} {}",
+                value.describe()
+            )));
+        }
+        Ok(ColorSpace::Device(device))
+    }
+
     /// The point of user space as the user path holds it (docs/adr/0027).
     fn user_point(x: Fixed, y: Fixed) -> (i64, i64) {
         (x.raw(), y.raw())
+    }
+
+    fn path_curve(
+        &mut self,
+        first: Option<(Fixed, Fixed)>,
+        second: (Fixed, Fixed),
+        end: (Fixed, Fixed),
+    ) -> Result<()> {
+        let no_point = || Error::new("curve without a current point");
+        let c1 = match first {
+            Some((x, y)) => self.point(x, y)?,
+            None => self.path.current_point().ok_or_else(no_point)?,
+        };
+        let c2 = self.point(second.0, second.1)?;
+        let p = self.point(end.0, end.1)?;
+        let frame = self.curve_frame();
+        self.path
+            .curve_to_flat_within(c1, c2, p, &frame, self.state.path_flatness.raw() >> 24);
+        if self.builds_user_path()? {
+            let bound = scale_bound(&self.state.ctm);
+            let limit = (((self.state.path_flatness.raw() as u128) << 32) / bound)
+                .min(i64::MAX as u128) as i64;
+            let c1 = match first {
+                Some((x, y)) => Self::user_point(x, y),
+                None => self.user_path.current_point().ok_or_else(no_point)?,
+            };
+            self.user_path.curve_to_flat(
+                c1,
+                Self::user_point(second.0, second.1),
+                Self::user_point(end.0, end.1),
+                limit,
+            );
+        }
+        Ok(())
+    }
+
+    fn close_path(&mut self) {
+        self.path.close();
+        self.user_path.close();
     }
 
     fn op(&mut self, op: &Operator) -> Result<()> {
@@ -971,6 +1081,13 @@ impl Renderer<'_> {
             }
             Operator::Concat(m) => self.state.ctm = m.concat(&self.state.ctm)?,
             Operator::LineWidth(w) => self.state.line_width = *w,
+            Operator::Flatness(v) => {
+                self.state.path_flatness = if *v == Fixed::ZERO {
+                    DEFAULT_PATH_FLATNESS
+                } else {
+                    (*v).min(DEFAULT_PATH_FLATNESS)
+                };
+            }
             Operator::MoveTo(x, y) => {
                 let p = self.point(*x, *y)?;
                 self.path.move_to(p);
@@ -986,27 +1103,15 @@ impl Renderer<'_> {
                 }
             }
             Operator::CurveTo([x1, y1, x2, y2, x3, y3]) => {
-                let (c1, c2, p) = (
-                    self.point(*x1, *y1)?,
-                    self.point(*x2, *y2)?,
-                    self.point(*x3, *y3)?,
-                );
-                let frame = self.curve_frame();
-                self.path.curve_to_within(c1, c2, p, &frame);
-                if self.builds_user_path()? {
-                    let flatness = user_flatness(scale_bound(&self.state.ctm));
-                    self.user_path.curve_to_flat(
-                        Self::user_point(*x1, *y1),
-                        Self::user_point(*x2, *y2),
-                        Self::user_point(*x3, *y3),
-                        flatness,
-                    );
-                }
+                self.path_curve(Some((*x1, *y1)), (*x2, *y2), (*x3, *y3))?;
             }
-            Operator::ClosePath => {
-                self.path.close();
-                self.user_path.close();
+            Operator::CurveFromCurrent([x2, y2, x3, y3]) => {
+                self.path_curve(None, (*x2, *y2), (*x3, *y3))?;
             }
+            Operator::CurveToRepeatedEnd([x1, y1, x3, y3]) => {
+                self.path_curve(Some((*x1, *y1)), (*x3, *y3), (*x3, *y3))?;
+            }
+            Operator::ClosePath => self.close_path(),
             Operator::Rect([x, y, w, h]) => {
                 // x y m, x+w y l, x+w y+h l, x y+h l, h (ISO 32000-1 8.5.2.1)
                 let (x1, y1) = (x.checked_add(*w)?, y.checked_add(*h)?);
@@ -1032,6 +1137,17 @@ impl Renderer<'_> {
             Operator::Stroke => self.end_path(None, true)?,
             Operator::FillStroke => self.end_path(Some(FillRule::NonZero), true)?,
             Operator::FillStrokeEvenOdd => self.end_path(Some(FillRule::EvenOdd), true)?,
+            Operator::CloseStroke
+            | Operator::CloseFillStroke
+            | Operator::CloseFillStrokeEvenOdd => {
+                self.close_path();
+                let rule = match op {
+                    Operator::CloseFillStroke => Some(FillRule::NonZero),
+                    Operator::CloseFillStrokeEvenOdd => Some(FillRule::EvenOdd),
+                    _ => None,
+                };
+                self.end_path(rule, true)?;
+            }
             Operator::EndPath => self.end_path(None, false)?,
             Operator::Clip => self.pending_clip = Some(FillRule::NonZero),
             Operator::ClipEvenOdd => self.pending_clip = Some(FillRule::EvenOdd),
@@ -1049,12 +1165,28 @@ impl Renderer<'_> {
                 self.state.dash_phase = *phase;
             }
             Operator::FillCmyk(v) => {
-                self.state.fill_space = ColorSpace::Device(Device::Cmyk);
+                self.state.fill_space = self.device_color_space(Device::Cmyk)?;
                 self.state.fill = color::cmyk(*v);
             }
             Operator::StrokeCmyk(v) => {
-                self.state.stroke_space = ColorSpace::Device(Device::Cmyk);
+                self.state.stroke_space = self.device_color_space(Device::Cmyk)?;
                 self.state.stroke = color::cmyk(*v);
+            }
+            Operator::FillGray(v) => {
+                self.state.fill_space = self.device_color_space(Device::Gray)?;
+                self.state.fill = color::gray(*v);
+            }
+            Operator::StrokeGray(v) => {
+                self.state.stroke_space = self.device_color_space(Device::Gray)?;
+                self.state.stroke = color::gray(*v);
+            }
+            Operator::FillRgb(v) => {
+                self.state.fill_space = self.device_color_space(Device::Rgb)?;
+                self.state.fill = color::rgb(*v);
+            }
+            Operator::StrokeRgb(v) => {
+                self.state.stroke_space = self.device_color_space(Device::Rgb)?;
+                self.state.stroke = color::rgb(*v);
             }
             Operator::FillSpace(name) => {
                 let space = self.color_space(name)?;
@@ -1080,7 +1212,11 @@ impl Renderer<'_> {
                     ));
                 }
             },
-            Operator::BeginMarked | Operator::EndMarked => {}
+            Operator::BeginMarked
+            | Operator::EndMarked
+            | Operator::MarkPoint
+            | Operator::BeginCompat
+            | Operator::EndCompat => {}
             Operator::BeginText => self.text_matrix = Matrix::IDENTITY,
             Operator::EndText => {}
             Operator::Font(name, size) => {
@@ -1237,6 +1373,7 @@ fn interpret_ops<'c>(
         state: GraphicsState {
             ctm: device_matrix(&page.media_box, dpi)?,
             line_width: Fixed::ONE,
+            path_flatness: DEFAULT_PATH_FLATNESS,
             cap: Cap::Butt,
             line_join: 0,
             miter_limit: Fixed::from_int(10)?,

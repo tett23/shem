@@ -1,6 +1,6 @@
 # ADR 0037: マーク付き内容と互換セクションを読む
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

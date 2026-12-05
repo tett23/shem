@@ -1,6 +1,6 @@
 # ADR 0035: PDF のフィルタの連鎖と予測子を復号する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

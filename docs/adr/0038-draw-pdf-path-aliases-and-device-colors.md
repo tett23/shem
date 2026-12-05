@@ -1,6 +1,6 @@
 # ADR 0038: パスの短縮演算子、デバイス色、平坦度とヘアラインを扱う
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

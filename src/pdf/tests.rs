@@ -168,7 +168,7 @@ fn reads_a_minimal_page() {
 }
 
 #[test]
-fn rejects_what_v0_1_does_not_read() {
+fn rejects_invalid_references_and_encryption() {
     let cases: Vec<(Vec<u8>, &str)> = vec![
         (
             build_pdf(
@@ -178,7 +178,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "/Prev 100",
             ),
-            "unsupported Prev",
+            "no xref section",
         ),
         (
             build_pdf(
@@ -198,7 +198,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "/XRefStm 100",
             ),
-            "unsupported XRefStm",
+            "does not point at the object",
         ),
         (
             build_pdf(
@@ -208,7 +208,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "",
             ),
-            "generation",
+            "page tree node is not a dictionary",
         ),
         (
             build_pdf(
@@ -218,7 +218,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "",
             ),
-            "unsupported Type ObjStm",
+            "a page tree node is neither Pages nor Page",
         ),
     ];
     cases.iter().for_each(|(data, want)| {
@@ -228,14 +228,14 @@ fn rejects_what_v0_1_does_not_read() {
 }
 
 #[test]
-fn rejects_an_xref_stream() {
+fn rejects_a_truncated_xref_stream() {
     let mut data = b"%PDF-1.6\n".to_vec();
     let at = data.len();
     data.extend(
         b"1 0 obj\n<< /Type /XRef /Size 2 /W [1 1 1] /Length 0 >>\nstream\n\nendstream\nendobj\n",
     );
     data.extend(format!("startxref\n{at}\n%%EOF\n").into_bytes());
-    assert!(err_of(&data).contains("unsupported xref stream"));
+    assert!(err_of(&data).contains("truncated xref stream"));
 }
 
 #[test]
@@ -344,13 +344,13 @@ fn flate_contents_and_unsupported_filters() {
         "<< /Length 0 >>",
         "<< /Length 0 /Filter /LZWDecode >>",
     );
-    assert!(err_of(&rebuild_xref(&lzw)).contains("unsupported Filter LZWDecode"));
+    assert!(err_of(&rebuild_xref(&lzw)).contains("LZWDecode: corrupt PDF filter data"));
     let parms = replace_bytes(
         &one_page("", ""),
         "<< /Length 0 >>",
         "<< /Length 0 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>",
     );
-    assert!(err_of(&rebuild_xref(&parms)).contains("unsupported DecodeParms"));
+    assert!(err_of(&rebuild_xref(&parms)).contains("FlateDecode: corrupt Flate data"));
 }
 
 /// The file with its xref table rebuilt from the "n 0 obj" lines and the

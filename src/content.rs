@@ -5,6 +5,7 @@
 //! states, text objects, path objects and marked content. Any other
 //! operator is an error.
 
+use crate::color::Device;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
 use crate::pdf::lexer::{Lexer, Token, hex_bytes, object_from};
@@ -20,13 +21,19 @@ pub enum Operator<'a> {
     Restore,
     Concat(Matrix),
     LineWidth(Fixed),
+    Flatness(Fixed),
     MoveTo(Fixed, Fixed),
     LineTo(Fixed, Fixed),
     CurveTo([Fixed; 6]),
+    CurveFromCurrent([Fixed; 4]),
+    CurveToRepeatedEnd([Fixed; 4]),
     ClosePath,
     Rect([Fixed; 4]),
     Fill,
     Stroke,
+    CloseStroke,
+    CloseFillStroke,
+    CloseFillStrokeEvenOdd,
     /// `J`: 0 for butt caps, 1 for round caps (docs/adr/0025), 2 for
     /// square caps (docs/adr/0027).
     LineCap(i64),
@@ -48,6 +55,10 @@ pub enum Operator<'a> {
     ClipEvenOdd,
     FillCmyk([Fixed; 4]),
     StrokeCmyk([Fixed; 4]),
+    FillGray(Fixed),
+    StrokeGray(Fixed),
+    FillRgb([Fixed; 3]),
+    StrokeRgb([Fixed; 3]),
     FillSpace(Cow<'a, [u8]>),
     /// `CS` (docs/adr/0027).
     StrokeSpace(Cow<'a, [u8]>),
@@ -67,6 +78,9 @@ pub enum Operator<'a> {
     Shade(Cow<'a, [u8]>),
     BeginMarked,
     EndMarked,
+    MarkPoint,
+    BeginCompat,
+    EndCompat,
 }
 
 /// The components of `sc` and `SC`: one to four numbers, held without an
@@ -205,16 +219,24 @@ fn operator<'a>(
         b"w" => numbers::<1>(operands)
             .filter(|[v]| *v >= Fixed::ZERO)
             .map(|[v]| (LineWidth(v), Place::Anywhere)),
+        b"i" => numbers::<1>(operands)
+            .filter(|[v]| *v >= Fixed::ZERO && *v <= Fixed::from_raw(100i64 << 32))
+            .map(|[v]| (Flatness(v), Place::Anywhere)),
         b"m" => numbers::<2>(operands).map(|[x, y]| (MoveTo(x, y), Place::Page)),
         b"l" => numbers::<2>(operands).map(|[x, y]| (LineTo(x, y), Place::Path)),
         b"c" => numbers::<6>(operands).map(|v| (CurveTo(v), Place::Path)),
+        b"v" => numbers::<4>(operands).map(|v| (CurveFromCurrent(v), Place::Path)),
+        b"y" => numbers::<4>(operands).map(|v| (CurveToRepeatedEnd(v), Place::Path)),
         b"h" => return none(ClosePath, Place::Path),
         b"re" => numbers::<4>(operands).map(|v| (Rect(v), Place::Page)),
-        b"f" => return none(Fill, Place::Paint),
+        b"f" | b"F" => return none(Fill, Place::Paint),
         b"S" => return none(Stroke, Place::Paint),
+        b"s" => return none(CloseStroke, Place::Paint),
         b"f*" => return none(FillEvenOdd, Place::Paint),
         b"B" => return none(FillStroke, Place::Paint),
         b"B*" => return none(FillStrokeEvenOdd, Place::Paint),
+        b"b" => return none(CloseFillStroke, Place::Paint),
+        b"b*" => return none(CloseFillStrokeEvenOdd, Place::Paint),
         b"n" => return none(EndPath, Place::Paint),
         b"W" => return none(Clip, Place::Path),
         b"W*" => return none(ClipEvenOdd, Place::Path),
@@ -243,6 +265,10 @@ fn operator<'a>(
         },
         b"k" => numbers::<4>(operands).map(|v| (FillCmyk(v), Place::Anywhere)),
         b"K" => numbers::<4>(operands).map(|v| (StrokeCmyk(v), Place::Anywhere)),
+        b"g" => numbers::<1>(operands).map(|[v]| (FillGray(v), Place::Anywhere)),
+        b"G" => numbers::<1>(operands).map(|[v]| (StrokeGray(v), Place::Anywhere)),
+        b"rg" => numbers::<3>(operands).map(|v| (FillRgb(v), Place::Anywhere)),
+        b"RG" => numbers::<3>(operands).map(|v| (StrokeRgb(v), Place::Anywhere)),
         b"cs" => match operands {
             [n] => name(n).map(|n| (FillSpace(n), Place::Anywhere)),
             _ => None,
@@ -284,7 +310,24 @@ fn operator<'a>(
             ] => Some((BeginMarked, Place::Anywhere)),
             _ => None,
         },
+        b"BMC" => match operands {
+            [Operand::Name(_)] => Some((BeginMarked, Place::Anywhere)),
+            _ => None,
+        },
+        b"MP" => match operands {
+            [Operand::Name(_)] => Some((MarkPoint, Place::Anywhere)),
+            _ => None,
+        },
+        b"DP" => match operands {
+            [
+                Operand::Name(_),
+                Operand::Name(_) | Operand::Object(Object::Dict(_)),
+            ] => Some((MarkPoint, Place::Anywhere)),
+            _ => None,
+        },
         b"EMC" => return none(EndMarked, Place::Anywhere),
+        b"BX" => return none(BeginCompat, Place::Anywhere),
+        b"EX" => return none(EndCompat, Place::Anywhere),
         _ => return Err(()),
     })
 }
@@ -314,11 +357,108 @@ fn keyword_name(k: &[u8]) -> String {
     String::from_utf8_lossy(k).into_owned()
 }
 
+/// Standard content stream operators, including ones not yet implemented.
+fn known_operator(k: &[u8]) -> bool {
+    matches!(
+        k,
+        b"b" | b"B"
+            | b"b*"
+            | b"B*"
+            | b"BDC"
+            | b"BI"
+            | b"BMC"
+            | b"BT"
+            | b"BX"
+            | b"c"
+            | b"cm"
+            | b"CS"
+            | b"cs"
+            | b"d"
+            | b"d0"
+            | b"d1"
+            | b"Do"
+            | b"DP"
+            | b"EI"
+            | b"EMC"
+            | b"ET"
+            | b"EX"
+            | b"f"
+            | b"F"
+            | b"f*"
+            | b"G"
+            | b"g"
+            | b"gs"
+            | b"h"
+            | b"i"
+            | b"ID"
+            | b"j"
+            | b"J"
+            | b"K"
+            | b"k"
+            | b"l"
+            | b"m"
+            | b"M"
+            | b"MP"
+            | b"n"
+            | b"q"
+            | b"Q"
+            | b"re"
+            | b"RG"
+            | b"rg"
+            | b"ri"
+            | b"s"
+            | b"S"
+            | b"SC"
+            | b"sc"
+            | b"SCN"
+            | b"scn"
+            | b"sh"
+            | b"T*"
+            | b"Tc"
+            | b"Td"
+            | b"TD"
+            | b"Tf"
+            | b"Tj"
+            | b"TJ"
+            | b"TL"
+            | b"Tm"
+            | b"Tr"
+            | b"Ts"
+            | b"Tw"
+            | b"Tz"
+            | b"v"
+            | b"w"
+            | b"W"
+            | b"W*"
+            | b"y"
+            | b"'"
+            | b"\""
+    )
+}
+
+fn reserved_or_malformed_keyword(k: &[u8]) -> bool {
+    k.first()
+        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+        || matches!(
+            k,
+            b"R" | b"obj"
+                | b"endobj"
+                | b"stream"
+                | b"endstream"
+                | b"xref"
+                | b"trailer"
+                | b"startxref"
+                | b"%%EOF"
+        )
+}
+
 /// Where the interpreter is: the checks of Annex L of ISO 32000-1.
 #[derive(Default)]
 struct State {
     saved: usize,
     marked: usize,
+    compat: usize,
+    scopes: Vec<&'static str>,
     in_text: bool,
     /// A path is being built, with a current point.
     in_path: bool,
@@ -334,8 +474,11 @@ fn ends_path(op: &Operator) -> bool {
         Operator::Fill
             | Operator::FillEvenOdd
             | Operator::Stroke
+            | Operator::CloseStroke
             | Operator::FillStroke
             | Operator::FillStrokeEvenOdd
+            | Operator::CloseFillStroke
+            | Operator::CloseFillStrokeEvenOdd
             | Operator::EndPath
     )
 }
@@ -357,6 +500,8 @@ impl State {
                 Operator::MoveTo(..)
                     | Operator::LineTo(..)
                     | Operator::CurveTo(_)
+                    | Operator::CurveFromCurrent(_)
+                    | Operator::CurveToRepeatedEnd(_)
                     | Operator::ClosePath
                     | Operator::Rect(_)
                     | Operator::Clip
@@ -374,19 +519,49 @@ impl State {
             _ => {}
         }
         match op {
-            Operator::Save => self.saved += 1,
+            Operator::Save => {
+                self.saved += 1;
+                self.scopes.push("q");
+            }
             Operator::Restore => {
                 self.saved = self.saved.checked_sub(1).ok_or("Q without q")?;
+                if self.scopes.pop() != Some("q") {
+                    return Err("Q crosses another section".into());
+                }
             }
-            Operator::BeginText => self.in_text = true,
-            Operator::EndText => self.in_text = false,
+            Operator::BeginText => {
+                self.in_text = true;
+                self.scopes.push("BT");
+            }
+            Operator::EndText => {
+                self.in_text = false;
+                if self.scopes.pop() != Some("BT") {
+                    return Err("ET crosses another section".into());
+                }
+            }
             Operator::MoveTo(..) | Operator::Rect(_) => self.in_path = true,
             Operator::Clip => self.clipping = Some("W"),
             Operator::ClipEvenOdd => self.clipping = Some("W*"),
             op if ends_path(op) => self.in_path = false,
-            Operator::BeginMarked => self.marked += 1,
+            Operator::BeginMarked => {
+                self.marked += 1;
+                self.scopes.push("BMC");
+            }
             Operator::EndMarked => {
                 self.marked = self.marked.checked_sub(1).ok_or("EMC without BDC")?;
+                if self.scopes.pop() != Some("BMC") {
+                    return Err("EMC crosses another section".into());
+                }
+            }
+            Operator::BeginCompat => {
+                self.compat += 1;
+                self.scopes.push("BX");
+            }
+            Operator::EndCompat => {
+                self.compat = self.compat.checked_sub(1).ok_or("EX without BX")?;
+                if self.scopes.pop() != Some("BX") {
+                    return Err("EX crosses another section".into());
+                }
             }
             Operator::RenderMode(m) if *m != 0 && *m != 2 => {
                 return Err(format!("unsupported Tr {m}"));
@@ -419,6 +594,8 @@ impl State {
             Err("q not closed at the end of the content")
         } else if self.marked > 0 {
             Err("BDC not closed at the end of the content")
+        } else if self.compat > 0 {
+            Err("BX not closed at the end of the content")
         } else {
             Ok(())
         }
@@ -443,6 +620,13 @@ pub fn parse_into<'a>(content: &'a [u8], ops: &mut Vec<Op<'a>>) -> Result<()> {
             Token::Keyword(k) if !matches!(k, b"true" | b"false" | b"null") => {
                 let (op, place) = match operator(k, &mut operands) {
                     Err(()) => {
+                        if state.compat > 0
+                            && !known_operator(k)
+                            && !reserved_or_malformed_keyword(k)
+                        {
+                            operands.clear();
+                            continue;
+                        }
                         return Err(Error::new(format!(
                             "unsupported operator {}",
                             keyword_name(k)
@@ -482,8 +666,8 @@ pub fn parse_into<'a>(content: &'a [u8], ops: &mut Vec<Op<'a>>) -> Result<()> {
         .map_err(|m| Error::new(m).at_offset(content.len()))
 }
 
-/// Checks that the names of `Tf`, `cs`, `CS` and `Do` are in the page's
-/// resources.
+/// Checks that the names of `Tf`, `Do` and non-device color spaces used by
+/// `cs` and `CS` are in the page's resources.
 pub fn check_resources(doc: &Document, resources: &Dict, ops: &[Op]) -> Result<()> {
     let category = |key: &str| doc.get_dict(resources, key).map(Option::unwrap_or_default);
     let fonts = category("Font")?;
@@ -492,6 +676,9 @@ pub fn check_resources(doc: &Document, resources: &Dict, ops: &[Op]) -> Result<(
     ops.iter().try_for_each(|op| {
         let (kind, dict, name) = match &op.operator {
             Operator::Font(n, _) => ("font", &fonts, n),
+            Operator::FillSpace(n) | Operator::StrokeSpace(n) if Device::from_name(n).is_some() => {
+                return Ok(());
+            }
             Operator::FillSpace(n) | Operator::StrokeSpace(n) => ("color space", &spaces, n),
             Operator::Do(n) => ("XObject", &xobjects, n),
             _ => return Ok(()),

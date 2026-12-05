@@ -1,22 +1,21 @@
 //! The file structure and the objects of PDF (docs/adr/0002).
 //!
-//! v0.1 reads a classic xref table, objects of generation 0, streams with
-//! no filter or `FlateDecode`, and the page tree. Anything else stops with
-//! an error.
+//! An xref maps the latest revision's objects to file offsets or to members
+//! of object streams (docs/adr/0036).
 
+pub(crate) mod filter;
 pub mod lexer;
+mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
-use crate::flate;
 use lexer::{Lexer, Token, parse_object};
+use xref::{Entry, ObjectStream, Xref};
 
 pub type Dict = BTreeMap<Vec<u8>, Object>;
-
-/// The xref table: the offset and the generation of each object in use.
-type Xref = BTreeMap<u32, (usize, u16)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Ref {
@@ -132,6 +131,7 @@ pub struct Document {
     data: Vec<u8>,
     xref: Xref,
     trailer: Dict,
+    object_streams: Mutex<BTreeMap<u32, Arc<ObjectStream>>>,
 }
 
 fn unsupported(key: &str, value: &Object) -> Error {
@@ -156,13 +156,7 @@ impl Document {
             }
             _ => return Err(Error::new("malformed startxref").at_offset(at)),
         };
-        let (xref, trailer) = read_xref(data, xref_at)?;
-        ["Prev", "Encrypt", "XRefStm"].iter().try_for_each(|key| {
-            match trailer.get(key.as_bytes()) {
-                Some(v) => Err(unsupported(key, v)),
-                None => Ok(()),
-            }
-        })?;
+        let (xref, trailer) = xref::read(data, xref_at)?;
         if !trailer.contains_key(b"Root".as_slice()) {
             return Err(Error::new("trailer has no Root"));
         }
@@ -170,100 +164,155 @@ impl Document {
             data: data.to_vec(),
             xref,
             trailer,
+            object_streams: Mutex::new(BTreeMap::new()),
         })
     }
 
-    /// The object `num`, read from the offset of the xref table.
+    /// The current object `num`, without following the reference it may contain.
     pub fn load(&self, num: u32) -> Result<Object> {
-        self.load_object(num).map_err(|e| e.at_object(num))
+        self.load_nested(num, &mut Vec::new(), false, false)
     }
 
-    fn load_object(&self, num: u32) -> Result<Object> {
-        let &(offset, _) = self
-            .xref
-            .get(&num)
-            .ok_or_else(|| Error::new(format!("object {num} not in the xref table")))?;
-        let mut lx = Lexer::new(&self.data, offset);
-        let header = (lx.next_token()?, lx.next_token()?, lx.next_token()?);
-        match header {
-            (Some((_, Token::Int(n))), Some((_, Token::Int(0))), Some((_, Token::Keyword(k))))
-                if n == i64::from(num) && k == b"obj" => {}
-            _ => {
-                return Err(
-                    Error::new("the xref table does not point at the object").at_offset(offset)
-                );
-            }
+    fn load_nested(
+        &self,
+        num: u32,
+        chain: &mut Vec<u32>,
+        follow: bool,
+        uncompressed: bool,
+    ) -> Result<Object> {
+        if chain.contains(&num) {
+            return Err(Error::new("cycle in indirect references").at_object(num));
         }
-        let obj = parse_object(&mut lx, true)?;
-        let obj = match lx.peek_token()? {
-            Some((_, Token::Keyword(k))) if k == b"stream" => {
-                lx.next_token()?;
-                let dict = match obj {
-                    Object::Dict(d) => d,
-                    _ => return Err(Error::new("stream without a dictionary")),
-                };
-                Object::Stream(self.read_stream(&mut lx, dict)?)
-            }
-            _ => obj,
-        };
-        if let Some(t) = obj.as_dict().and_then(|d| d.get(b"Type".as_slice())) {
-            match t.as_name() {
-                Some(b"ObjStm") => return Err(unsupported("Type", t)),
-                Some(b"XRef") => return Err(Error::new("unsupported xref stream")),
-                _ => {}
-            }
+        if chain.len() == 32 {
+            return Err(Error::new("too many indirect references").at_object(num));
         }
-        Ok(obj)
+        chain.push(num);
+        let result = self.read_object(num, chain).and_then(|obj| match obj {
+            Object::Ref(reference) if follow => self.resolve_ref(reference, chain, uncompressed),
+            other => Ok(other),
+        });
+        chain.pop();
+        result.map_err(|e| e.at_object(num))
     }
 
-    fn read_stream(&self, lx: &mut Lexer, dict: Dict) -> Result<Stream> {
-        let length = match dict.get(b"Length".as_slice()) {
+    fn read_object(&self, num: u32, chain: &mut Vec<u32>) -> Result<Object> {
+        match self.xref.get(&num).copied() {
+            Some(Entry::Direct { offset, generation }) => {
+                let (_, value) = xref::read_indirect(
+                    &self.data,
+                    offset,
+                    Some(Ref { num, generation }),
+                    |dict| self.stream_length(dict, chain),
+                )?;
+                Ok(value)
+            }
+            Some(Entry::Compressed { stream, index }) => {
+                self.object_stream(stream, chain)?.load(num, index)
+            }
+            _ => Err(Error::new(format!("object {num} not in the xref table"))),
+        }
+    }
+
+    fn stream_length(&self, dict: &Dict, chain: &mut Vec<u32>) -> Result<usize> {
+        let value = match dict.get(b"Length".as_slice()) {
             Some(Object::Int(n)) => *n,
-            Some(Object::Ref(r)) => self
-                .resolve(&Object::Ref(*r))?
-                .as_int()
-                .ok_or_else(|| Error::new("Length is not an integer"))?,
+            Some(Object::Ref(r)) => {
+                let object_stream =
+                    dict.get(b"Type".as_slice()).and_then(Object::as_name) == Some(b"ObjStm");
+                self.resolve_ref(*r, chain, object_stream)?
+                    .as_int()
+                    .ok_or_else(|| Error::new("Length is not an integer"))?
+            }
             _ => return Err(Error::new("stream without an integer Length")),
         };
-        let length = usize::try_from(length).map_err(|_| Error::new("negative Length"))?;
-        // The keyword stream is followed by CRLF or LF (7.3.8.1).
-        let pos = lx.position();
-        let start = match (self.data.get(pos), self.data.get(pos + 1)) {
-            (Some(b'\r'), Some(b'\n')) => pos + 2,
-            (Some(b'\n'), _) => pos + 1,
-            _ => {
-                return Err(
-                    Error::new("stream keyword not followed by an end of line").at_offset(pos)
-                );
-            }
+        usize::try_from(value).map_err(|_| Error::new("stream Length is out of range"))
+    }
+
+    fn object_stream(&self, num: u32, chain: &mut Vec<u32>) -> Result<Arc<ObjectStream>> {
+        let cache = || {
+            self.object_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
         };
-        let data = self
-            .data
-            .get(start..start + length)
-            .ok_or_else(|| Error::new("stream runs past the end of the file").at_offset(start))?
-            .to_vec();
-        lx.set_position(start + length);
-        match lx.next_token()? {
-            Some((_, Token::Keyword(k))) if k == b"endstream" => Ok(Stream { dict, data }),
-            _ => Err(Error::new("no endstream after Length bytes").at_offset(start + length)),
+        if let Some(stream) = cache().get(&num).cloned() {
+            return Ok(stream);
+        }
+        if !matches!(
+            self.xref.get(&num),
+            Some(Entry::Direct { generation: 0, .. })
+        ) {
+            return Err(Error::new(
+                "object stream does not have an uncompressed generation 0 entry",
+            )
+            .at_object(num));
+        }
+        if chain.contains(&num) {
+            return Err(Error::new("cycle in indirect references").at_object(num));
+        }
+        if chain.len() == 32 {
+            return Err(Error::new("too many indirect references").at_object(num));
+        }
+        chain.push(num);
+        let parsed = (|| {
+            let Object::Stream(stream) = self.read_object(num, chain)? else {
+                return Err(Error::new(
+                    "compressed object does not refer to an object stream",
+                ));
+            };
+            if stream
+                .dict
+                .get(b"Type".as_slice())
+                .and_then(Object::as_name)
+                != Some(b"ObjStm")
+            {
+                return Err(Error::new("object stream without Type ObjStm"));
+            }
+            let data =
+                filter::decode_with(&stream.dict, &stream.data, MAX_STREAM_BYTES, |object| {
+                    self.resolve_nested(object, chain)
+                })?;
+            ObjectStream::parse(&stream.dict, data)
+        })();
+        chain.pop();
+        let parsed = Arc::new(parsed.map_err(|e| e.at_object(num))?);
+        // Do not hold the lock during reference resolution and decoding.
+        Ok(Arc::clone(cache().entry(num).or_insert(parsed)))
+    }
+
+    fn resolve_ref(&self, r: Ref, chain: &mut Vec<u32>, uncompressed: bool) -> Result<Object> {
+        match self.xref.get(&r.num).copied() {
+            Some(entry) if entry.generation() == Some(r.generation) => {
+                if uncompressed && matches!(entry, Entry::Compressed { .. }) {
+                    return Err(
+                        Error::new("object stream Length refers to a compressed object")
+                            .at_object(r.num),
+                    );
+                }
+                self.load_nested(r.num, chain, true, uncompressed)
+            }
+            _ => Ok(Object::Null),
         }
     }
 
-    /// The object, with indirect references followed.
+    /// Whether the given reference identifies a live object in this document.
+    pub(crate) fn has_reference(&self, reference: Ref) -> bool {
+        self.xref
+            .get(&reference.num)
+            .and_then(|entry| entry.generation())
+            == Some(reference.generation)
+    }
+
+    fn resolve_nested(&self, obj: &Object, chain: &mut Vec<u32>) -> Result<Object> {
+        match obj {
+            Object::Ref(r) => self.resolve_ref(*r, chain, false),
+            value => Ok(value.clone()),
+        }
+    }
+
+    /// The object, following active indirect references. An undefined
+    /// reference is a PDF null object.
     pub fn resolve(&self, obj: &Object) -> Result<Object> {
-        (0..32)
-            .try_fold(obj.clone(), |o, _| match o {
-                Object::Ref(r) if r.generation != 0 => Err(Error::new(format!(
-                    "unsupported generation {} of object {}",
-                    r.generation, r.num
-                ))),
-                Object::Ref(r) => self.load(r.num),
-                other => Ok(other),
-            })
-            .and_then(|o| match o {
-                Object::Ref(_) => Err(Error::new("too many indirect references")),
-                other => Ok(other),
-            })
+        self.resolve_nested(obj, &mut Vec::new())
     }
 
     /// The entry `key` of a dictionary, resolved; `None` if it is absent or null.
@@ -290,34 +339,20 @@ impl Document {
 
     /// The numbers of the objects in use, in order.
     pub fn object_numbers(&self) -> impl Iterator<Item = u32> + '_ {
-        self.xref.keys().copied()
+        self.xref
+            .iter()
+            .filter_map(|(&num, entry)| entry.generation().map(|_| num))
     }
 
     pub fn trailer(&self) -> &Dict {
         &self.trailer
     }
 
-    /// The decoded data of a stream: no filter or `FlateDecode` only.
+    /// The decoded bytes of a PDF stream.
     pub fn stream_data(&self, stream: &Stream) -> Result<Vec<u8>> {
-        if let Some(parms) = self.get(&stream.dict, "DecodeParms")? {
-            return Err(unsupported("DecodeParms", &parms));
-        }
-        let filters = match self.get(&stream.dict, "Filter")? {
-            None => vec![],
-            Some(Object::Array(a)) => a
-                .iter()
-                .map(|f| self.resolve(f))
-                .collect::<Result<Vec<_>>>()?,
-            Some(f) => vec![f],
-        };
-        match filters.as_slice() {
-            [] => Ok(stream.data.clone()),
-            [f] if f.as_name() == Some(b"FlateDecode") => {
-                flate::inflate_zlib(&stream.data, MAX_STREAM_BYTES)
-            }
-            [f] => Err(unsupported("Filter", f)),
-            many => Err(unsupported("Filter", &Object::Array(many.to_vec()))),
-        }
+        filter::decode_with(&stream.dict, &stream.data, MAX_STREAM_BYTES, |o| {
+            self.resolve(o)
+        })
     }
 
     /// The pages in order (ISO 32000-1 7.7.3).
@@ -481,7 +516,10 @@ impl Document {
         let decoded = streams
             .iter()
             .map(|s| match self.resolve(s)? {
-                Object::Stream(st) => self.stream_data(&st),
+                Object::Stream(st) => self.stream_data(&st).map_err(|e| match s {
+                    Object::Ref(r) => e.at_object(r.num),
+                    _ => e,
+                }),
                 other => Err(Error::new(format!(
                     "Contents is not a stream: {}",
                     other.describe()
@@ -511,58 +549,8 @@ impl Inherited {
     }
 }
 
-/// Reads the classic xref table at `at` and the trailer after it.
-fn read_xref(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
-    let mut lx = Lexer::new(data, at);
-    match lx.next_token()? {
-        Some((_, Token::Keyword(k))) if k == b"xref" => {}
-        Some((_, Token::Int(_))) => return Err(Error::new("unsupported xref stream").at_offset(at)),
-        _ => return Err(Error::new("no xref table at startxref").at_offset(at)),
-    }
-    let mut xref = BTreeMap::new();
-    loop {
-        match lx.next_token()? {
-            Some((_, Token::Keyword(k))) if k == b"trailer" => break,
-            Some((sat, Token::Int(start))) => {
-                let count = match lx.next_token()? {
-                    Some((_, Token::Int(c))) if c >= 0 => c,
-                    _ => return Err(Error::new("malformed xref subsection").at_offset(sat)),
-                };
-                (0..count).try_for_each(|i| {
-                    let entry = (lx.next_token()?, lx.next_token()?, lx.next_token()?);
-                    match entry {
-                        (
-                            Some((_, Token::Int(offset))),
-                            Some((_, Token::Int(generation))),
-                            Some((_, Token::Keyword(kind))),
-                        ) => {
-                            let num = u32::try_from(start + i)
-                                .map_err(|_| Error::new("object number out of range"))?;
-                            match kind {
-                                b"n" => {
-                                    let offset = usize::try_from(offset)
-                                        .map_err(|_| Error::new("negative offset"))?;
-                                    let generation = u16::try_from(generation)
-                                        .map_err(|_| Error::new("generation out of range"))?;
-                                    xref.insert(num, (offset, generation));
-                                    Ok(())
-                                }
-                                b"f" => Ok(()),
-                                _ => Err(Error::new("malformed xref entry").at_offset(sat)),
-                            }
-                        }
-                        _ => Err(Error::new("malformed xref entry").at_offset(sat)),
-                    }
-                })?;
-            }
-            _ => return Err(Error::new("malformed xref table").at_offset(at)),
-        }
-    }
-    match parse_object(&mut lx, true)? {
-        Object::Dict(d) => Ok((xref, d)),
-        _ => Err(Error::new("trailer is not a dictionary")),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod xref_tests;

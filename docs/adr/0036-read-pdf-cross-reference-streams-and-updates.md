@@ -1,6 +1,6 @@
 # ADR 0036: xref ストリーム、オブジェクトストリーム、増分更新を読む
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

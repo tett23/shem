@@ -12,6 +12,7 @@ v1 では、汎用の PDF のラスタライザを目指す（[roadmap.md](roadm
 
 v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜[0012](adr/0012-parallel-library-api.md)）、musl の配布物でスレッドを増やすと遅くなる問題の修正（[ADR 0013](adr/0013-fewer-allocations-for-musl-threads.md)）、スレッドごとの作業用の場所と、検査と塗りの高速化（[ADR 0014](adr/0014-thread-workspaces-and-faster-check-and-fill.md)）、PNG の書き出し、描画、Flate の展開の高速化（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）、ブラウザと Deno で動かす wasm のモジュール（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）、Deflate の探索、密な格子の掃き出し、演算子の数の高速化（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）、交点の持ち越しを i64 のどの座標でも正しくする変更（[ADR 0020](adr/0020-carried-crossings-for-every-i64.md)）、悪意のある入力への上限（[ADR 0021](adr/0021-limits-on-hostile-input.md)）、キャンバスの外の線分と曲線に時間をかけない変更（[ADR 0022](adr/0022-no-work-for-geometry-off-the-canvas.md)）、線の継ぎ目の miter の点の求め方（[ADR 0023](adr/0023-miter-points-within-the-limit.md)）、リリースの出自の証明と、CI とリリースの固定と保護（[ADR 0024](adr/0024-provenance-and-pinning-for-ci-and-releases.md)）、ページのパスの線と、丸い線端と破線（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)、[ADR 0026](adr/0026-corrections-to-round-caps-and-dashes.md)）を実装し、v0.1.0-rc8 をプレリリースとして出した。
 さらに、画像と図版の中身の描画（[ADR 0027](adr/0027-images-and-figures.md)、[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)、[ADR 0029](adr/0029-details-left-open-by-images-and-forms.md)）と、Form の展開、切り抜きの入れ子、JPEG の走査の上限（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）を実装し、v0.1.0-rc9 をプレリリースとして出した。
+現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -98,20 +99,21 @@ shem --help
 ## 読む PDF の部分集合
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
-範囲の外の入力と壊れた入力は、エラーで止める。読み飛ばしも、近いものでの代用もしない。
+範囲の外の入力と壊れた入力は、エラーで止める。互換セクション内の未知の演算子は、後述の規則に従って読み飛ばす。
 エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator TJ` の形で示す。
 
 ### ファイルの構造
 
-- 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表と trailer を読む。
-- xref のストリーム、オブジェクトのストリーム（`/Type /ObjStm`）、trailer の `Prev`、`XRefStm`、`Encrypt`、世代番号が 0 でないオブジェクトは、エラーにする。xref の表の位置にそのオブジェクトがないときもエラーにする。
+- 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
+- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
-- 中身を読むストリームのフィルタは、なしか `FlateDecode` だけとする。`DecodeParms` はエラーにする。Flate の伸長は自前で行い、Adler-32 が合わなければエラーにする。
+- バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - ページの木をたどり、`Resources`、`MediaBox`、`Rotate` を継承する。木の循環はエラーにする。`Rotate` は 0 だけを認め、`UserUnit` はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。注釈は読まない。
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d m l c h re f f* S B B* n W W* k K cs CS sc SC scn BT ET Tf Tz Tm Tr Tj Do sh BDC EMC` だけで、ほかの演算子は `unsupported operator <演算子>` のエラーにする。
+解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tm Tr Tj Do sh BMC BDC EMC MP DP BX EX` である。
+その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
@@ -120,9 +122,10 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
 - `sc` と `SC` は 1 個から 4 個の数を取る。`CS` は名前 1 を取る。
-- `q` と `Q`、`BT` と `ET`、`BDC` と `EMC` は対応する。文字のオブジェクトの中では `q Q cm Do sh BT` とパスの演算子を、パスの途中では `m l c h re W W*` とパスを終える演算子 `f f* S B B* n` 以外を、エラーにする（ISO 32000-1 の附属書 L の図 9）。`l`、`c`、`h`、`W`、`W*` は現在の点を要る。`J`、`j`、`M`、`d`、`CS`、`sc`、`SC` は `w` と同じ場所に置ける。
+- `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
+- 文字のオブジェクトの中では `q Q cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - `W` と `W*` の直後には、パスを終える演算子だけを置ける。ほかの演算子は `<演算子> after W` のエラーにする。
-- `Tf`、`cs`、`CS`、`Do` の名前は、ページの `Resources` の `Font`、`ColorSpace`、`XObject` になければエラーにする。
+- `Tf`、`Do` の名前は `Resources` の `Font`、`XObject` から引く。`cs` と `CS` は組み込みのデバイス色空間か、`ColorSpace` の資源名を取る。
 - `sh` は名前を一つ取り、ページまたは Form の `Resources` の `Shading` から引く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
 
 ### 入れ子、フォントの解釈、伸長の上限
@@ -134,7 +137,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - ページの木は、根の `Pages` を 1 段目として 64 段までとする。65 段目のノードのオブジェクトの番号で `page tree nested deeper than 64` のエラーにする。循環の検査はそのまま行う。
 - CFF の一つのグリフの解釈は、本体とサブルーチンの数と演算子を一つずつ数えて 65,536 段までとし、超えれば `charstring longer than 65536 steps` のエラーにする。呼び出しの深さ（10）と引数のスタック（48）の上限は変わらない。
 - TrueType の一つのアウトラインが読むグリフは、自身と部品を合わせて 256 個までとし、超えれば `composite glyph of more than 256 glyphs` のエラーにする。入れ子の深さ（8）の上限は変わらない。
-- 一つのストリームの伸長の後の大きさは 2^26 バイト（64 MiB）までとする。上限を超えるバイトを書く前に `decoded data larger than 67108864 bytes` のエラーにするので、伸長に確保するメモリは上限の 2 倍を超えない。`Contents` の配列は、ストリームごとに上限を当てる。文書全体の上限は置かない。
+- 内容やフォントなどのストリームの各復号段は 2^26 バイト（64 MiB）までとする。画像の最終段には期待する標本のバイト数を、中間段にはその数と 2^26 バイトの大きいほうを使う。予測子は、元の標本列に戻した大きさを上限と照合する。`Contents` の配列は、ストリームごとに上限を当てる（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 一つのページで置く Form は、入れ子の中のものも数えて 4,096 回までとし、超えれば `more than 4096 forms in a page` のエラーにする。一つのページで解釈する Form の内容は合計 2^26 バイトまでとし、超えれば `form contents larger than 67108864 bytes in a page` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜き（`W`、`W*`、Form の `BBox`）は 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。切り抜きの数は、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - 一つの JPEG の走査は 256 個までとし、超えれば `JPEG with more than 256 scans` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
@@ -147,6 +150,8 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 装置の空間は左上を原点とし、x を右、y を下に向ける。ページの初期の CTM は `[s 0 0 −s −s·llx s·ury]`（`s = dpi / 72`、`MediaBox` が `[llx lly urx ury]`）で、`cm` は `CTM ← M × CTM` とする。
 - 画像の幅と高さは、`MediaBox` の幅と高さに `dpi / 72` を掛けて切り上げる。0 になるか、画素の数が 2^28 を超えればエラーにする。
 - パスの点は、作るときに CTM で装置の空間に写し、画素の 1/256 の整数に丸める。`l` は現在の点から線分を加え、`re` は `m`、三つの `l`、`h` と同じとする。
+- `v` は第一制御点を現在点とし、`y` は第二制御点を終点として `c` と同じ曲線を作る。`s`、`b`、`b*` はサブパスを閉じてから描く。`F` は `f` と同じ塗りを行う（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- ページと Form のパスで、`i` は 0〜100 画素の平坦度を設定する。0 は既定の 1/16 画素に戻し、正の値は既定値との小さいほうを使う。設定は `q` と `Q` で保存と復元する（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - 3 次のベジエ曲線は、制御点の二階差分の大きいほうが 1/16 画素以下になるまで中点で二分し、線分の列にする。深さは 16 までとする。
 - 塗りは `f` と `B` で nonzero の規則、`f*` と `B*` で偶奇の規則とする（[ADR 0027](adr/0027-images-and-figures.md)）。覆いは ftgrays と同じく、セルごとの cover と area を整数で積み、行ごとに左から累積して求め、`(v × 255 + ONE/2) / ONE` で 0 から 255 の不透明度にする。
 - ページは白で始まる。塗る色 `c` は、不透明度 `a` で画素 `p` に `(c × a + p × (255 − a) + 127) / 255` として合成する。塗りの演算子ごとに、パス全体の覆いを求めてから一度だけ合成する。
@@ -162,7 +167,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `S` のパスの平坦化した点の x と y の絶対値に余白 `16 · half + 16` を足した値が `2^31 − 1` を超えれば、`stroke outside the range of coordinates` のエラーにする。これらのエラーは、画素を描かない検査で見つける。
 - ここまでの線の規則は、CTM が角を保つ（`a == d && −b == c` か `−a == d && b == c`）ときのものである。角を保たない CTM での線は、利用者の空間で線の多角形を作り、その点を CTM で装置の空間に写して丸める（[ADR 0027](adr/0027-images-and-figures.md)）。利用者の空間の点は Q32.32 の値（2^−32 単位の整数）で持ち、`half` は線の幅の半分、破線の要素と位相は利用者の空間の値のままとする。線端の円板と継ぎ目は利用者の空間の円で作るので、装置の空間では楕円になる。
 - 角を保たない CTM での曲線は、利用者の空間で、制御点の二階差分が `2^60 / S` 以下になるまで中点で二分する。`S` は `isqrt(a² + b² + c² + d²) + 1`（Q32.32 の値の整数の平方根に 1 を足した、拡大率の上界）である。キャンバスの外の平坦化は省かない。破線の周期は、`S` を掛けた値が 1/16 画素未満（`周期 · S < 2^60`）なら `dash pattern shorter than 1/16 pixel` のエラーにする。
-- 角を保たない CTM での線は、継ぎ目と法線の計算のために、区間の方向の成分を 2^28 未満にシフトする（[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)）。利用者の空間の点の絶対値が 2^62 以上なら `stroke outside the range of coordinates` のエラーにする。多角形の点を装置の空間に写した値が `2^31 − 1` を超えても同じエラーにする。幅 0 の線は `zero-width stroke with a CTM that does not keep angles` のエラーにする。これらのエラーも、画素を描かない検査で見つける。
+- 角を保たない CTM での線は、継ぎ目と法線の計算のために、区間の方向の成分を 2^28 未満にシフトする（[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)）。利用者の空間の点の絶対値が 2^62 以上なら `stroke outside the range of coordinates` のエラーにする。多角形の点を装置の空間に写した値が `2^31 − 1` を超えても同じエラーにする。ページと Form のパスで幅が 0 の線は、破線の位置を利用者の空間で決め、装置の空間で幅 1 画素に描く（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。これらのエラーも、画素を描かない検査で見つける。
 - 線分の交点は、キャンバスの行（y が 0 以上、高さ以下）と列（x が 0 以上、幅以下）の中だけを求める（[ADR 0022](adr/0022-no-work-for-geometry-off-the-canvas.md)）。キャンバスの右と上下のセルは捨て、左のセルは行ごとに列 −1 の一つのセルにまとめて cover だけを足す。
 - 曲線の二分は、部分の曲線の四つの制御点がすべてキャンバスの上（y が −m 以下）、下（y が高さ + m 以上）、右（x が幅 + m 以上）、左（x が −m − 1 以下）のどれか一つの領域にあれば、そこで止めて部分の曲線を一本の線分にする。余白 `m` は、`0 Tr` の字では 0、`2 Tr` の字では線の幅の半分 `half`（装置の単位）に対して `16 · half + 16` とする。
 - ページのパスの `c` の余白は、`c` を読んだときのグラフィックスの状態で決める（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。実線（空の配列）で CTM が角を保てば `16 · half + 16`、破線なら平坦化を省かず、CTM が角を保たなければ 0 とする。`f` の画素は余白によらない。
@@ -238,13 +243,13 @@ CTM が特異なら資源を検査して描画を省く。
 
 - 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
-- フィルタは、なし、`FlateDecode`、`DCTDecode` のどれか一つとする。ほかのフィルタと二つ以上のフィルタは `unsupported Filter <値>`、`DecodeParms` は `unsupported DecodeParms <値>` のエラーにする。
+- バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 色空間は、`DeviceGray`、`DeviceCMYK`、`ICCBased`（`N` が 1、3、4）と、それらを基にする `Indexed` とする。名前の `DeviceRGB` を含むほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は文字列で、長さが `(hival + 1) × 基の色空間の成分の数` でなければエラーにする。`hival` は 0 から 255 とする。
-- `BitsPerComponent` は、フィルタがなしか `FlateDecode` なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
-- フィルタがなしか `FlateDecode` の標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイトの数が `Height` 行の分と違えば `the image data does not have the size of the image` のエラーにする。伸長はその大きさで打ち切るので、確保するメモリは標本の大きさを超えない。
+- `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
+- JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
 - `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`）か、すべての組を反転した配列 `[1 0 …]` だけを認め、反転なら 8 ビットにした後に `255 − v` とする。`Indexed` の反転と、ほかの配列は `unsupported Decode <配列>` のエラーにする。
 - 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、`ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引き、表のバイトを 8 ビットの成分として基の色空間で RGB にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。
-- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8、フィルタがなしか `FlateDecode` の画像だけを認める。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
+- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
 
 ### JPEG
 
@@ -281,9 +286,9 @@ CTM が特異なら資源を検査して描画を省く。
 - RGB は、各成分を同じ `round(x × 255)` で 0 から 255 にする（[ADR 0027](adr/0027-images-and-figures.md)）。
 - `ICCBased` の色空間は、プロファイルを読まず、ストリームの `N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で RGB にする（[ADR 0027](adr/0027-images-and-figures.md)）。`Alternate` と `Range` は読まない。`N` がほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
 - Separation は、代替の色空間が DeviceCMYK か DeviceGray で、変換が `N` 1 の `FunctionType 2` のものだけを読む。濃度 `t` を `Domain` に切り詰め、`C0 + t × (C1 − C0)` を代替の色空間で RGB にする。`cs` の後の色は濃度 1 とする。色材の名前は使わない。
-- `cs` は塗りの色空間を、`CS` は線の色空間を、ページの `Resources` の `ColorSpace` にある `ICCBased` か Separation にする。`ICCBased` を選んだ後の色は黒とする。
+- `cs` は塗りの色空間を、`CS` は線の色空間を、DeviceGray、DeviceRGB、DeviceCMYK、資源の `ICCBased` か Separation にする。組み込みの色空間と ICCBased を選んだ直後は黒とする。`g/G` と `rg/RG` は色空間と色を同時に設定する。デバイス色空間を明示して選ぶとき、対応する `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があればエラーにする（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - `k` は塗りの色を、`K` は線の色を DeviceCMYK にする。`sc` は塗りの色を、`SC` は線の色を、その色空間の成分の数の数で指定する。色空間が `ICCBased` か Device のときだけ認め、成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>`、Separation なら `unsupported <演算子> with a Separation color space` のエラーにする。`scn` は塗りの色空間が Separation のときだけ認める。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
-- 塗りや線の色空間として名前の DeviceRGB や Indexed を指定するとエラーにする。
+- 塗りや線の色空間に Indexed を指定するとエラーにする。
 
 ## 決定性
 

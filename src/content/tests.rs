@@ -112,9 +112,8 @@ fn wrong_operands_are_errors() {
 #[test]
 fn unsupported_operators_are_errors() {
     for op in [
-        "TJ", "Td", "TD", "T*", "'", "\"", "Tc", "Tw", "TL", "Ts", "v", "y", "s", "b", "gs", "BI",
-        "d0", "d1", "g", "G", "rg", "RG", "SCN", "BX", "EX", "MP", "DP", "BMC", "ri", "i", "F",
-        "b*", "Tk",
+        "TJ", "Td", "TD", "T*", "'", "\"", "Tc", "Tw", "TL", "Ts", "gs", "BI", "d0", "d1", "SCN",
+        "ri", "Tk",
     ] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
@@ -275,6 +274,32 @@ fn marked_content() {
 }
 
 #[test]
+fn adr0037_i1_marked_points_and_sections() {
+    assert!(parse(b"/P BMC /P MP /P <<>> DP EMC").is_ok());
+    assert!(parse(b"BT /P BMC /P MP EMC ET").is_ok());
+    assert!(err("/P 1 DP").contains("wrong operands of DP"));
+}
+
+#[test]
+fn adr0037_i2_balanced_scopes() {
+    assert!(parse(b"BX /P BMC EMC EX").is_ok());
+    assert!(err("BX /P BMC EX EMC").contains("EX"));
+    assert!(err("EX").contains("EX"));
+    assert!(err("BX").contains("not closed"));
+}
+
+#[test]
+fn adr0037_i3_compatibility_unknown_only() {
+    assert!(parse(b"BX BX 1 /X Unknown EX EX 2 w").is_ok());
+    assert!(err("1 /X Unknown").contains("unsupported operator Unknown"));
+    assert!(err("BX 0 TJ EX").contains("unsupported operator TJ"));
+    assert!(err("BX BI EX").contains("unsupported operator BI"));
+    assert!(err("BX 1e5 EX").contains("unsupported operator 1e5"));
+    assert!(err("BX 1 0 R EX").contains("unsupported operator R"));
+    assert!(parse(b"BX 1 /X Unknown 2 w EX").is_ok());
+}
+
+#[test]
 fn comments_and_line_ends() {
     assert_eq!(
         ops("q % a comment Q\r\nQ"),
@@ -326,13 +351,19 @@ fn show(ops: &[Op]) -> String {
         Restore => "Q".into(),
         Concat(m) => format!("cm({})", matrix(m)),
         LineWidth(v) => format!("w({v})"),
+        Flatness(v) => format!("i({v})"),
         MoveTo(x, y) => format!("m({x},{y})"),
         LineTo(x, y) => format!("l({x},{y})"),
         CurveTo(v) => format!("c({})", nums(v)),
+        CurveFromCurrent(v) => format!("v({})", nums(v)),
+        CurveToRepeatedEnd(v) => format!("y({})", nums(v)),
         ClosePath => "h".into(),
         Rect(v) => format!("re({})", nums(v)),
         Fill => "f".into(),
         Stroke => "S".into(),
+        CloseStroke => "s".into(),
+        CloseFillStroke => "b".into(),
+        CloseFillStrokeEvenOdd => "b*".into(),
         LineCap(c) => format!("J({c})"),
         Dash(a, p) => format!("d([{}],{p})", nums(a)),
         LineJoin(j) => format!("j({j})"),
@@ -348,6 +379,10 @@ fn show(ops: &[Op]) -> String {
         StrokeComponents(c) => format!("SC({})", nums(c.as_slice())),
         FillCmyk(v) => format!("k({})", nums(v)),
         StrokeCmyk(v) => format!("K({})", nums(v)),
+        FillGray(v) => format!("g({v})"),
+        StrokeGray(v) => format!("G({v})"),
+        FillRgb(v) => format!("rg({})", nums(v)),
+        StrokeRgb(v) => format!("RG({})", nums(v)),
         FillSpace(n) => format!("cs({})", name(n)),
         FillColor(v) => format!("scn({v})"),
         BeginText => "BT".into(),
@@ -364,6 +399,9 @@ fn show(ops: &[Op]) -> String {
         Shade(n) => format!("sh({})", name(n)),
         BeginMarked => "BDC".into(),
         EndMarked => "EMC".into(),
+        MarkPoint => "MP".into(),
+        BeginCompat => "BX".into(),
+        EndCompat => "EX".into(),
     };
     ops.iter()
         .map(|op| show_op(&op.operator))
