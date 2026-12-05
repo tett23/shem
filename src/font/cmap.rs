@@ -1,4 +1,6 @@
-//! Embedded CID CMaps and their bases (docs/adr/0044 and 0045).
+//! Embedded and predefined CID CMaps (docs/adr/0044, 0045 and 0046).
+
+mod predefined;
 
 use std::collections::BTreeMap;
 
@@ -39,14 +41,19 @@ impl CMap {
         cidfont: &Dict,
         reference: Option<Ref>,
     ) -> Result<Self> {
-        Chain {
-            doc,
-            descendant: SystemInfo::in_dictionary(doc, cidfont)?,
-            references: Vec::new(),
-            remaining: MAX_STREAM_BYTES,
-        }
-        .load(stream, reference, 1)
-        .map(|(_, cmap)| cmap)
+        Chain::new(doc, cidfont)?
+            .load(stream, reference, 1)
+            .map(|(_, cmap)| cmap)
+    }
+
+    pub(super) fn load_predefined(doc: &Document, name: &[u8], cidfont: &Dict) -> Result<Self> {
+        let data = predefined::data(name).ok_or_else(|| {
+            Error::new(format!(
+                "unsupported Encoding {}",
+                String::from_utf8_lossy(name)
+            ))
+        })?;
+        Chain::new(doc, cidfont)?.load_predefined(name, data, 1)
     }
 
     pub(super) fn is_vertical(&self) -> bool {
@@ -105,7 +112,27 @@ struct Chain<'d> {
     remaining: usize,
 }
 
-impl Chain<'_> {
+impl<'d> Chain<'d> {
+    fn new(doc: &'d Document, cidfont: &Dict) -> Result<Self> {
+        Ok(Self {
+            doc,
+            descendant: SystemInfo::in_dictionary(doc, cidfont)?,
+            references: Vec::new(),
+            remaining: MAX_STREAM_BYTES,
+        })
+    }
+
+    fn check_collection(&self, system: &SystemInfo) -> Result<()> {
+        if system.registry != self.descendant.registry
+            || system.ordering != self.descendant.ordering
+        {
+            return Err(Error::new(
+                "CMap and CIDFont use different character collections",
+            ));
+        }
+        Ok(())
+    }
+
     fn load(
         &mut self,
         stream: &Stream,
@@ -129,13 +156,7 @@ impl Chain<'_> {
             return Err(Error::new("CMap dictionary is missing a CMapName name"));
         };
         let system = SystemInfo::in_dictionary(doc, &stream.dict)?;
-        if system.registry != self.descendant.registry
-            || system.ordering != self.descendant.ordering
-        {
-            return Err(Error::new(
-                "CMap and CIDFont use different character collections",
-            ));
-        }
+        self.check_collection(&system)?;
         let mode = match doc.get(&stream.dict, "WMode")? {
             None => 0,
             Some(Object::Int(mode @ (0 | 1))) => mode,
@@ -147,13 +168,29 @@ impl Chain<'_> {
             .remaining
             .checked_sub(data.len())
             .ok_or_else(|| flate::too_large(self.remaining))?;
-        let (base_name, mut cmap) =
-            self.load_base(stream.dict.get(b"UseCMap".as_slice()), depth)?;
-        let mappings = Parser::new(doc, &data, &mut cmap.spaces, base_name.as_deref())
-            .parse(&name, &system, mode)?;
-        cmap.layers.push(mappings);
-        cmap.vertical = mode == 1;
+        let (base_name, base) = self.load_base(stream.dict.get(b"UseCMap".as_slice()), depth)?;
+        let (cmap, _) =
+            Parser::new(doc, &data, base).parse(&name, Some((&system, mode)), |body| {
+                if base_name.as_deref() != Some(body) {
+                    return Err(Error::new("CMap: invalid usecmap declaration"));
+                }
+                Ok(None)
+            })?;
         Ok((name, cmap))
+    }
+
+    fn load_predefined(&self, name: &[u8], data: &[u8], depth: usize) -> Result<CMap> {
+        if depth > MAX_CHAIN_DEPTH {
+            return Err(Error::new("CMap UseCMap chain exceeds maximum depth"));
+        }
+        let (cmap, system) =
+            Parser::new(self.doc, data, CMap::default()).parse(name, None, |base| {
+                let data = predefined::data(base)
+                    .ok_or_else(|| Error::new("invalid or unsupported CMap UseCMap"))?;
+                self.load_predefined(base, data, depth + 1).map(Some)
+            })?;
+        self.check_collection(&system)?;
+        Ok(cmap)
     }
 
     fn load_base(
@@ -191,6 +228,12 @@ impl Chain<'_> {
                         ..CMap::default()
                     },
                 ))
+            }
+            (Object::Name(name), _) => {
+                let data = predefined::data(&name)
+                    .ok_or_else(|| Error::new("invalid or unsupported CMap UseCMap"))?;
+                let base = self.load_predefined(&name, data, depth + 1)?;
+                Ok((Some(name), base))
             }
             _ => Err(Error::new("invalid or unsupported CMap UseCMap")),
         }
@@ -429,10 +472,10 @@ impl Block {
 struct Parser<'a, 'd> {
     lexer: Lexer<'a>,
     doc: &'d Document,
-    spaces: &'a mut CodeSpaces,
+    cmap: CMap,
     mappings: Mappings,
-    base_name: Option<&'a [u8]>,
     seen_usecmap: bool,
+    started_codespaces: bool,
     started_mappings: bool,
     name: Option<Vec<u8>>,
     system: Option<SystemInfo>,
@@ -440,19 +483,14 @@ struct Parser<'a, 'd> {
 }
 
 impl<'a, 'd> Parser<'a, 'd> {
-    fn new(
-        doc: &'d Document,
-        data: &'a [u8],
-        spaces: &'a mut CodeSpaces,
-        base_name: Option<&'a [u8]>,
-    ) -> Self {
+    fn new(doc: &'d Document, data: &'a [u8], cmap: CMap) -> Self {
         Self {
             lexer: Lexer::new(data, 0),
             doc,
-            spaces,
+            cmap,
             mappings: Mappings::default(),
-            base_name,
             seen_usecmap: false,
+            started_codespaces: false,
             started_mappings: false,
             name: None,
             system: None,
@@ -509,12 +547,17 @@ impl<'a, 'd> Parser<'a, 'd> {
         }
     }
 
-    fn parse(mut self, name: &[u8], system: &SystemInfo, mode: i64) -> Result<Mappings> {
+    fn parse(
+        mut self,
+        name: &[u8],
+        dictionary: Option<(&SystemInfo, i64)>,
+        mut load_base: impl FnMut(&[u8]) -> Result<Option<CMap>>,
+    ) -> Result<(CMap, SystemInfo)> {
         let wrapped = self.start()?;
         loop {
             match self.next()? {
                 Token::Keyword(b"endcmap") => break,
-                Token::Name(name) => self.declaration(&name)?,
+                Token::Name(name) => self.declaration(&name, &mut load_base)?,
                 Token::Int(value) => self.numbered_block(value)?,
                 _ => return Err(self.error("unsupported declaration or block")),
             }
@@ -531,25 +574,42 @@ impl<'a, 'd> Parser<'a, 'd> {
         if self.lexer.next_token()?.is_some() {
             return Err(self.error("unexpected data after endcmap"));
         }
-        if self.name.as_deref() != Some(name) || self.system.as_ref() != Some(system) {
-            return Err(self.error("CMapName or CIDSystemInfo does not match the dictionary"));
+        if self.name.as_deref() != Some(name) {
+            return Err(self.error("CMapName does not match the expected name"));
         }
-        if self.mode != mode {
-            return Err(self.error("WMode does not match the dictionary"));
+        let Some(system) = self.system.take() else {
+            return Err(self.error("missing CIDSystemInfo"));
+        };
+        if let Some((expected_system, expected_mode)) = dictionary {
+            if &system != expected_system {
+                return Err(self.error("CIDSystemInfo does not match the dictionary"));
+            }
+            if self.mode != expected_mode {
+                return Err(self.error("WMode does not match the dictionary"));
+            }
         }
-        if !self.started_mappings && self.base_name.is_none() {
-            self.spaces.finish()?;
+        if self.cmap.spaces.max_through.is_empty() {
+            self.cmap.spaces.finish()?;
         }
         self.mappings.normal.sort();
         self.mappings.notdef.sort();
-        Ok(self.mappings)
+        self.cmap.layers.push(self.mappings);
+        self.cmap.vertical = self.mode == 1;
+        Ok((self.cmap, system))
     }
 
-    fn declaration(&mut self, name: &[u8]) -> Result<()> {
+    fn declaration(
+        &mut self,
+        name: &[u8],
+        load_base: impl FnOnce(&[u8]) -> Result<Option<CMap>>,
+    ) -> Result<()> {
         let value = self.next()?;
         if matches!(value, Token::Keyword(b"usecmap")) {
-            if self.base_name != Some(name) || self.seen_usecmap || self.started_mappings {
+            if self.seen_usecmap || self.started_codespaces || self.started_mappings {
                 return Err(self.error("invalid usecmap declaration"));
+            }
+            if let Some(base) = load_base(name).map_err(|e| e.at_offset(self.lexer.position()))? {
+                self.cmap = base;
             }
             self.seen_usecmap = true;
             return Ok(());
@@ -627,19 +687,20 @@ impl<'a, 'd> Parser<'a, 'd> {
             return Err(self.error("invalid block entry count"));
         }
         if matches!(block, Block::Spaces) {
-            if self.base_name.is_some() {
-                return Err(self.error("cannot redeclare an inherited codespace"));
-            }
             if self.started_mappings {
                 return Err(self.error("codespace must precede mappings"));
             }
+            if !self.cmap.spaces.max_through.is_empty() {
+                return Err(self.error("cannot redeclare an inherited codespace"));
+            }
+            self.started_codespaces = true;
             for _ in 0..count {
                 let range = self.code_range(false)?;
-                self.spaces.ranges.push(range);
+                self.cmap.spaces.ranges.push(range);
             }
         } else {
-            if !self.started_mappings && self.base_name.is_none() {
-                self.spaces.finish()?;
+            if self.cmap.spaces.max_through.is_empty() {
+                self.cmap.spaces.finish()?;
             }
             self.started_mappings = true;
             for _ in 0..count {
@@ -688,7 +749,7 @@ impl<'a, 'd> Parser<'a, 'd> {
         if range.low[..prefix_len] != range.high[..prefix_len] {
             return Err(self.error("mapping bounds differ before the last byte"));
         }
-        if !range.covered_by(self.spaces) {
+        if !range.covered_by(&self.cmap.spaces) {
             return Err(self.error("mapping is outside the codespace"));
         }
         let cid = match self.next()? {

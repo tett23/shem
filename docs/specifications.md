@@ -221,7 +221,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 フォントは、Type 0 のフォントと一つの CIDFont だけを読み、アウトラインは自前で読む。ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)）。
 
-- `Encoding` は `/Identity-H`、`/Identity-V`、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。埋め込み CMap の規則は[埋め込み CMap](#埋め込み-cmap)で定める。
+- `Encoding` は ISO 32000-1 の表 118 の定義済み CMap、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。他の定義済み CMap には[同梱 CMap](#同梱-cmap)の規則を使う。
 - `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
 - Type 2 charstring は、パスの演算子、`endchar`、サブルーチンの呼び出し、ヒントの演算子（数えるだけ）を解釈する。算術と記憶の演算子、`random`、`seac` の形の `endchar` はエラーにする。スタックは 48、呼び出しの深さは 10 までとする。
 - `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
@@ -243,11 +243,17 @@ CMap のストリームを復号し、コードスペース、通常の CID 対�
 
 #### CMap の継承
 
-辞書の `UseCMap` は基底の CMap を指定する。値は埋め込み CMap のストリーム、`/Identity-H`、`/Identity-V` のいずれかとする。本文にも `usecmap` を書く場合は、範囲を宣言する前に一度だけ置き、名前を辞書が指定する基底の名前に一致させる（[ADR 0045](adr/0045-inherit-cid-cmaps.md)）。
+辞書の `UseCMap` は基底の CMap を指定する。値は埋め込み CMap のストリームか、ISO 32000-1 の表 118 にある定義済み CMap の名前とする。本文にも `usecmap` を書く場合は、範囲を宣言する前に一度だけ置き、名前を辞書が指定する基底の名前に一致させる（[ADR 0045](adr/0045-inherit-cid-cmaps.md)、[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
 
 コードスペースは基底から継承する。`UseCMap` を指定した CMap でコードスペースを宣言するとエラーにする。通常の CID 対応と未定義文字用の対応は、それぞれ参照元から基底の順で調べる。Identity を基底とする場合は、2 バイトの文字コードをその値の CID に対応させる。書字方向は、フォントの `Encoding` が直接参照する CMap の `WMode` で決める。
 
 継承鎖は最初の CMap と名前で指定した基底を含めて 5 段までとする。復号する埋め込み CMap の合計は 2^26 バイトまでとする。不正な参照、循環、上限の超過は描画前にエラーにする。
+
+### 同梱 CMap
+
+ISO 32000-1 の表 118 のうち、Identity 以外の 59 種をネイティブ版と Wasm に同梱する。PDF のバージョンにかかわらず、名前から同じ同梱資源を引く。同梱資源は `CMapName` を登録名と照合し、本文の `usecmap` で基底の同梱資源を指定する（[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
+
+`Registry` と `Ordering` は CIDFont と一致させる。`Supplement` の差は許容し、対応するグリフがない場合は埋め込み CMap と同じ代替規則を使う。`Encoding` が参照する CMap の `WMode` を使い、書字方向を決める。
 
 ## 画像と図版
 
@@ -394,9 +400,10 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 
 `v` で始まるタグを push すると、Linux の x86-64 と aarch64（musl で静的にリンク）と macOS の aarch64 のアーカイブ `shem-<タグ>-<ターゲット>.tar.gz` と `SHA256SUMS` を、GitHub の Releases に置く（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)）。
 同じリリースに、wasm のモジュール `shem.wasm` も置く。名前は版によらず同じで、`SHA256SUMS` にも入る（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
+同梱 CJK CMap のライセンス文書 `LICENSE-Adobe-CMaps.md` をネイティブ版のアーカイブに含め、同じリリースに単独でも置く。単独の文書も `SHA256SUMS` に含める（[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
 タグと `Cargo.toml` の版が合わないか、タグのコミットが main の祖先でなければ、リリースは失敗する（[ADR 0024](adr/0024-provenance-and-pinning-for-ci-and-releases.md)）。
 
-リリースの成果物（三つのアーカイブと `shem.wasm`）には、リリースのワークフローで、ビルドの出自の attestation を付ける。
+リリースの成果物（三つのアーカイブ、`shem.wasm`、単独の `LICENSE-Adobe-CMaps.md`）には、リリースのワークフローで、出自の attestation を付ける。
 `gh attestation verify <ファイル> -R tett23/shem` で確かめられる。
 `SHA256SUMS` は同じリリースに置くので、取得の破損を確かめるものであり、リリースの書き換えは防がない。
 リポジトリの immutable releases を有効にしているので、公開したリリースの資産とタグは変えられない。

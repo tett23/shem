@@ -1,6 +1,6 @@
 # ADR 0046: 定義済みの CJK CMap を同梱する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

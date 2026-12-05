@@ -1,6 +1,6 @@
 # ADR 0045: UseCMap で文字コードの対応を継承する
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0046-load-predefined-cjk-cmaps.md"],"part":"UseCMap で名前を指定できる基底の範囲"}]
 
 ## 文脈
 

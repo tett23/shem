@@ -284,12 +284,12 @@ fn what_v0_1_does_not_read() {
     assert!(
         e(
             &Text {
-                encoding: "/UniJIS-UCS2-H",
+                encoding: "/UniJIS-UCS2-HH",
                 ..Text::default()
             },
             draw
         )
-        .contains("unsupported Encoding UniJIS-UCS2-H")
+        .contains("unsupported Encoding UniJIS-UCS2-HH")
     );
     assert!(
         e(
@@ -738,6 +738,44 @@ fn adr0045_a1_i1_i3_an_identity_h_base_keeps_the_childs_vertical_writing_mode() 
     let expected = render(&Text::default(), "2 26 7 10 re f 2 12 4 10 re f").unwrap();
     assert_eq!(draw_objects(&flat).unwrap(), expected);
     assert_eq!(draw_objects(&inherited).unwrap(), expected);
+}
+
+#[test]
+fn adr0046_a1_i1_i2_gbk2k_h_decodes_one_two_and_four_bytes_in_both_pdf_versions() {
+    // GBK2K-H maps <20>, <8140> and <81308436> to CIDs 1, 10072 and 22354.
+    for &minor in b"34" {
+        let mut pdf = PREDEFINED_CMAP_PDF.to_vec();
+        pdf[7] = minor;
+        assert_cmap_pages(&pdf, 0, "2 2 4 10 re f 7 2 7 10 re f 15 2 2 10 re f");
+    }
+}
+
+#[test]
+fn adr0046_a1_i2_i3_unijis_utf16_v_uses_the_base_and_its_own_vertical_override() {
+    // UniJIS-UTF16-V overrides <3001> to 7887 and inherits <0041> as 34.
+    assert_cmap_pages(PREDEFINED_CMAP_PDF, 2, "2 26 7 10 re f 2 12 4 10 re f");
+}
+
+#[test]
+fn adr0046_a1_i2_i3_an_embedded_child_overrides_its_named_vertical_base() {
+    // The horizontal child maps <3001> to 634 and inherits <0041> as 34
+    // and <3002> as 7888 through the named vertical base.
+    assert_cmap_pages(
+        PREDEFINED_CMAP_PDF,
+        4,
+        "2 2 2 10 re f 10 2 4 10 re f 15 2 7 10 re f",
+    );
+}
+
+const PREDEFINED_CMAP_PDF: &[u8] = include_bytes!("../../tests/fixtures/cmap/predefined.pdf");
+
+/// Each pair shares its font and text. The second page embeds the expected CIDs.
+fn assert_cmap_pages(pdf: &[u8], page: usize, rectangles: &str) {
+    let doc = Document::parse(pdf).unwrap();
+    let pages = doc.pages().unwrap();
+    let expected = render(&Text::default(), rectangles).unwrap();
+    assert_eq!(render_page(&doc, &pages[page + 1], 72).unwrap(), expected);
+    assert_eq!(render_page(&doc, &pages[page], 72).unwrap(), expected);
 }
 
 #[test]

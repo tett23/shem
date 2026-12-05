@@ -181,10 +181,10 @@ impl Font {
             .get(b"Encoding".as_slice())
             .map(|object| doc.resolve_with_ref(object))
             .transpose()?;
-        let (vertical, cmap_stream) = match encoding {
+        let (vertical, cmap_source) = match encoding {
             Some((Object::Name(n), _)) if n == b"Identity-H" => (false, None),
             Some((Object::Name(n), _)) if n == b"Identity-V" => (true, None),
-            Some((Object::Stream(stream), reference)) => (false, Some((stream, reference))),
+            Some(source @ (Object::Name(_) | Object::Stream(_), _)) => (false, Some(source)),
             None | Some((Object::Null, _)) => {
                 return Err(Error::new("a Type 0 font without an Encoding"));
             }
@@ -194,9 +194,13 @@ impl Font {
             Some(Object::Array(a)) if a.len() == 1 => dict_of(doc, &a[0], "the CIDFont")?,
             _ => return Err(Error::new("DescendantFonts is not an array of one CIDFont")),
         };
-        let cmap = cmap_stream
+        let cmap = cmap_source
             .as_ref()
-            .map(|(stream, reference)| CMap::load(doc, stream, &descendant, *reference))
+            .map(|(object, reference)| match object {
+                Object::Name(name) => CMap::load_predefined(doc, name, &descendant),
+                Object::Stream(stream) => CMap::load(doc, stream, &descendant, *reference),
+                _ => unreachable!("Encoding was checked above"),
+            })
             .transpose()?;
         let descriptor = doc
             .get_dict(&descendant, "FontDescriptor")?

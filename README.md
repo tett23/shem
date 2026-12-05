@@ -35,7 +35,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
-Type 0 fonts can use an embedded CMap to read one- to four-byte character codes in horizontal or vertical text. An embedded CMap can inherit from another embedded CMap or from `Identity-H` or `Identity-V` through `UseCMap`.
+Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -179,3 +179,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made.
 
 [MIT](LICENSE).
 The JPEG decoder computes with the integer formulas of the Independent JPEG Group's libjpeg, written again here; see [NOTICE](NOTICE).
+The bundled CJK CMaps are distributed under the [Adobe CMap Resources license](LICENSE-Adobe-CMaps.md).

@@ -1,6 +1,6 @@
 # ADR 0044: 埋め込み CMap で文字コードを CID に変換する
 
-Status: superseded [{"by":["docs/adr/0045-inherit-cid-cmaps.md"],"part":"UseCMap による継承とコードスペースの読み込み"}]
+Status: superseded [{"by":["docs/adr/0045-inherit-cid-cmaps.md"],"part":"UseCMap による継承とコードスペースの読み込み"},{"by":["docs/adr/0046-load-predefined-cjk-cmaps.md"],"part":"名前で指定できる定義済み CMap"}]
 
 ## 文脈
 
