@@ -1,6 +1,6 @@
 # ADR 0004: 文字のアウトラインの取得、CID の写像、縦組み
 
-Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、描画行列、字送り、描画モード"},{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form 内の文字で使うフォント"},{"by":["docs/adr/0043-read-stream-cid-to-gid-maps.md"],"part":"ストリーム形式の CIDToGIDMap と TrueType のグリフ選択"},{"by":["docs/adr/0044-read-embedded-cid-cmaps.md"],"part":"埋め込み CMap と文字コードの分割"},{"by":["docs/adr/0047-render-embedded-simple-truetype-fonts.md"],"part":"名前付き Encoding の埋め込み単純 TrueType"},{"by":["docs/adr/0050-render-embedded-type1c-fonts.md"],"part":"単純 Type 1 の埋め込み Type1C"}]
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、描画行列、字送り、描画モード"},{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form 内の文字で使うフォント"},{"by":["docs/adr/0043-read-stream-cid-to-gid-maps.md"],"part":"ストリーム形式の CIDToGIDMap と TrueType のグリフ選択"},{"by":["docs/adr/0044-read-embedded-cid-cmaps.md"],"part":"埋め込み CMap と文字コードの分割"},{"by":["docs/adr/0047-render-embedded-simple-truetype-fonts.md"],"part":"名前付き Encoding の埋め込み単純 TrueType"},{"by":["docs/adr/0050-render-embedded-type1c-fonts.md"],"part":"単純 Type 1 の埋め込み Type1C"},{"by":["docs/adr/0051-render-embedded-type1-fontfiles.md"],"part":"単純 Type 1 の埋め込み FontFile"}]
 
 ## 文脈
 

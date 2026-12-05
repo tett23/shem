@@ -1,6 +1,6 @@
 # ADR 0051: 単純 Type 1 の FontFile を描く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -37,7 +37,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 埋め込み TrueType の CIDFont は、`CIDToGIDMap` ストリームで指定したグリフ ID でも描ける。
 Type 0 フォントは、埋め込み CMap と ISO 32000-1 の表 118 にある定義済み CMap を使い、横書きと縦書きで 1〜4 バイトの文字コードを読める。埋め込み CMap は `UseCMap` で、別の埋め込み CMap や対応する定義済み CMap を継承できる。
 TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding`、`MacRomanEncoding`、`MacExpertEncoding` またはエンコーディング辞書を使って横書きの文字を描ける。シンボルフォントや `Encoding` を省略したフォントは、フォント内の Windows Symbol または Macintosh の文字コード表を使う。
-Type1C を埋め込んだ単純 Type 1 フォントは、フォント内蔵のエンコーディング、PDF の名前付きエンコーディング、エンコーディング辞書を使って文字を描ける。
+Type1C または `FontFile` のフォントプログラムを埋め込んだ単純 Type 1 フォントは、フォント内蔵のエンコーディング、PDF の名前付きエンコーディング、エンコーディング辞書を使って文字を描ける。`FontFile` では基本的な輪郭と局所サブルーチンを扱う。
 
 計画は [docs/roadmap.md](docs/roadmap.md) にある。
 

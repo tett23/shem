@@ -219,7 +219,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType または Type1C を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
 
 ### Type 0 フォント
 
@@ -293,6 +293,16 @@ CFF の `charset` は、定義済みの ISOAdobe、Expert、ExpertSubset と、�
 PDF の `Encoding` を省略した場合はフォント内蔵の対応を使う。名前付きの `/WinAnsiEncoding`、`/MacRomanEncoding`、`/MacExpertEncoding` とエンコーディング辞書を扱う。辞書では、`BaseEncoding` が指定する名前付きの対応か、省略時は内蔵の対応に `Differences` を適用する。差分の構文は [ADR 0049](adr/0049-read-simple-truetype-encoding-dictionaries.md) と同じとする。適用後に未定義のコードや、フォントに存在しない名前にはグリフ ID 0 の `.notdef` を使う。
 
 一文字につき 1 バイトを横書きで描く。元のコードが `FirstChar` から `LastChar` までなら `Widths` で字送りを決める。その範囲外では `MissingWidth` を使い、省略時は 0 とする。値が `0x20` の元のコードに `Tw` を適用する。輪郭は同じグリフ ID を指すコードの間で共有する。
+
+### 単純 Type 1 フォントの FontFile
+
+`/Subtype /Type1` の `FontDescriptor` から `FontFile` を読み、PDF のフィルタを適用する。`Length1`、`Length2`、`Length3` は非負の整数とし、合計がフィルタを適用した後のストリームの長さと一致することを確かめる。三つの長さは平文部、バイナリの暗号部、固定内容部を表す。平文部の `currentfile eexec` に続く暗号部を復号する。固定内容部の長さは 0 でもよい（[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
+
+フォントプログラムは `FontType 1` と `FontMatrix [0.001 0 0 0.001 0 0]` を扱う。内蔵の `Encoding` は `StandardEncoding`、または `.notdef` で初期化した 256 要素の配列へのコードごとの割り当てを扱う。暗号部の `Subrs` と `CharStrings` は宣言した長さのバイナリを読む。各 charstring は独立に復号し、先頭から `lenIV` の指定分を除く。省略時は 4 バイトを除く。重複したグリフ名、欠けた `.notdef`、不正な長さは描画前にエラーにする。
+
+Type 1 の charstring は、`hsbw` と `sbw` でサイドベアリングを読み、相対移動、線、3 次曲線、`closepath`、`endchar` で輪郭を作る。`closepath` の後の相対移動は閉じる直前の座標を基準にする。`div` は固定小数点で計算する。局所サブルーチンと本体は同じスタックを使う。スタックは 24 要素、呼び出しの深さは 10 段までとする。本体とサブルーチンで解釈した数と演算子を合算し、65,536 個までとする。ヒントの引数を検査し、輪郭の座標には反映しない。
+
+グリフの選択と字送りは [Type1C と同じ規則](#単純-type-1-フォントの-type1c)を使う。`PaintType` の値にかかわらず、塗り、線、クリップは PDF の `Tr` で決める。フォントプログラム内の手続きは実行しない。描画に使うグリフで `seac` や `OtherSubrs` を呼んだ場合は出力前にエラーにする。
 
 ## 画像と図版
 

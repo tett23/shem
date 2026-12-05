@@ -39,7 +39,7 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **追加のフォント資源**：`FontFile` の単純 Type 1、`MMType1`、標準 14 フォントの代替、OpenType と埋め込みアウトラインの残りを扱う。
+- **追加のフォント資源**：Type 1 の合成グリフと Flex、`MMType1`、標準 14 フォントの代替、OpenType と埋め込みアウトラインの残りを扱う。
 - 内容のストリーム：インライン画像、Type 3 のフォントの `d0` と `d1`、`gs`
 - Type 3 フォント：グリフの内容ストリームを描画する。
 - 色：ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、Golem の出力以外のシェーディング

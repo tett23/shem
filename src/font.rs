@@ -4,6 +4,7 @@ pub mod cff;
 mod cmap;
 mod encoding;
 pub mod truetype;
+mod type1;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,8 +15,9 @@ use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use cmap::{CMap, Code};
-use encoding::{EncodingDictionary, named_type1c_gids};
+use encoding::{EncodingDictionary, named_gids};
 use truetype::{SimpleEncoding, TrueType};
+use type1::Type1;
 
 /// A segment of a glyph's outline, in glyph units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,7 @@ pub enum Segment {
 
 enum Program {
     Cff(Cff),
+    Type1(Box<Type1>),
     TrueType {
         font: TrueType,
         /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
@@ -39,6 +42,7 @@ impl Program {
     fn glyph_count(&self) -> usize {
         match self {
             Self::Cff(font) => font.glyph_count(),
+            Self::Type1(font) => font.glyph_count(),
             Self::TrueType { font, .. } => font.glyph_count(),
         }
     }
@@ -174,6 +178,18 @@ impl PdfSimpleEncoding {
             _ => Err(unsupported("Encoding", &value)),
         }
         .map(Some)
+    }
+
+    fn named_glyphs(
+        encoding: Option<Self>,
+        builtin: &[u16; 256],
+        gid_by_name: impl Fn(&[u8]) -> u16,
+    ) -> [u16; 256] {
+        match encoding {
+            Some(Self::Named(base)) => named_gids(base, gid_by_name),
+            Some(Self::Dictionary(dictionary)) => dictionary.named_gids(builtin, gid_by_name),
+            None => *builtin,
+        }
     }
 }
 
@@ -339,6 +355,38 @@ impl Font {
         }
     }
 
+    fn load_type1(
+        doc: &Document,
+        descriptor: &Dict,
+        encoding: Option<PdfSimpleEncoding>,
+    ) -> Result<(Program, [u16; 256])> {
+        if let Some(file) = doc.get(descriptor, "FontFile")? {
+            let Object::Stream(file) = file else {
+                return Err(unsupported("FontFile", &file));
+            };
+            let length = |key| {
+                doc.get(&file.dict, key)?
+                    .and_then(|value| value.as_int())
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(|| {
+                        Error::new(format!("FontFile {key} must be a non-negative integer"))
+                    })
+            };
+            let lengths = [length("Length1")?, length("Length2")?, length("Length3")?];
+            let font = Type1::parse(&doc.stream_data(&file)?, lengths)?;
+            let gids = PdfSimpleEncoding::named_glyphs(encoding, font.builtin_gids(), |name| {
+                font.gid_by_name(name)
+            });
+            Ok((Program::Type1(Box::new(font)), gids))
+        } else {
+            let (font, names) = Cff::parse_type1c(&Self::cff_data(doc, descriptor, b"Type1C")?)?;
+            let gids = PdfSimpleEncoding::named_glyphs(encoding, names.builtin_gids(), |name| {
+                names.gid_by_name(name)
+            });
+            Ok((Program::Cff(font), gids))
+        }
+    }
+
     fn truetype_encoding(
         doc: &Document,
         font: &Dict,
@@ -421,16 +469,7 @@ impl Font {
                     gids,
                 )
             }
-            SimpleFontKind::Type1 => {
-                let (font, names) =
-                    Cff::parse_type1c(&Self::cff_data(doc, &descriptor, b"Type1C")?)?;
-                let gids = match encoding {
-                    Some(PdfSimpleEncoding::Named(encoding)) => named_type1c_gids(encoding, &names),
-                    Some(PdfSimpleEncoding::Dictionary(encoding)) => encoding.type1c_gids(&names),
-                    None => *names.builtin_gids(),
-                };
-                (Program::Cff(font), gids)
-            }
+            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding)?,
         };
         let glyphs = program.glyph_count();
         Ok(Self {
@@ -494,6 +533,7 @@ impl Font {
             Program::Cff(cff) => Ok(cff
                 .mapped_gid(cid)
                 .is_some_and(|gid| usize::from(gid) < cff.glyph_count())),
+            Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
             Program::TrueType {
                 font,
                 cid_to_gid: None,
@@ -517,8 +557,8 @@ impl Font {
         Some(u16::from_be_bytes([pair[0], pair[1]]))
     }
 
-    /// The matrix from glyph space to text space: the FontMatrix of a CFF
-    /// (always 1/1000 in v0.1), 1/unitsPerEm for TrueType.
+    /// The matrix from glyph space to text space: 1/1000 for CFF and Type 1,
+    /// 1/unitsPerEm for TrueType.
     pub fn glyph_matrix(&self) -> Result<Matrix> {
         self.glyph_matrix.clone()
     }
@@ -527,7 +567,7 @@ impl Font {
     /// (docs/adr/0015).
     fn compute_glyph_matrix(program: &Program) -> Result<Matrix> {
         let s = match program {
-            Program::Cff(_) => Fixed::parse(b"0.001")?,
+            Program::Cff(_) | Program::Type1(_) => Fixed::parse(b"0.001")?,
             Program::TrueType { font, .. } => {
                 Fixed::ONE.checked_div(Fixed::from_int(i64::from(font.units_per_em()))?)?
             }
@@ -553,6 +593,7 @@ impl Font {
         }
         match &self.program {
             Program::Cff(c) => c.gid(cid),
+            Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
             Program::TrueType {
                 cid_to_gid: None, ..
             } => Ok(cid),
@@ -606,14 +647,14 @@ impl Font {
     /// Interprets a glyph by GID into `out`, which is cleared first.
     fn interpret_glyph_into(&self, gid: u16, out: &mut Vec<Segment>) -> Result<()> {
         self.interpretations.fetch_add(1, Ordering::Relaxed);
-        match &self.program {
-            Program::Cff(c) => c.outline_into(gid, out),
-            Program::TrueType { font, .. } => {
-                out.clear();
-                out.extend(font.outline(gid)?);
-                Ok(())
-            }
-        }
+        out.clear();
+        let segments = match &self.program {
+            Program::Cff(c) => return c.outline_into(gid, out),
+            Program::Type1(font) => font.outline(gid)?,
+            Program::TrueType { font, .. } => font.outline(gid)?,
+        };
+        out.extend(segments);
+        Ok(())
     }
 
     /// How many outlines were interpreted.

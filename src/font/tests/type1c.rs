@@ -196,7 +196,7 @@ fn adr0050_i4_rejects_wrong_font_stream_and_encoding_dictionary() {
         assert!(error.message().contains(diagnostic), "{encoding}: {error}");
     }
     let mut pdf = objects("", "", content);
-    pdf[5] = b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 7 0 R >>".to_vec();
+    pdf[5] = b"<< /Type /FontDescriptor /FontName /X /Flags 4 >>".to_vec();
     let error = draw_objects(&pdf).unwrap_err();
     assert!(error.message().contains("no FontFile3"), "{error}");
 }

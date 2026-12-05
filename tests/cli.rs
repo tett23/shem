@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "common/type1.rs"]
+mod type1;
+
 fn shem(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_shem"))
         .args(args)
@@ -584,6 +587,39 @@ fn adr0050_i4_a_type1c_missing_a_charset_string_on_page_two_writes_no_png() {
     assert!(stdout.is_empty());
     assert!(
         error.contains("page 2:") && error.contains("SID"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0051_i4_an_unsupported_type1_glyph_on_page_two_writes_no_png() {
+    let (program, [clear, cipher, trailer]) = type1::program(true, true);
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    let pdf = pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(b"BT /F1 10 Tf <41> Tj ET", ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 8 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 9 0 R >>".to_vec(),
+        stream(&program, &format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")),
+    ]);
+    let dir = scratch("type1-seac");
+    let path = write_pdf(&dir, "font.pdf", &pdf);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("unsupported") && error.contains("seac"),
         "{error}"
     );
     assert!(files(&out).is_empty());

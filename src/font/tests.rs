@@ -9,6 +9,7 @@ use crate::pdf::tests::build_pdf_bytes;
 use crate::raster::Canvas;
 use crate::render::render_page;
 
+mod type1;
 mod type1c;
 
 /// A TrueType font whose glyph 1 is the square from (0, 0) to (1000, 1000).
