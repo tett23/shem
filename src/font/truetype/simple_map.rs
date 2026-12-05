@@ -1,25 +1,27 @@
-//! Simple TrueType character mapping (ISO 32000-1 9.6.6.4, ADRs 0047 and 0048).
+//! Simple TrueType character mapping (ISO 32000-1 9.6.6.4, ADRs 0047–0049).
 
 use std::collections::BTreeMap;
 
-use super::simple_encoding::{POST_STANDARD_NAMES, SimpleEncoding, mac_os_code, unicode};
+use super::simple_encoding::{POST_STANDARD_NAMES, mac_os_code, unicode};
 use super::{Tables, bad, u16_at, u32_at};
 use crate::error::{Error, Result};
 
 pub(super) fn gids(
     tables: &Tables<'_>,
     glyph_count: usize,
-    encoding: SimpleEncoding,
+    names: &[&[u8]; 256],
 ) -> Result<[u16; 256]> {
     let (cmap, to_code) = selected_cmap(tables.required(b"cmap")?)?;
     let mut gids = [0; 256];
     let mut fallback = None;
-    for (code, gid) in (0..=u8::MAX).zip(&mut gids) {
-        let name = encoding.glyph_name(code);
-        if name.is_empty() {
+    for (&name, gid) in names.iter().zip(&mut gids) {
+        if matches!(name, b"" | b".notdef") {
             continue;
         }
-        *gid = to_code(name).map_or(0, |code| cmap.gid(code));
+        *gid = std::str::from_utf8(name)
+            .ok()
+            .and_then(to_code)
+            .map_or(0, |code| cmap.gid(code));
         if *gid == 0 {
             if fallback.is_none() {
                 fallback = Some(post_names(tables.get(b"post")?, glyph_count)?);
@@ -258,14 +260,14 @@ enum Post<'a> {
 }
 
 impl Post<'_> {
-    fn get_or_zero(&self, name: &str) -> u16 {
+    fn get_or_zero(&self, name: &[u8]) -> u16 {
         match self {
             Self::NoNames => 0,
             Self::MacNames => POST_STANDARD_NAMES
                 .iter()
-                .position(|&standard| standard == name)
+                .position(|standard| standard.as_bytes() == name)
                 .unwrap_or(0) as u16,
-            Self::Named(names) => names.get(name.as_bytes()).copied().unwrap_or(0),
+            Self::Named(names) => names.get(name).copied().unwrap_or(0),
         }
     }
 }

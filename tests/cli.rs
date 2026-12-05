@@ -531,6 +531,24 @@ fn adr0048_i3_a_broken_symbol_font_on_page_two_prevents_all_output() {
 }
 
 #[test]
+fn adr0049_i3_overlapping_differences_on_page_two_prevent_all_output() {
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<41>", "", b"");
+    objects[6] = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding << /Differences [65 /A 65 /B] >> /FontDescriptor 9 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec();
+    objects[8] = b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 10 0 R >>".to_vec();
+    let dir = scratch("overlapping-differences");
+    let path = write_pdf(&dir, "font.pdf", &pdf_of_byte_objects(&objects));
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("Differences") && error.contains("overlap"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
 fn adr0033_i3_an_unknown_shading_on_page_two_writes_no_png() {
     let dir = scratch("missing-shading");
     let input = write_pdf(&dir, "bad.pdf", &pdf(&["", "/Ramp sh"], "0 0 10 10"));

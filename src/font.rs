@@ -2,6 +2,7 @@
 
 pub mod cff;
 mod cmap;
+mod encoding;
 pub mod truetype;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,7 @@ use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use cmap::{CMap, Code};
+use encoding::EncodingDictionary;
 use truetype::{SimpleEncoding, TrueType};
 
 /// A segment of a glyph's outline, in glyph units.
@@ -143,6 +145,23 @@ enum Encoding {
     Identity,
     CMap(CMap),
     Simple(Box<SimpleFont>),
+}
+
+enum PdfSimpleEncoding {
+    Named(SimpleEncoding),
+    Dictionary(EncodingDictionary),
+}
+
+impl PdfSimpleEncoding {
+    fn load(doc: &Document, value: &Object) -> Result<Self> {
+        match value {
+            Object::Name(name) => SimpleEncoding::from_name(name)
+                .map(Self::Named)
+                .ok_or_else(|| unsupported("Encoding", value)),
+            Object::Dict(dict) => Ok(Self::Dictionary(EncodingDictionary::load(doc, dict)?)),
+            _ => Err(unsupported("Encoding", value)),
+        }
+    }
 }
 
 struct SimpleFont {
@@ -312,12 +331,11 @@ impl Font {
         const NONSYMBOLIC: u32 = 1 << 5;
         let encoding = match flags & (SYMBOLIC | NONSYMBOLIC) {
             SYMBOLIC => None,
-            NONSYMBOLIC => match doc.get(font, "Encoding")? {
-                Some(Object::Name(n)) if n == b"WinAnsiEncoding" => Some(SimpleEncoding::WinAnsi),
-                Some(Object::Name(n)) if n == b"MacRomanEncoding" => Some(SimpleEncoding::MacRoman),
-                Some(other) => return Err(unsupported("Encoding", &other)),
-                None => None,
-            },
+            NONSYMBOLIC => doc
+                .get(font, "Encoding")?
+                .as_ref()
+                .map(|encoding| PdfSimpleEncoding::load(doc, encoding))
+                .transpose()?,
             _ => {
                 return Err(Error::new(
                     "Flags must specify exactly one of Symbolic and Nonsymbolic",
@@ -353,7 +371,10 @@ impl Font {
         };
         let data = Self::truetype_data(doc, &descriptor)?;
         let (font, gids) = match encoding {
-            Some(encoding) => TrueType::parse_simple(&data, encoding)?,
+            Some(PdfSimpleEncoding::Named(encoding)) => TrueType::parse_simple(&data, encoding)?,
+            Some(PdfSimpleEncoding::Dictionary(encoding)) => {
+                TrueType::parse_simple_with_names(&data, &encoding.glyph_names())?
+            }
             None => TrueType::parse_simple_direct(&data)?,
         };
         let glyphs = font.glyph_count();

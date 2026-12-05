@@ -1035,3 +1035,151 @@ fn adr0048_i3_rejects_the_out_of_range_glyph_used_by_a_symbol() {
     let error = draw_objects(&objects).unwrap_err();
     assert!(error.message().contains("glyph 3"), "{error}");
 }
+
+fn truetype_with_encoding(encoding: &str, content: &str) -> Vec<Vec<u8>> {
+    // The (3, 1) format 4 subtable gives each test code one segment.
+    let mappings = [
+        (0x27u16, 1u16), // quotesingle
+        (0x41, 1),       // A
+        (0x42, 2),       // B
+        (0xe9, 1),       // eacute
+        (0x2019, 2),     // quoteright
+        (0xf761, 2),     // Asmall
+        (0xffff, 0),     // terminal segment
+    ];
+    let segments = mappings.len() as u16;
+    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12];
+    let header = [4, 16 + 8 * segments, 0, 2 * segments, 8, 2, 6];
+    for word in header
+        .into_iter()
+        .chain(mappings.iter().map(|&(code, _)| code))
+        .chain([0])
+        .chain(mappings.iter().map(|&(code, _)| code))
+        .chain(mappings.iter().map(|&(code, gid)| gid.wrapping_sub(code)))
+        .chain(std::iter::repeat_n(0, mappings.len()))
+    {
+        cmap.extend_from_slice(&word.to_be_bytes());
+    }
+    let rectangle = |width| {
+        simple(&[&[
+            (0, 0, true),
+            (width, 0, true),
+            (width, 1000, true),
+            (0, 1000, true),
+        ]])
+    };
+    let glyphs = [Vec::new(), rectangle(400), rectangle(200)];
+    let mut objects = simple_truetype_objects(content, "", 1);
+    objects[4] = format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding {encoding} \
+         /FontDescriptor 7 0 R /FirstChar 32 /LastChar 34 /Widths [400 900 0] >>"
+    )
+    .into_bytes();
+    objects[7] = stream(
+        "",
+        &font_with_tables(&glyphs, false, 1000, &[(b"cmap", cmap)]),
+    );
+    objects
+}
+
+#[test]
+fn adr0049_i1_applies_the_base_then_differences_then_standard_encoding() {
+    for (encoding, text, expected) in [
+        (
+            "<< /BaseEncoding /WinAnsiEncoding >>",
+            "E9",
+            "3 2 4 10 re f",
+        ),
+        (
+            "<< /BaseEncoding /MacRomanEncoding /Differences [] >>",
+            "8E",
+            "3 2 4 10 re f",
+        ),
+        (
+            "<< /BaseEncoding /MacExpertEncoding >>",
+            "6141",
+            "3 2 2 10 re f 15 2 4 10 re f",
+        ),
+        ("/MacExpertEncoding", "6141", "3 2 2 10 re f"),
+        ("<< >>", "27", "3 2 2 10 re f"),
+        ("<< /Differences [65 /.notdef] >>", "4142", "15 2 2 10 re f"),
+        (
+            "<< /BaseEncoding /WinAnsiEncoding /Differences [65 /UnknownGlyph] >>",
+            "4142",
+            "15 2 2 10 re f",
+        ),
+        (
+            "<< /Differences [255 /A 0 /B] >>",
+            "FF00",
+            "3 2 4 10 re f 15 2 2 10 re f",
+        ),
+    ] {
+        let objects =
+            truetype_with_encoding(encoding, &format!("BT /F1 10 Tf 3 2 Td <{text}> Tj ET"));
+        assert_eq!(
+            draw_objects(&objects).unwrap(),
+            render(&Text::default(), expected).unwrap(),
+            "{encoding}"
+        );
+    }
+}
+
+#[test]
+fn adr0049_i2_a1_draws_differences_with_original_widths_and_tw_on_a_page_and_in_a_form() {
+    let content = "BT /F1 10 Tf 2 Tw 3 2 Td <202122> Tj ET";
+    let mut objects = truetype_with_encoding("9 0 R", content);
+    objects.push(
+        b"<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [32 /A /A /B] >>".to_vec(),
+    );
+    let expected = render(
+        &Text::default(),
+        "3 2 4 10 re f 9 2 4 10 re f 18 2 2 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Fm 10 0 R >> >> /Contents 4 0 R >>".to_vec();
+    objects[3] = stream("", b"/Fm Do");
+    objects.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+        content.as_bytes(),
+    ));
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+}
+
+#[test]
+fn adr0049_i3_rejects_invalid_encodings_and_differences() {
+    for (entries, diagnostic) in [
+        ("/Type /Font", "encoding dictionary Type"),
+        ("/BaseEncoding /StandardEncoding", "BaseEncoding"),
+        ("/BaseEncoding 42", "BaseEncoding"),
+        ("/Differences /A", "Differences"),
+        ("/Differences [255 /A /B]", "Differences"),
+        ("/Differences [65 /A 65 /B]", "Differences"),
+        ("/Differences [-1 /A]", "Differences"),
+        ("/Differences [256 /A]", "Differences"),
+        ("/Differences [/A]", "Differences"),
+        ("/Differences [65]", "Differences"),
+        ("/Differences [65 66 /A]", "Differences"),
+        ("/Differences [65 (A)]", "Differences"),
+    ] {
+        let objects = truetype_with_encoding(
+            &format!("<< {entries} >>"),
+            "BT /F1 10 Tf 3 2 Td <41> Tj ET",
+        );
+        let error = draw_objects(&objects).unwrap_err();
+        assert!(error.message().contains(diagnostic), "{entries}: {error}");
+    }
+}
+
+#[test]
+fn adr0049_i4_ignores_invalid_differences_for_symbolic_fonts() {
+    let objects = direct_truetype_objects(
+        4,
+        "/Encoding << /Differences [255 /A /B] >>",
+        "BT /F1 10 Tf 3 2 Td <21> Tj ET",
+        &[(3, 0, 0xf121, &[1])],
+    );
+    let expected = render(&Text::default(), "3 2 4 10 re f").unwrap();
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+}

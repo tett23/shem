@@ -61,6 +61,56 @@ const MAC_ROMAN_HIGH: [&str; 129] = [
     "caron",
 ];
 
+// ISO 32000-1 Annex D.2, with `acute` at 0xC2 as in Adobe CFF Appendix B.
+#[rustfmt::skip]
+const STANDARD_HIGH: [&str; 96] = [
+    "", "exclamdown", "cent", "sterling", "fraction", "yen", "florin", "section",
+    "currency", "quotesingle", "quotedblleft", "guillemotleft", "guilsinglleft", "guilsinglright", "fi", "fl",
+    "", "endash", "dagger", "daggerdbl", "periodcentered", "", "paragraph", "bullet",
+    "quotesinglbase", "quotedblbase", "quotedblright", "guillemotright", "ellipsis", "perthousand", "", "questiondown",
+    "", "grave", "acute", "circumflex", "tilde", "macron", "breve", "dotaccent",
+    "dieresis", "", "ring", "cedilla", "", "hungarumlaut", "ogonek", "caron",
+    "emdash", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "AE", "", "ordfeminine", "", "", "", "",
+    "Lslash", "Oslash", "OE", "ordmasculine", "", "", "", "",
+    "", "ae", "", "", "", "dotlessi", "", "",
+    "lslash", "oslash", "oe", "germandbls", "", "", "", "",
+];
+
+// ISO 32000-1 Annex D.4, with glyph names spelled as in the Adobe Glyph List.
+#[rustfmt::skip]
+const MAC_EXPERT: [&str; 224] = [
+    "space", "exclamsmall", "Hungarumlautsmall", "centoldstyle", "dollaroldstyle", "dollarsuperior", "ampersandsmall", "Acutesmall",
+    "parenleftsuperior", "parenrightsuperior", "twodotenleader", "onedotenleader", "comma", "hyphen", "period", "fraction",
+    "zerooldstyle", "oneoldstyle", "twooldstyle", "threeoldstyle", "fouroldstyle", "fiveoldstyle", "sixoldstyle", "sevenoldstyle",
+    "eightoldstyle", "nineoldstyle", "colon", "semicolon", "", "threequartersemdash", "", "questionsmall",
+    "", "", "", "", "Ethsmall", "", "", "onequarter",
+    "onehalf", "threequarters", "oneeighth", "threeeighths", "fiveeighths", "seveneighths", "onethird", "twothirds",
+    "", "", "", "", "", "", "ff", "fi",
+    "fl", "ffi", "ffl", "parenleftinferior", "", "parenrightinferior", "Circumflexsmall", "hypheninferior",
+    "Gravesmall", "Asmall", "Bsmall", "Csmall", "Dsmall", "Esmall", "Fsmall", "Gsmall",
+    "Hsmall", "Ismall", "Jsmall", "Ksmall", "Lsmall", "Msmall", "Nsmall", "Osmall",
+    "Psmall", "Qsmall", "Rsmall", "Ssmall", "Tsmall", "Usmall", "Vsmall", "Wsmall",
+    "Xsmall", "Ysmall", "Zsmall", "colonmonetary", "onefitted", "rupiah", "Tildesmall", "",
+    "", "asuperior", "centsuperior", "", "", "", "", "Aacutesmall",
+    "Agravesmall", "Acircumflexsmall", "Adieresissmall", "Atildesmall", "Aringsmall", "Ccedillasmall", "Eacutesmall", "Egravesmall",
+    "Ecircumflexsmall", "Edieresissmall", "Iacutesmall", "Igravesmall", "Icircumflexsmall", "Idieresissmall", "Ntildesmall", "Oacutesmall",
+    "Ogravesmall", "Ocircumflexsmall", "Odieresissmall", "Otildesmall", "Uacutesmall", "Ugravesmall", "Ucircumflexsmall", "Udieresissmall",
+    "", "eightsuperior", "fourinferior", "threeinferior", "sixinferior", "eightinferior", "seveninferior", "Scaronsmall",
+    "", "centinferior", "twoinferior", "", "Dieresissmall", "", "Caronsmall", "osuperior",
+    "fiveinferior", "", "commainferior", "periodinferior", "Yacutesmall", "", "dollarinferior", "",
+    "", "Thornsmall", "", "nineinferior", "zeroinferior", "Zcaronsmall", "AEsmall", "Oslashsmall",
+    "questiondownsmall", "oneinferior", "Lslashsmall", "", "", "", "", "",
+    "", "Cedillasmall", "", "", "", "", "", "OEsmall",
+    "figuredash", "hyphensuperior", "", "", "", "", "exclamdownsmall", "",
+    "Ydieresissmall", "", "onesuperior", "twosuperior", "threesuperior", "foursuperior", "fivesuperior", "sixsuperior",
+    "sevensuperior", "ninesuperior", "zerosuperior", "", "esuperior", "rsuperior", "tsuperior", "",
+    "", "isuperior", "ssuperior", "dsuperior", "", "", "", "",
+    "", "lsuperior", "Ogoneksmall", "Brevesmall", "Macronsmall", "bsuperior", "nsuperior", "msuperior",
+    "commasuperior", "periodsuperior", "Dotaccentsmall", "Ringsmall", "", "", "", "",
+];
+
 #[rustfmt::skip]
 pub(super) const POST_STANDARD_NAMES: [&str; 258] = [
     ".notdef", ".null", "nonmarkingreturn", "space", "exclam", "quotedbl", "numbersign", "dollar",
@@ -102,20 +152,31 @@ pub(super) const POST_STANDARD_NAMES: [&str; 258] = [
 pub(crate) enum SimpleEncoding {
     WinAnsi,
     MacRoman,
+    MacExpert,
+    Standard,
 }
 
 impl SimpleEncoding {
-    pub(super) fn glyph_name(self, code: u8) -> &'static str {
-        match code {
-            0..32 => "",
-            32..127 => ASCII[usize::from(code - 32)],
-            _ => {
-                let high = match self {
-                    Self::WinAnsi => &WIN_ANSI_HIGH,
-                    Self::MacRoman => &MAC_ROMAN_HIGH,
-                };
-                high[usize::from(code - 127)]
-            }
+    pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"WinAnsiEncoding" => Some(Self::WinAnsi),
+            b"MacRomanEncoding" => Some(Self::MacRoman),
+            b"MacExpertEncoding" => Some(Self::MacExpert),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn glyph_name(self, code: u8) -> &'static str {
+        match (self, code) {
+            (_, 0..32) => "",
+            (Self::MacExpert, _) => MAC_EXPERT[usize::from(code - 32)],
+            (Self::Standard, 39) => "quoteright",
+            (Self::Standard, 96) => "quoteleft",
+            (_, 32..127) => ASCII[usize::from(code - 32)],
+            (Self::WinAnsi, _) => WIN_ANSI_HIGH[usize::from(code - 127)],
+            (Self::MacRoman, _) => MAC_ROMAN_HIGH[usize::from(code - 127)],
+            (Self::Standard, 127..160) => "",
+            (Self::Standard, _) => STANDARD_HIGH[usize::from(code - 160)],
         }
     }
 }

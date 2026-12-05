@@ -208,6 +208,16 @@ impl<'a> Tables<'a> {
 }
 
 impl TrueType {
+    pub(crate) fn parse_simple_with_names(
+        data: &[u8],
+        names: &[&[u8]; 256],
+    ) -> Result<(Self, [u16; 256])> {
+        let tables = Tables::read(data)?;
+        let font = Self::parse_outlines(&tables)?;
+        let gids = simple_map::gids(&tables, font.glyph_count(), names)?;
+        Ok((font, gids))
+    }
+
     pub(crate) fn parse_simple_direct(data: &[u8]) -> Result<(Self, [u16; 256])> {
         let tables = Tables::read(data)?;
         let font = Self::parse_outlines(&tables)?;
@@ -219,10 +229,8 @@ impl TrueType {
         data: &[u8],
         encoding: SimpleEncoding,
     ) -> Result<(Self, [u16; 256])> {
-        let tables = Tables::read(data)?;
-        let font = Self::parse_outlines(&tables)?;
-        let gids = simple_map::gids(&tables, font.glyph_count(), encoding)?;
-        Ok((font, gids))
+        let names = std::array::from_fn(|code| encoding.glyph_name(code as u8).as_bytes());
+        Self::parse_simple_with_names(data, &names)
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {

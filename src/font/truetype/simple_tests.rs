@@ -1,5 +1,47 @@
 use super::{SimpleEncoding, TrueType, tests::font_with_tables};
 
+#[test]
+fn adr0049_i1_standard_and_mac_expert_names_follow_annex_d() {
+    assert_eq!(SimpleEncoding::Standard.glyph_name(39), "quoteright");
+    assert_eq!(SimpleEncoding::Standard.glyph_name(96), "quoteleft");
+    assert_eq!(SimpleEncoding::Standard.glyph_name(193), "grave");
+    assert_eq!(SimpleEncoding::Standard.glyph_name(194), "acute");
+    assert_eq!(SimpleEncoding::Standard.glyph_name(255), "");
+    assert_eq!(SimpleEncoding::MacExpert.glyph_name(65), "");
+    assert_eq!(SimpleEncoding::MacExpert.glyph_name(97), "Asmall");
+    assert_eq!(SimpleEncoding::MacExpert.glyph_name(95), "hypheninferior");
+    assert_eq!(SimpleEncoding::MacExpert.glyph_name(138), "Adieresissmall");
+    assert_eq!(SimpleEncoding::MacExpert.glyph_name(209), "hyphensuperior");
+    assert_eq!(
+        (0..=u8::MAX)
+            .filter(|&byte| !SimpleEncoding::Standard.glyph_name(byte).is_empty())
+            .count(),
+        149
+    );
+    assert_eq!(
+        (0..=u8::MAX)
+            .filter(|&byte| !SimpleEncoding::MacExpert.glyph_name(byte).is_empty())
+            .count(),
+        165
+    );
+}
+
+#[test]
+fn adr0049_i1_raw_names_use_post_and_notdef_always_selects_zero() {
+    let data = simple_font(
+        4,
+        cmap(&[(3, 1, format0(&[(b'A', 1), (b'B', 2)]))]),
+        Some(post2(&[36, 258, 0, 259], &[b"\xffcustom", b"unused"])),
+    );
+    let mut names: [&[u8]; 256] = [b""; 256];
+    names[65] = b"B";
+    names[66] = b".notdef";
+    names[67] = b"\xffcustom";
+    names[68] = b"unmapped";
+    let (_, gids) = TrueType::parse_simple_with_names(&data, &names).unwrap();
+    assert_eq!(gids[65..69], [2, 0, 1, 0]);
+}
+
 fn words(values: &[u16]) -> Vec<u8> {
     values
         .iter()
