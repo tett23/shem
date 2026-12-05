@@ -1,6 +1,6 @@
 # ADR 0049: 単純 TrueType のエンコーディング辞書を読む
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
