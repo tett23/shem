@@ -287,14 +287,94 @@ fn a_cycle_in_the_page_tree_is_an_error() {
 
 #[test]
 fn rotate_and_user_unit() {
-    assert!(err_of(&one_page("/Rotate 90", "")).contains("unsupported Rotate 90"));
-    assert!(err_of(&one_page("/UserUnit 2", "")).contains("unsupported UserUnit"));
     assert!(
-        Document::parse(&one_page("/Rotate 0", ""))
-            .unwrap()
-            .pages()
+        Document::parse(&one_page("/Rotate -90 /UserUnit 2.5", ""))
+            .and_then(|document| document.pages())
             .is_ok()
     );
+    assert!(err_of(&one_page("/Rotate 45", "")).contains("Rotate"));
+    assert!(err_of(&one_page("/Rotate 90.0", "")).contains("Rotate"));
+    assert!(err_of(&one_page("/UserUnit 0", "")).contains("UserUnit"));
+    assert!(err_of(&one_page("/UserUnit -1", "")).contains("UserUnit"));
+}
+
+#[test]
+fn adr0039_i1_reads_only_the_selected_page_box_and_its_fallbacks() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] /CropBox [150 90 -10 10] /TrimBox /Invalid /Rotate -90 /UserUnit 9 >>",
+            "<< /Type /Page /Parent 2 0 R /BleedBox [10 20 40 80] /ArtBox /Invalid /UserUnit 2.5 >>",
+            "<< /Type /Page /Parent 2 0 R /CropBox 5 0 R /ArtBox [10 20 40 80] /Rotate 450 >>",
+            "null",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    let media = [n("0"), n("0"), n("200"), n("100")];
+    let crop = [n("0"), n("10"), n("150"), n("90")];
+    let bleed = [n("10"), n("20"), n("40"), n("80")];
+    let pages = document.pages().unwrap();
+    assert_eq!(pages[0].media_box, media);
+    assert_eq!(pages[0].rendering_box, media);
+    assert_eq!(pages[0].rotate, 270);
+    assert_eq!(pages[0].user_unit, n("2.5"));
+    assert_eq!(pages[1].rotate, 90);
+    assert_eq!(pages[1].user_unit, Fixed::ONE);
+
+    let jobs = std::num::NonZeroUsize::MIN;
+    for selected in [PageBox::Crop, PageBox::Trim] {
+        let pages = document.pages_with_box(jobs, selected).unwrap();
+        assert!(pages.iter().all(|page| page.rendering_box == crop));
+        assert!(pages.iter().all(|page| page.media_box == media));
+    }
+    let pages = document.pages_with_box(jobs, PageBox::Bleed).unwrap();
+    assert_eq!(pages[0].rendering_box, bleed);
+    assert_eq!(pages[1].rendering_box, crop);
+    assert!(document.pages_with_box(jobs, PageBox::Art).is_err());
+
+    let data = one_page("/CropBox /Invalid /ArtBox [10 20 40 80]", "");
+    let document = Document::parse(&data).unwrap();
+    let pages = document.pages_with_box(jobs, PageBox::Art).unwrap();
+    assert_eq!(pages[0].rendering_box, bleed);
+    assert!(document.pages_with_box(jobs, PageBox::Trim).is_err());
+}
+
+#[test]
+fn adr0039_i1_rejects_an_empty_page_box_intersection() {
+    let data = one_page("/CropBox [200 10 201 20]", "");
+    let document = Document::parse(&data).unwrap();
+    let error = document
+        .pages_with_box(std::num::NonZeroUsize::MIN, PageBox::Crop)
+        .unwrap_err();
+    assert!(error.to_string().contains("page 1"));
+    assert!(error.to_string().contains("empty intersection"));
+}
+
+#[test]
+fn adr0039_i2_reads_the_effective_pdf_version() {
+    let build = |header, catalog| {
+        let data = build_pdf(&[&format!("<< /Type /Catalog {catalog} >>")], "");
+        replace_bytes(&data, "%PDF-1.6", header)
+    };
+    for (header, catalog, expected) in [
+        ("%PDF-1.1", "", (1, 1)),
+        ("%PDF-1.7", "/Version /2.0", (2, 0)),
+        ("%PDF-2.0", "/Version /1.7", (2, 0)),
+    ] {
+        assert_eq!(
+            Document::parse(&build(header, catalog)).unwrap().version(),
+            expected
+        );
+    }
+    for (header, catalog) in [
+        ("%PDF-1.a", ""),
+        ("%PDF-1.1", "/Version (1.2)"),
+        ("%PDF-1.1", "/Version /1.a"),
+    ] {
+        let error = Document::parse(&build(header, catalog)).err().unwrap();
+        assert!(error.message().contains("version"));
+    }
 }
 
 #[test]

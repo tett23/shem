@@ -1,6 +1,6 @@
 # ADR 0039: ページボックス、回転、単位と Form の資源を扱う
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

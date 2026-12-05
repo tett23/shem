@@ -142,12 +142,81 @@ fn the_names_of_a_form_come_from_its_resources() {
         )],
     );
     assert!(e.contains("no color space C1"), "{e}");
-    let e = error(
+}
+
+#[test]
+fn adr0039_i2_modern_form_without_resources_can_draw_a_path() {
+    let mut pdf = pdf_with_streams(
         "0 0 20 20",
         "/X1 Do",
         &[form("/BBox [0 0 100 100]", "0 0 10 10 re f")],
     );
-    assert!(e.contains("Resources"), "{e}");
+    pdf[5..8].copy_from_slice(b"2.0");
+    let c = render_pdf(&pdf, 72).unwrap();
+    assert_eq!(c, plain("0 0 20 20", "0 0 10 10 re f"));
+}
+
+#[test]
+fn adr0039_a2_missing_form_resources_use_the_page_in_pdf_1_x() {
+    fn stream(dict: &str, data: &str) -> String {
+        format!(
+            "<< /Type /XObject /Subtype /Form {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    }
+
+    let make = |header: &[u8; 3], catalog_version: &str, inner_resources: &str| {
+        let page_content = "/Outer Do 1 0 0 1 6 0 cm /Swatch Do";
+        let objects = [
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog_version} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Outer 5 0 R /Swatch 7 0 R >> >> /Contents 4 0 R >>".into(),
+            format!("<< /Length {} >>\nstream\n{page_content}\nendstream", page_content.len()),
+            stream(
+                "/BBox [0 0 20 20] /Resources << /XObject << /Inner 6 0 R /Swatch 8 0 R >> >>",
+                "/Inner Do 1 0 0 1 3 0 cm /Swatch Do",
+            ),
+            stream(&format!("/BBox [0 0 20 20] {inner_resources}"), "/Swatch Do"),
+            stream("/BBox [0 0 20 20] /Resources << >>", "0 0 1 rg 0 0 2 2 re f"),
+            stream("/BBox [0 0 20 20] /Resources << >>", "1 0 0 rg 0 0 2 2 re f"),
+        ];
+        let refs: Vec<_> = objects.iter().map(String::as_str).collect();
+        let mut pdf = crate::pdf::tests::build_pdf(&refs, "");
+        pdf[5..8].copy_from_slice(header);
+        pdf
+    };
+
+    for header in [b"1.1", b"1.7"] {
+        let legacy = render_pdf(&make(header, "", ""), 72).unwrap();
+        assert_eq!(legacy.pixel(0, 19), [0, 0, 255]);
+        assert_eq!(legacy.pixel(3, 19), [255, 0, 0]);
+        assert_eq!(legacy.pixel(6, 19), [0, 0, 255]);
+    }
+
+    for pdf in [
+        make(b"1.7", "/Version /2.0", ""),
+        make(b"2.0", "/Version /1.7", ""),
+        make(b"1.1", "", "/Resources << >>"),
+    ] {
+        let message = render_pdf(&pdf, 72).unwrap_err().to_string();
+        assert!(
+            message.contains("no XObject Swatch in the resources"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn adr0039_i3_postscript_xobjects_do_not_decode_or_draw() {
+    let c = draw(
+        "0 0 20 20",
+        "1 0 0 rg 0 0 3 3 re f /X1 Do 4 0 3 3 re f",
+        &[(
+            "/Type /XObject /Subtype /PS /Filter /Unsupported".into(),
+            b"not valid PostScript".to_vec(),
+        )],
+    );
+    assert_eq!(c, plain("0 0 20 20", "1 0 0 rg 0 0 3 3 re f 4 0 3 3 re f"));
 }
 
 #[test]
@@ -365,9 +434,9 @@ fn a_form_whose_content_is_corrupt_is_an_error() {
     let e = error(
         "0 0 20 20",
         "/X1 Do",
-        &[("/Type /XObject /Subtype /PS".into(), vec![])],
+        &[("/Type /XObject /Subtype /Unknown".into(), vec![])],
     );
-    assert!(e.contains("unsupported XObject Subtype PS"), "{e}");
+    assert!(e.contains("unsupported XObject Subtype Unknown"), "{e}");
     let e = render_pdf(&page_pdf("0 0 20 20", "", "/X1 Do", &[]), 72)
         .unwrap_err()
         .to_string();

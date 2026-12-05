@@ -114,6 +114,17 @@ const MAX_STREAM_BYTES: usize = 1 << 26;
 /// (docs/adr/0021).
 const MAX_PAGE_TREE_DEPTH: usize = 64;
 
+/// The PDF page box to use for rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBox {
+    #[default]
+    Media,
+    Crop,
+    Bleed,
+    Trim,
+    Art,
+}
+
 /// A page, with the inherited attributes applied.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -122,6 +133,12 @@ pub struct Page {
     pub object: u32,
     /// `[llx lly urx ury]`, normalized so that `llx <= urx` and `lly <= ury`.
     pub media_box: [Fixed; 4],
+    /// The selected box, clipped to the media box, in page coordinates.
+    pub rendering_box: [Fixed; 4],
+    /// The clockwise rotation in degrees (0, 90, 180, or 270).
+    pub rotate: u16,
+    /// The size of a page coordinate unit in points.
+    pub user_unit: Fixed,
     pub resources: Dict,
     /// The decoded content, the streams of an array joined with a space.
     pub contents: Vec<u8>,
@@ -131,6 +148,7 @@ pub struct Document {
     data: Vec<u8>,
     xref: Xref,
     trailer: Dict,
+    version: (u16, u16),
     object_streams: Mutex<BTreeMap<u32, Arc<ObjectStream>>>,
 }
 
@@ -138,11 +156,28 @@ fn unsupported(key: &str, value: &Object) -> Error {
     Error::new(format!("unsupported {key} {}", value.describe()))
 }
 
+fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
+    let (major, minor) = std::str::from_utf8(version).ok()?.split_once('.')?;
+    if !major
+        .bytes()
+        .chain(minor.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 impl Document {
     pub fn parse(data: &[u8]) -> Result<Document> {
-        if !data.starts_with(b"%PDF-") {
-            return Err(Error::new("not a PDF: no %PDF- header"));
-        }
+        let header = data
+            .strip_prefix(b"%PDF-")
+            .ok_or_else(|| Error::new("not a PDF: no %PDF- header"))?;
+        let version = header
+            .split(|&byte| lexer::is_whitespace(byte))
+            .next()
+            .and_then(parse_version)
+            .ok_or_else(|| Error::new("malformed PDF header version"))?;
         let tail_start = data.len().saturating_sub(1024);
         let at = data[tail_start..]
             .windows(9)
@@ -160,12 +195,26 @@ impl Document {
         if !trailer.contains_key(b"Root".as_slice()) {
             return Err(Error::new("trailer has no Root"));
         }
-        Ok(Document {
+        let mut document = Document {
             data: data.to_vec(),
             xref,
             trailer,
+            version,
             object_streams: Mutex::new(BTreeMap::new()),
-        })
+        };
+        if let Some(value) = document.get(&document.catalog()?, "Version")? {
+            let catalog_version = value
+                .as_name()
+                .and_then(parse_version)
+                .ok_or_else(|| Error::new("malformed PDF catalog version"))?;
+            document.version = version.max(catalog_version);
+        }
+        Ok(document)
+    }
+
+    /// The effective PDF version (major, minor) from the header and catalog.
+    pub fn version(&self) -> (u16, u16) {
+        self.version
     }
 
     /// The current object `num`, without following the reference it may contain.
@@ -348,6 +397,11 @@ impl Document {
         &self.trailer
     }
 
+    fn catalog(&self) -> Result<Dict> {
+        self.get_dict(&self.trailer, "Root")?
+            .ok_or_else(|| Error::new("Root is not a dictionary"))
+    }
+
     /// The decoded bytes of a PDF stream.
     pub fn stream_data(&self, stream: &Stream) -> Result<Vec<u8>> {
         filter::decode_with(&stream.dict, &stream.data, MAX_STREAM_BYTES, |o| {
@@ -365,10 +419,16 @@ impl Document {
     /// is the one of the first page that fails, as [`crate::parallel::run`]
     /// returns it, the same as on one thread (docs/adr/0015).
     pub fn pages_with(&self, jobs: std::num::NonZeroUsize) -> Result<Vec<Page>> {
-        let catalog = self
-            .get(&self.trailer, "Root")?
-            .and_then(|o| o.as_dict().cloned())
-            .ok_or_else(|| Error::new("Root is not a dictionary"))?;
+        self.pages_with_box(jobs, PageBox::Media)
+    }
+
+    /// [`Document::pages_with`], using the selected box for rendering.
+    pub fn pages_with_box(
+        &self,
+        jobs: std::num::NonZeroUsize,
+        page_box: PageBox,
+    ) -> Result<Vec<Page>> {
+        let catalog = self.catalog()?;
         let root = catalog
             .get(b"Pages".as_slice())
             .ok_or_else(|| Error::new("the catalog has no Pages"))?;
@@ -385,7 +445,7 @@ impl Document {
         crate::parallel::run(leaves.len(), jobs, |index| {
             let (object, dict, inherited) = &leaves[index];
             let page = self
-                .page(index, *object, dict, inherited.clone())
+                .page(index, *object, dict, inherited, page_box)
                 .map_err(|e| e.at_page(index + 1))?;
             *pages[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(page);
             Ok(())
@@ -441,23 +501,33 @@ impl Document {
         }
     }
 
-    fn page(&self, index: usize, object: u32, dict: &Dict, inherited: Inherited) -> Result<Page> {
-        let rotate = inherited
-            .rotate
-            .as_ref()
-            .map(|o| self.resolve(o))
-            .transpose()?;
-        if let Some(rotate) = rotate.filter(|r| *r != Object::Int(0)) {
-            return Err(unsupported("Rotate", &rotate));
+    fn page(
+        &self,
+        index: usize,
+        object: u32,
+        dict: &Dict,
+        inherited: &Inherited,
+        page_box: PageBox,
+    ) -> Result<Page> {
+        let rotate = match self.inherited_value(&inherited.rotate)? {
+            None => 0,
+            Some(Object::Int(angle)) if angle % 90 == 0 => angle.rem_euclid(360) as u16,
+            Some(_) => return Err(Error::new("Rotate is not an integer multiple of 90")),
+        };
+        let user_unit = match self.get(dict, "UserUnit")? {
+            None => Fixed::ONE,
+            Some(unit) => unit
+                .as_number()
+                .ok_or_else(|| Error::new("UserUnit is not a number"))??,
+        };
+        if user_unit <= Fixed::ZERO {
+            return Err(Error::new("UserUnit is not positive"));
         }
-        if let Some(unit) = self.get(dict, "UserUnit")? {
-            return Err(unsupported("UserUnit", &unit));
-        }
-        let media_box = inherited
-            .media_box
-            .as_ref()
+        let media_box = self
+            .inherited_value(&inherited.media_box)?
             .ok_or_else(|| Error::new("page without a MediaBox"))
-            .and_then(|o| self.rectangle(o))?;
+            .and_then(|o| self.rectangle(&o))?;
+        let rendering_box = self.rendering_box(dict, inherited, page_box, media_box)?;
         let resources = match inherited
             .resources
             .as_ref()
@@ -478,9 +548,57 @@ impl Document {
             index,
             object,
             media_box,
+            rendering_box,
+            rotate,
+            user_unit,
             resources,
             contents,
         })
+    }
+
+    fn inherited_value(&self, values: &[Object]) -> Result<Option<Object>> {
+        for value in values.iter().rev() {
+            let value = self.resolve(value)?;
+            if value != Object::Null {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn rendering_box(
+        &self,
+        dict: &Dict,
+        inherited: &Inherited,
+        selected: PageBox,
+        media: [Fixed; 4],
+    ) -> Result<[Fixed; 4]> {
+        let local = match selected {
+            PageBox::Bleed => self.get(dict, "BleedBox")?,
+            PageBox::Trim => self.get(dict, "TrimBox")?,
+            PageBox::Art => self.get(dict, "ArtBox")?,
+            PageBox::Media | PageBox::Crop => None,
+        };
+        let value = match local {
+            None if selected != PageBox::Media => self.inherited_value(&inherited.crop_box)?,
+            value => value,
+        };
+        let bounds = match value {
+            Some(value) => self.rectangle(&value)?,
+            None => media,
+        };
+        let intersection = [
+            bounds[0].max(media[0]),
+            bounds[1].max(media[1]),
+            bounds[2].min(media[2]),
+            bounds[3].min(media[3]),
+        ];
+        if intersection[0] >= intersection[2] || intersection[1] >= intersection[3] {
+            return Err(Error::new(
+                "page box has an empty intersection with MediaBox",
+            ));
+        }
+        Ok(intersection)
     }
 
     /// A rectangle `[llx lly urx ury]`, normalized (7.9.5).
@@ -534,18 +652,24 @@ impl Document {
 #[derive(Clone, Default)]
 struct Inherited {
     resources: Option<Object>,
-    media_box: Option<Object>,
-    rotate: Option<Object>,
+    media_box: Vec<Object>,
+    crop_box: Vec<Object>,
+    rotate: Vec<Object>,
 }
 
 impl Inherited {
-    fn update(self, dict: &Dict) -> Inherited {
-        let pick = |key: &str, old: Option<Object>| dict.get(key.as_bytes()).cloned().or(old);
-        Inherited {
-            resources: pick("Resources", self.resources),
-            media_box: pick("MediaBox", self.media_box),
-            rotate: pick("Rotate", self.rotate),
+    fn update(mut self, dict: &Dict) -> Inherited {
+        if let Some(resources) = dict.get(b"Resources".as_slice()) {
+            self.resources = Some(resources.clone());
         }
+        for (key, values) in [
+            (b"MediaBox".as_slice(), &mut self.media_box),
+            (b"CropBox".as_slice(), &mut self.crop_box),
+            (b"Rotate".as_slice(), &mut self.rotate),
+        ] {
+            values.extend(dict.get(key).cloned());
+        }
+        self
     }
 }
 

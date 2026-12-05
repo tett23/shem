@@ -4,7 +4,7 @@ use crate::clip::ClipStack;
 use crate::color::{self, ColorSpace, Device};
 use crate::content::{self, Op, Operator, Text};
 use crate::error::{Error, Result};
-use crate::fixed::{Fixed, Matrix, div_round_i64, isqrt, round_shift};
+use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::{Font, FontCache, Segment};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Stream};
@@ -39,13 +39,19 @@ const DEFAULT_PATH_FLATNESS: Fixed = Fixed::from_raw(crate::raster::FLATNESS << 
 /// The size of the image of a page: the size of the MediaBox times dpi / 72,
 /// rounded up, computed exactly from the Q32.32 values.
 pub fn page_size(media_box: &[Fixed; 4], dpi: u32) -> Result<(usize, usize)> {
+    page_size_with_unit(media_box, dpi, Fixed::ONE)
+}
+
+/// The selected box's width and height, before applying page rotation.
+fn page_size_with_unit(bounds: &[Fixed; 4], dpi: u32, user_unit: Fixed) -> Result<(usize, usize)> {
     let pixels = |lo: Fixed, hi: Fixed| -> Result<u128> {
-        let points = u128::try_from(i128::from(hi.raw()) - i128::from(lo.raw()))
-            .map_err(|_| Error::overflow())?;
+        let delta = i128::from(hi.raw()) - i128::from(lo.raw());
+        let points = Fixed::from_wide(round_shift(delta * i128::from(user_unit.raw()), 32))?;
+        let points = u128::try_from(points.raw()).map_err(|_| Error::overflow())?;
         Ok((points * u128::from(dpi)).div_ceil(72u128 << 32))
     };
-    let width = pixels(media_box[0], media_box[2])?;
-    let height = pixels(media_box[1], media_box[3])?;
+    let width = pixels(bounds[0], bounds[2])?;
+    let height = pixels(bounds[1], bounds[3])?;
     if width == 0 || height == 0 {
         return Err(Error::new("the page has no area"));
     }
@@ -60,15 +66,28 @@ pub fn page_size(media_box: &[Fixed; 4], dpi: u32) -> Result<(usize, usize)> {
 /// The matrix from the default user space to the device space of the image:
 /// `[s 0 0 −s −s·llx s·ury]` with `s = dpi / 72`.
 pub fn device_matrix(media_box: &[Fixed; 4], dpi: u32) -> Result<Matrix> {
-    let s = Fixed::from_int(i64::from(dpi))?.checked_div(Fixed::from_int(72)?)?;
-    Ok(Matrix::new([
-        s,
-        Fixed::ZERO,
-        Fixed::ZERO,
-        s.checked_neg()?,
-        s.checked_mul(media_box[0])?.checked_neg()?,
-        s.checked_mul(media_box[3])?,
-    ]))
+    page_matrix(*media_box, dpi, Fixed::ONE, 0)
+}
+
+/// The initial CTM for the selected box, with a top-left device origin.
+fn page_matrix(
+    [x0, y0, x1, y1]: [Fixed; 4],
+    dpi: u32,
+    user_unit: Fixed,
+    rotation: u16,
+) -> Result<Matrix> {
+    let s = Fixed::from_wide(div_round(i128::from(dpi) * i128::from(user_unit.raw()), 72))?;
+    let neg = s.checked_neg()?;
+    let z = Fixed::ZERO;
+    let origin = |v| s.checked_mul(v)?.checked_neg();
+    let matrix = match rotation {
+        0 => [s, z, z, neg, origin(x0)?, s.checked_mul(y1)?],
+        90 => [z, s, s, z, origin(y0)?, origin(x0)?],
+        180 => [neg, z, z, s, s.checked_mul(x1)?, origin(y0)?],
+        270 => [z, neg, neg, z, s.checked_mul(y1)?, s.checked_mul(x1)?],
+        _ => return Err(Error::new("invalid page rotation")),
+    };
+    Ok(Matrix::new(matrix))
 }
 
 /// A point of user space in device space, in units of 1/256 pixel.
@@ -263,6 +282,7 @@ struct Renderer<'a> {
     // The resources of the page, or of the form being drawn
     // (docs/adr/0027).
     resources: Cow<'a, Dict>,
+    page_resources: &'a Dict,
     canvas: Canvas,
     // The size of the image, and its frame, beyond which a curve is one
     // segment (docs/adr/0022).
@@ -832,6 +852,7 @@ impl Renderer<'_> {
                 self.place(&picture)
             }
             Some(b"Form") => self.form(&stream),
+            Some(b"PS") => Ok(()),
             _ => {
                 let subtype = self
                     .doc
@@ -856,6 +877,14 @@ impl Renderer<'_> {
         corners[1..].iter().for_each(|&c| self.quad.line_to(c));
         self.quad.close();
         Ok(corners)
+    }
+
+    fn clip_rectangle(&mut self, bounds: [Fixed; 4]) -> Result<()> {
+        self.quad_of(bounds)?;
+        let quad = std::mem::take(&mut self.quad);
+        let clipped = self.clip_to(&quad, FillRule::NonZero);
+        self.quad = quad;
+        clipped
     }
 
     /// Draws a decoded image: the unit square of image space under the
@@ -922,10 +951,11 @@ impl Renderer<'_> {
                 return Err(Error::new(format!("malformed Matrix {}", other.describe())));
             }
         };
-        let resources = self
-            .doc
-            .get_dict(dict, "Resources")?
-            .ok_or_else(|| Error::new("a form without Resources"))?;
+        let resources = match self.doc.get_dict(dict, "Resources")? {
+            Some(resources) => Cow::Owned(resources),
+            None if self.doc.version() < (2, 0) => Cow::Borrowed(self.page_resources),
+            None => Cow::Owned(Dict::new()),
+        };
         if self.form_depth >= MAX_FORM_DEPTH {
             return Err(Error::new(format!(
                 "forms nested deeper than {MAX_FORM_DEPTH}"
@@ -951,12 +981,8 @@ impl Renderer<'_> {
         let depth = self.stack.len();
         let result = (|| {
             self.state.ctm = matrix.concat(&self.state.ctm)?;
-            self.quad_of(rect)?;
-            let quad = std::mem::take(&mut self.quad);
-            let clipped = self.clip_to(&quad, FillRule::NonZero);
-            self.quad = quad;
-            clipped?;
-            let saved = std::mem::replace(&mut self.resources, Cow::Owned(resources));
+            self.clip_rectangle(rect)?;
+            let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
             let drawn = ops.iter().try_for_each(|op| {
@@ -1341,7 +1367,13 @@ fn interpret_ops<'c>(
         content::parse_into(&page.contents, ops)?;
     }
     content::check_resources(doc, &page.resources, ops)?;
-    let (width, height) = page_size(&page.media_box, dpi)?;
+    let (width, height) = page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
+    let (width, height) = if matches!(page.rotate, 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let ctm = page_matrix(page.rendering_box, dpi, page.user_unit, page.rotate)?;
     let mut canvas = std::mem::take(&mut ws.canvas);
     if paint {
         canvas.reset(width, height);
@@ -1351,6 +1383,7 @@ fn interpret_ops<'c>(
         cache,
         pictures,
         resources: Cow::Borrowed(&page.resources),
+        page_resources: &page.resources,
         canvas,
         width,
         height,
@@ -1371,7 +1404,7 @@ fn interpret_ops<'c>(
         form_bytes: 0,
         quad: std::mem::take(&mut ws.quad),
         state: GraphicsState {
-            ctm: device_matrix(&page.media_box, dpi)?,
+            ctm,
             line_width: Fixed::ONE,
             path_flatness: DEFAULT_PATH_FLATNESS,
             cap: Cap::Butt,
@@ -1401,11 +1434,16 @@ fn interpret_ops<'c>(
     renderer.path.clear();
     renderer.user_path.clear();
     renderer.clips.clear();
-    let result = ops.iter().try_for_each(|op| {
-        renderer
-            .op(&op.operator)
-            .map_err(|e| e.at_offset(op.offset))
-    });
+    let result = (|| {
+        if page.rendering_box != page.media_box {
+            renderer.clip_rectangle(page.rendering_box)?;
+        }
+        ops.iter().try_for_each(|op| {
+            renderer
+                .op(&op.operator)
+                .map_err(|e| e.at_offset(op.offset))
+        })
+    })();
     ws.canvas = renderer.canvas;
     ws.glyph = renderer.glyph;
     ws.outline = renderer.outline;

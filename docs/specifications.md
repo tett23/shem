@@ -18,7 +18,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -26,6 +26,7 @@ shem --help
 `render` は、入力の PDF のページを一ページ一ファイルで描く（[ADR 0007](adr/0007-png-output-resolution-and-cli.md)）。
 
 - `--dpi`：1 以上 1200 以下の整数。既定は 150。
+- `--box`：描画範囲に使うページボックス。既定は `media`。ほかの値は `crop`、`bleed`、`trim`、`art` で、未知の値は使い方の誤りとする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `--format`：`png`（既定）か `ppm`。
 - `--pages`：`3`、`2-5`、`1,3,5-7` の形で、1 から数える。既定はすべてのページ。重なりは一つにまとめる。形が誤っていれば使い方の誤り、ページの数を超えればエラーとする。
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
@@ -63,8 +64,8 @@ shem --help
 - `shem::parallel::run_with(count, jobs, init, task)` は、`run` と同じ順と規則で、スレッドごとの状態を渡す。スレッドが始まるときに `init()` で状態を作り、`task(&mut state, i)` に渡す。`run` は、状態のない `run_with` である（[ADR 0014](adr/0014-thread-workspaces-and-faster-check-and-fill.md)）。
 - `shem::render::Session` は、一つの文書を一つの解像度で描く入り口で、フォントのキャッシュ（[ADR 0011](adr/0011-speed-up-without-changing-bytes.md)）と復号した画像のキャッシュ（[ADR 0027](adr/0027-images-and-figures.md)）をページ、検査と描画、スレッドの間で共有する。ページは 0 から数える。`check` と `render` は一つのページを、`check_pages` と `render_pages` は複数のページを並列に扱い、`pages` の並びで最も前のページのエラーを返す。`render_pages` は、描いた画像の参照（`&Canvas`）を、描いたスレッドで `consume` に一度ずつ渡す。画像の領域は、そのスレッドの次のページで使い回すので、残したい画像は `consume` の中で写す（[ADR 0014](adr/0014-thread-workspaces-and-faster-check-and-fill.md)）。`consume` のエラーは `PageError::Consume`、描画のエラーは `PageError::Render` になる。
 - `shem::render::Workspace` は、スレッドが検査と描画のページの間で使い回すバッファ（演算子、グラフィックス状態のスタック、パス、塗りの作業用の場所、アウトラインのバッファ、画像）である。`Session::check_with(&mut ws, page)` と `Session::render_with(&mut ws, page)` は、その中で一つのページを扱い、`render_with` の画像は次のページまで `ws` の中に残る。同じ `Workspace` で続けて扱っても、結果は `check` と `render` と同じである。`check_pages` と `render_pages` は、スレッドごとに一つの `Workspace` を使う。
-- `Session::with_jobs(doc, dpi, jobs)` は、ページの内容の Flate の展開を最大 `jobs` 個のスレッドで行う `Session::new` である。ページの木は一つのスレッドでたどり、エラーは番号の最も小さいページのもので、一つのスレッドと同じである。`shem::pdf::Document::pages_with(jobs)` も同じで、`shem render` は `--jobs` の値で使う（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
-- `Session::from_pages(doc, pages, dpi)` は、先に読んだページ（`Document::pages_with`）を借りる `Session` である。検査が通ったページの演算子を持ち、そのページの描画は内容を解析しなおさずにそれを使う。検査していないページは描画で解析する。結果は `Session::new` と同じである。`shem render` はこれを使う（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
+- `Session::with_jobs(doc, dpi, jobs)` と `Document::pages_with(jobs)` は、ページの内容の復号を最大 `jobs` 個のスレッドで行う。ページの木は一つのスレッドでたどり、エラーは番号の最も小さいページのもので、一つのスレッドと同じである（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
+- `Session::from_pages(doc, pages, dpi)` は、先に読んだページを借りる。検査が通ったページの演算子を持ち、そのページの描画は内容を解析しなおさずにそれを使う。検査していないページは描画で解析する（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。CLI は `Document::pages_with_box(jobs, page_box)` で `--jobs` と `--box` の指定を渡してから、この入り口を使う。ほかのページ読み込みの入り口と wasm では `MediaBox` を使う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `shem::raster::Canvas::fill` は、パスの覆いを `Vec` に集めずに、掃きながら画像に重ねる。結果は、`coverage` を `Canvas::paint` したものと同じである（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
 - `shem::error::Error` は、場所（ページ、オブジェクト、位置）と文を `Box` の中に持ち、`page()`、`object()`、`offset()`、`message()` で読む（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。
 - `render_page` と `check_page` は、一つのページのための `Session` で描く。
@@ -105,10 +106,13 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 ### ファイルの構造
 
 - 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
+- PDF の有効な版は、ヘッダーの版番号とカタログの `Version` の大きいほうとする。カタログに指定がなければ、ヘッダーの版を使う。版の各成分は符号なし 16 ビット整数で、不正な版番号はエラーにする。`Document::version()` はこの版を整数の組で返す（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
-- ページの木をたどり、`Resources`、`MediaBox`、`Rotate` を継承する。木の循環はエラーにする。`Rotate` は 0 だけを認め、`UserUnit` はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。注釈は読まない。
+- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。注釈は読まない。
+- `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+- `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 
 ### ページの内容の演算子
 
@@ -147,8 +151,8 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 パスを画素にするまでの計算は、整数と固定小数点だけで行う（[ADR 0003](adr/0003-paths-fill-stroke-and-antialiasing.md)）。
 
-- 装置の空間は左上を原点とし、x を右、y を下に向ける。ページの初期の CTM は `[s 0 0 −s −s·llx s·ury]`（`s = dpi / 72`、`MediaBox` が `[llx lly urx ury]`）で、`cm` は `CTM ← M × CTM` とする。
-- 画像の幅と高さは、`MediaBox` の幅と高さに `dpi / 72` を掛けて切り上げる。0 になるか、画素の数が 2^28 を超えればエラーにする。
+- 装置の空間は左上を原点とし、x を右、y を下に向ける。選択した描画範囲を `[llx lly urx ury]` とすると、回転 0 度の初期 CTM は `[s 0 0 −s −s·llx s·ury]`（`s = UserUnit × dpi / 72`）となる。ほかの角度では同じ範囲を時計回りに回して装置の原点に合わせる。`cm` は `CTM ← M × CTM` とする。
+- ページ画像の寸法は、描画範囲の各辺に `UserUnit` を掛けて Q32.32 に丸め、さらに `dpi / 72` を掛けて切り上げる。90 度と 270 度では幅と高さを入れ替える。桁があふれるか、面積が 0 になるか、画素の数が 2^28 を超えればエラーにする。範囲が `MediaBox` より狭いときは初期クリップにも使い、同時に残る切り抜きの上限に含める（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - パスの点は、作るときに CTM で装置の空間に写し、画素の 1/256 の整数に丸める。`l` は現在の点から線分を加え、`re` は `m`、三つの `l`、`h` と同じとする。
 - `v` は第一制御点を現在点とし、`y` は第二制御点を終点として `c` と同じ曲線を作る。`s`、`b`、`b*` はサブパスを閉じてから描く。`F` は `f` と同じ塗りを行う（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - ページと Form のパスで、`i` は 0〜100 画素の平坦度を設定する。0 は既定の 1/16 画素に戻し、正の値は既定値との小さいほうを使う。設定は `q` と `Q` で保存と復元する（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
@@ -226,13 +230,15 @@ CTM が特異なら資源を検査して描画を省く。
 範囲の外の画像と Form は、画素を描かない検査で見つけ、出力を一つも書かないうちにエラーで止める。
 箱で代わりに描くことはしない。
 `Do` の名前は、ページか Form の `Resources` の `XObject` から引く。
-`Subtype` が `Image` でも `Form` でもない XObject は `unsupported XObject Subtype <値>` のエラーにする。
+`Subtype` が `PS` の XObject は、内容を復号せず、画素や描画の状態を変えずに次の演算子へ進む（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+対応する `Subtype` は `Image`、`Form`、`PS` であり、ほかの値は `unsupported XObject Subtype <値>` のエラーにする。
 画像と Form のエラーは、`page <番号>: object <XObject のオブジェクトの番号>: <内容>` の形で示す。
 
 ### Form XObject
 
 - `Do` の Form は、`q`、`Matrix`（省略時は単位行列）を CTM に掛ける、`BBox` の矩形で切り抜く、内容を解釈する、`Q` の順に描く（ISO 32000-1 の 8.10.1）。グラフィックスの状態は `Do` のときのものを受け継ぎ、`Do` の後に戻る。
-- 内容は、ページの内容と同じ規則で読む。名前は Form の `Resources` から引く。`Resources` のない Form は `a form without Resources`、`BBox` のない Form は `a form without a BBox`、6 個の数でない `Matrix` は `malformed Matrix <値>` のエラーにする。
+- 内容は、ページの内容と同じ規則で読む。名前は Form の `Resources` から引く。省略時は、PDF 1.x では Form を置いたページの資源を使い、PDF 2.0 以降では空の辞書を使う。入れ子でも PDF 1.x の参照先はページである（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+- `BBox` のない Form は `a form without a BBox`、6 個の数でない `Matrix` は `malformed Matrix <値>` のエラーにする。
 - Form の中では、`Do` で画像と Form を置ける。入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form は `forms nested deeper than 8` のエラーにする。自身を置く Form も、このエラーで止まる。
 - Form の中の `BT` は `text in a form` のエラーにする。
 - `Group`、`Ref`、`OC` を持つ Form は `unsupported <キー> <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。

@@ -7,11 +7,11 @@ use std::num::NonZeroUsize;
 
 use crate::error::Error;
 use crate::parallel;
-use crate::pdf::Document;
+use crate::pdf::{Document, PageBox};
 use crate::png::{encode_png, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
-const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] <input.pdf> <output directory>
+const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>";
 
 const HELP: &str =
@@ -19,7 +19,7 @@ const HELP: &str =
 
 usage:
   shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>]
-              <input.pdf> <output directory>
+              [--box media|crop|bleed|trim|art] <input.pdf> <output directory>
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem --version
   shem --help
@@ -37,11 +37,14 @@ options of render:
                      between versions of shem with the same pixels
   --pages <range>    the pages to render, such as 3, 2-5 or 1,3,5-7
                      (default all)
+  --box media|crop|bleed|trim|art
+                     the PDF page box to render (default media)
   --jobs <N>         the number of pages rendered at once, an integer from 1
                      to 1024 (default: the number of cores). The output does
                      not depend on it
 
-The size of an image is the size of the MediaBox times dpi / 72, rounded up.
+The size of an image comes from the selected page box, page rotation,
+and page unit, scaled by dpi / 72 and rounded up.
 
 shem reads the subset of PDF that Golem writes. Before anything is
 written, every page to render is read and checked; anything outside the
@@ -49,8 +52,7 @@ subset stops shem with an error such as
 
   shem: input.pdf: page 3: offset 120: unsupported operator TJ
 
-and no file is written. Images and forms are drawn as gray boxes with a
-cross.
+and no file is written.
 
 Exit status of render:
   0   every page was written
@@ -89,6 +91,7 @@ Exit status of diff:
 /// The options of `render`.
 struct Render {
     dpi: u32,
+    page_box: PageBox,
     jobs: NonZeroUsize,
     ppm: bool,
     pages: Option<Vec<(usize, usize)>>,
@@ -121,6 +124,7 @@ fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
     let mut format = None;
     let mut pages = None;
     let mut jobs = None;
+    let mut page_box = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -164,6 +168,24 @@ fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
                     return usage_error("--jobs is given twice");
                 }
             }
+            "--box" => {
+                let v = value("--box")?;
+                let selection = match v.as_str() {
+                    "media" => PageBox::Media,
+                    "crop" => PageBox::Crop,
+                    "bleed" => PageBox::Bleed,
+                    "trim" => PageBox::Trim,
+                    "art" => PageBox::Art,
+                    _ => {
+                        return usage_error(&format!(
+                            "--box must be media, crop, bleed, trim or art: {v}"
+                        ));
+                    }
+                };
+                if page_box.replace(selection).is_some() {
+                    return usage_error("--box is given twice");
+                }
+            }
             a if a.starts_with('-') && a.len() > 1 => {
                 return usage_error(&format!("unknown option {a}"));
             }
@@ -173,6 +195,7 @@ fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
     match positional.as_slice() {
         [input, output] => Ok(Render {
             dpi: dpi.unwrap_or(150),
+            page_box: page_box.unwrap_or(PageBox::Media),
             jobs: jobs.unwrap_or_else(parallel::available_jobs),
             ppm: format.unwrap_or(false),
             pages,
@@ -211,7 +234,7 @@ fn render(r: &Render) -> std::result::Result<(), Error> {
     // (docs/adr/0011), and the pages go to threads (docs/adr/0009, docs/adr/0012).
     // The pages are read first, so that the session can borrow them and keep
     // the operators of the check for the rendering (docs/adr/0015).
-    let pages = doc.pages_with(r.jobs)?;
+    let pages = doc.pages_with_box(r.jobs, r.page_box)?;
     let session = Session::from_pages(&doc, &pages, r.dpi);
     let count = session.page_count();
     let selected: Vec<usize> = match &r.pages {

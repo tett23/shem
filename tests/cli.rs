@@ -30,6 +30,49 @@ fn fixture(name: &str) -> String {
     )
 }
 
+#[test]
+fn render_selects_a_page_box_with_rotation_and_user_unit() {
+    let dir = scratch("page-box");
+    let pdf = pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] ",
+            "/CropBox [2 1 9 5] /Rotate 90 /UserUnit 2 /Resources << >> >>"
+        )
+        .into(),
+    ]);
+    let input = write_pdf(&dir, "boxes.pdf", &pdf);
+    for (options, width, height) in [(&["--box", "crop"][..], 8, 14), (&[][..], 20, 40)] {
+        let mut args = vec!["render", "--dpi", "72"];
+        args.extend_from_slice(options);
+        args.extend([&input, dir.to_str().unwrap()]);
+        let (status, _, err) = shem(&args);
+        assert_eq!(status, 0, "{err}");
+        let png = std::fs::read(dir.join("page-0001.png")).unwrap();
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), width);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), height);
+    }
+}
+
+#[test]
+fn render_rejects_incorrect_page_box_options() {
+    for (options, diagnostic) in [
+        (&["--box"][..], "--box needs a value"),
+        (&["--box", "unknown"][..], "--box must be"),
+        (
+            &["--box", "media", "--box", "crop"][..],
+            "--box is given twice",
+        ),
+    ] {
+        let mut args = vec!["render"];
+        args.extend_from_slice(options);
+        let (status, _, err) = shem(&args);
+        assert_eq!(status, 64, "{err}");
+        assert!(err.contains(diagnostic), "{err}");
+    }
+}
+
 fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map(|r| {
