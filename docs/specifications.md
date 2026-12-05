@@ -15,6 +15,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。対応する埋め込みフォントは Form 内でも使える（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
+表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -102,7 +103,7 @@ shem --help
 ## 読む PDF の部分集合
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
-範囲の外の入力と壊れた入力は、エラーで止める。互換セクション内の未知の演算子は、後述の規則に従って読み飛ばす。
+範囲の外の入力と壊れた入力は、エラーで止める。互換セクション内の未知の演算子と、動的な注釈の代替表示のために読み込む項目には、後述の規則に従って読み飛ばすものがある。
 エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator gs` の形で示す。
 
 ### ファイルの構造
@@ -112,7 +113,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
-- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。注釈は読まない。
+- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 
@@ -287,6 +288,14 @@ CTM が特異なら資源を検査して描画を省く。
 
 - 画像の復号の誤り（壊れた Flate の標本、壊れた JPEG、大きさの不一致、範囲の外の番号）は、描く前の検査で見つける。検査は、画像を最後まで復号して確かめる。
 - 復号した画像は、`Session` の中で、オブジェクトの番号ごとに一度だけ作って共有する。共有の大きさは標本の 2^28 バイトまでとし、超える画像は置くたびに復号する。共有するかどうかで、出力は変わらない。`render_page` と `check_page` は、一つのページの中だけで共有する。
+
+## 動的な注釈
+
+ページの `Annots` では、`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の注釈に代替表示を描く。これらの注釈の保存済みの外観、メディア、アクションは解釈しない。ほかの種類の注釈はページの画素を変えない（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
+
+- `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、正の面積を持つ矩形が得られないときは、該当する配列または注釈だけを読み飛ばす。
+- ページを描いた後で、対象の注釈を配列の順に重ねる。ページの初期 CTM で `Rect` を装置の空間に写し、選択したページ範囲で切る。ページの内容が変更した CTM とクリップは使わない。
+- 矩形を不透明な RGB (224, 224, 224) で塗る。元の矩形の角を結ぶ二本の対角線は RGB (96, 96, 96)、幅 1 画素、butt の線端で描き、矩形と選択したページ範囲で切る。出力範囲に交差する注釈の座標の上限は、描画前に検査する。
 
 ## 色
 

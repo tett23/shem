@@ -352,6 +352,77 @@ fn adr0039_i1_rejects_an_empty_page_box_intersection() {
 }
 
 #[test]
+fn adr0042_i1_selects_dynamic_annotation_rectangles_without_loading_payloads() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 20 20] /Annots 4 0 R >>",
+            concat!(
+                "[ << /Subtype /RichMedia /Rect [8 9 1 2] /RichMediaContent 9 0 R /AP 9 0 R /A 9 0 R >>",
+                " 5 0 R << /Subtype /Screen /Rect 6 0 R >>",
+                " << /Subtype /Movie /Rect [5 6 11 12] /F (Invalid) >>",
+                " << /Subtype /Sound /Rect [6 7 12 13] /F 2.0 /Sound 9 0 R >>",
+                " << /Subtype /Text /Rect [0 0 10 10] >> 9 0 R 99 0 R null 2 [1 2] ]",
+            ),
+            "<< /Subtype 7 0 R /Rect [13 4 19 10] >>",
+            "[8 0 R 5 10 11]",
+            "/3D",
+            "4",
+            "<< /Broken ] >>",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    assert!(document.load(9).is_err());
+    let page = document.pages().unwrap().remove(0);
+    assert_eq!(
+        page.dynamic_annotations,
+        [
+            ["1", "2", "8", "9"].map(n),
+            ["13", "4", "19", "10"].map(n),
+            ["4", "5", "10", "11"].map(n),
+            ["5", "6", "11", "12"].map(n),
+            ["6", "7", "12", "13"].map(n),
+        ]
+    );
+}
+
+#[test]
+fn adr0042_i1_ignores_hidden_and_malformed_dynamic_annotations() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            concat!(
+                "<< /Type /Page /MediaBox [0 0 20 20] /Annots [",
+                " << /Subtype /Movie /Rect [1 1 5 5] /F 4 0 R >>",
+                " << /Subtype /Sound /Rect [2 2 6 6] /F 5 0 R >>",
+                " << /Subtype /Screen /Rect [1 2 1 5] >>",
+                " << /Subtype /Screen /Rect [1 2 5] >>",
+                " << /Subtype /RichMedia /Rect [1 /Invalid 5 6] >>",
+                " << /Subtype /Screen /Rect [1 2 5 6 7] >>",
+                " << /Subtype /3D >> << /Subtype /Movie /Rect [3 3 7 7] /F 4 >> ] >>",
+            ),
+            "2",
+            "32",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    let page = document.pages().unwrap().remove(0);
+    assert_eq!(page.dynamic_annotations, [["3", "3", "7", "7"].map(n)]);
+}
+
+#[test]
+fn adr0042_i4_treats_missing_or_nonarray_annots_as_empty() {
+    for extra in ["", "/Annots null", "/Annots /Malformed", "/Annots 99 0 R"] {
+        let doc = Document::parse(&one_page(extra, "")).unwrap();
+        assert!(doc.pages().unwrap()[0].dynamic_annotations.is_empty());
+    }
+}
+
+#[test]
 fn adr0039_i2_reads_the_effective_pdf_version() {
     let build = |header, catalog| {
         let data = build_pdf(&[&format!("<< /Type /Catalog {catalog} >>")], "");

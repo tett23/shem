@@ -140,6 +140,8 @@ pub struct Page {
     /// The size of a page coordinate unit in points.
     pub user_unit: Fixed,
     pub resources: Dict,
+    /// Visible dynamic annotation rectangles in page coordinates and Annots order.
+    pub dynamic_annotations: Vec<[Fixed; 4]>,
     /// The decoded content, the streams of an array joined with a space.
     pub contents: Vec<u8>,
 }
@@ -552,8 +554,42 @@ impl Document {
             rotate,
             user_unit,
             resources,
+            dynamic_annotations: self.dynamic_annotation_rectangles(dict),
             contents,
         })
+    }
+
+    fn dynamic_annotation_rectangles(&self, page: &Dict) -> Vec<[Fixed; 4]> {
+        let Ok(Some(Object::Array(entries))) = self.get(page, "Annots") else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|entry| self.dynamic_annotation_rectangle(entry))
+            .collect()
+    }
+
+    fn dynamic_annotation_rectangle(&self, entry: &Object) -> Option<[Fixed; 4]> {
+        let Object::Dict(annotation) = self.resolve(entry).ok()? else {
+            return None;
+        };
+        let subtype = self.get(&annotation, "Subtype").ok()??;
+        if !matches!(
+            subtype.as_name(),
+            Some(b"RichMedia" | b"3D" | b"Screen" | b"Movie" | b"Sound")
+        ) {
+            return None;
+        }
+        // Hidden and NoView suppress the placeholder in a screen rendering.
+        const HIDDEN_OR_NO_VIEW: i64 = 2 | 32;
+        if matches!(
+            self.get(&annotation, "F"),
+            Ok(Some(Object::Int(flags))) if flags & HIDDEN_OR_NO_VIEW != 0
+        ) {
+            return None;
+        }
+        let rect = self.rectangle(annotation.get(b"Rect".as_slice())?).ok()?;
+        (rect[0] < rect[2] && rect[1] < rect[3]).then_some(rect)
     }
 
     fn inherited_value(&self, values: &[Object]) -> Result<Option<Object>> {

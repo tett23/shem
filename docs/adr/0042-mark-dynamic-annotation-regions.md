@@ -1,6 +1,6 @@
 # ADR 0042: 動的な注釈の表示領域に代替表示を描く
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

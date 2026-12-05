@@ -19,7 +19,7 @@ Its first user is [Golem](https://github.com/tett23/golem), a typesetting system
 These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
-- **Strict about what it reads**: shem stops with an error at what it does not read, instead of drawing something else silently.
+- **Strict about page content**: unsupported page drawing operators and malformed drawing data stop rendering with an error.
 - **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
@@ -31,6 +31,8 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
 - **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators. With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
+
+The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 

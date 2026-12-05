@@ -11,7 +11,8 @@ use crate::pdf::{Dict, Document, Page, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache};
 use crate::raster::{
     Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
-    StrokeScratch, StrokeScratchOf, signed_area, stroke_mapped_hairline, stroke_styled_into,
+    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
+    stroke_styled_into,
 };
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -1056,6 +1057,61 @@ impl Renderer<'_> {
         clipped
     }
 
+    /// Gives each visible dynamic annotation a gray box and a device-space
+    /// cross, in the initial page coordinate system (docs/adr/0042).
+    fn draw_dynamic_annotations(&mut self, page: &Page, ctm: Matrix) -> Result<()> {
+        if page.dynamic_annotations.is_empty() {
+            return Ok(());
+        }
+        self.state.ctm = ctm;
+        self.state.clips = 0;
+        self.state.own_clip = false;
+        self.clips.clear();
+
+        const HALF: i64 = 128;
+        let reach = i64::from(i32::MAX) - stroke_margin(HALF);
+        let [px0, py0, px1, py1] = page.rendering_box;
+        for &bounds in &page.dynamic_annotations {
+            let [x0, y0, x1, y1] = bounds;
+            let clipped = [x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1)];
+            if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
+                continue;
+            }
+            let corners = self.quad_of(bounds)?;
+            if corners
+                .iter()
+                .any(|&(x, y)| i64::from(x).abs().max(i64::from(y).abs()) > reach)
+            {
+                return Err(Error::overflow());
+            }
+            if !self.paint {
+                continue;
+            }
+
+            // Clip the rectangle in page space before rasterizing its
+            // background, without moving the ends of the two diagonals.
+            self.state.clip = None;
+            self.quad_of(clipped)?;
+            let quad = std::mem::take(&mut self.quad);
+            self.fill(&quad, [224; 3]);
+            let clip = self.clip_to(&quad, FillRule::NonZero);
+            self.quad = quad;
+            clip?;
+
+            self.path.clear();
+            self.path.move_to(corners[0]);
+            self.path.line_to(corners[2]);
+            self.path.move_to(corners[1]);
+            self.path.line_to(corners[3]);
+            let mut outline = std::mem::take(&mut self.outline);
+            outline.clear();
+            stroke_into(&self.path, HALF, &mut outline);
+            self.fill(&outline, [96; 3]);
+            self.outline = outline;
+        }
+        Ok(())
+    }
+
     /// Draws a decoded image: the unit square of image space under the
     /// CTM (ISO 32000-1 8.9.4), filled with the interpolated samples
     /// (docs/adr/0027). A singular CTM draws nothing.
@@ -1651,7 +1707,8 @@ fn interpret_ops<'c>(
             renderer
                 .op(&op.operator)
                 .map_err(|e| e.at_offset(op.offset))
-        })
+        })?;
+        renderer.draw_dynamic_annotations(page, ctm)
     })();
     ws.canvas = renderer.canvas;
     ws.glyph = renderer.glyph;
@@ -1919,3 +1976,6 @@ mod shading_tests;
 
 #[cfg(test)]
 mod text_tests;
+
+#[cfg(test)]
+mod dynamic_annotation_tests;
