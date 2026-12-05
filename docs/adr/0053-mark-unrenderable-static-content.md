@@ -1,6 +1,6 @@
 # ADR 0053: 描画できない静的コンテンツに代替表示を置く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
