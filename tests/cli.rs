@@ -376,6 +376,22 @@ fn pdf_with_truetype_on_page_two(
     extra_stream_options: &str,
     extra_stream_data: &[u8],
 ) -> Vec<u8> {
+    pdf_of_byte_objects(&truetype_page_two_objects(
+        encoding,
+        cid_map,
+        text,
+        extra_stream_options,
+        extra_stream_data,
+    ))
+}
+
+fn truetype_page_two_objects(
+    encoding: &str,
+    cid_map: &str,
+    text: &str,
+    extra_stream_options: &str,
+    extra_stream_data: &[u8],
+) -> Vec<Vec<u8>> {
     use shem::pdf::{Document, Object};
 
     let sample = std::fs::read(fixture("truetype")).unwrap();
@@ -391,7 +407,7 @@ fn pdf_with_truetype_on_page_two(
         bytes.extend(b"\nendstream");
         bytes
     };
-    pdf_of_byte_objects(&[
+    vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
@@ -403,7 +419,7 @@ fn pdf_with_truetype_on_page_two(
         b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 10 0 R >>".to_vec(),
         stream(&program, ""),
         stream(extra_stream_data, extra_stream_options),
-    ])
+    ]
 }
 
 #[test]
@@ -473,6 +489,24 @@ fn adr0045_i4_a_cmap_cycle_on_page_two_prevents_all_output() {
     assert!(stdout.is_empty());
     assert!(
         error.contains("page 2:") && error.contains("cycle in CMap UseCMap chain"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0047_i3_bad_simple_font_widths_on_page_two_prevent_all_output() {
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<41>", "", b"");
+    objects[6] = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FontDescriptor 9 0 R /FirstChar 65 /LastChar 66 /Widths [500] >>".to_vec();
+    objects[8] = b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 10 0 R >>".to_vec();
+    let dir = scratch("bad-simple-font");
+    let path = write_pdf(&dir, "font.pdf", &pdf_of_byte_objects(&objects));
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("Widths"),
         "{error}"
     );
     assert!(files(&out).is_empty());

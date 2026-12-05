@@ -1,5 +1,4 @@
-//! Fonts: the Type 0 fonts and CIDFonts of PDF, and the outlines of their
-//! glyphs (docs/adr/0004).
+//! Type 0 and simple TrueType fonts, and the outlines of their glyphs.
 
 pub mod cff;
 mod cmap;
@@ -14,7 +13,7 @@ use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use cmap::{CMap, Code};
-use truetype::TrueType;
+use truetype::{SimpleEncoding, TrueType};
 
 /// A segment of a glyph's outline, in glyph units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +139,19 @@ impl Metrics {
 /// An outline in the cache, and its [`extent`].
 type OutlineAndExtent = (Arc<[Segment]>, (u64, u64));
 
-/// A Type 0 font with one CIDFont, as Golem embeds it.
+enum Encoding {
+    Identity,
+    CMap(CMap),
+    Simple(Box<SimpleFont>),
+}
+
+struct SimpleFont {
+    gids: [u16; 256],
+    first_char: u8,
+    widths: Vec<Fixed>,
+}
+
+/// An embedded Type 0 or simple TrueType font.
 pub struct Font {
     program: Program,
     /// The outline of each glyph ID, interpreted at its first use (docs/adr/0011).
@@ -149,7 +160,7 @@ pub struct Font {
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
-    cmap: Option<CMap>,
+    encoding: Encoding,
     glyph_matrix: Result<Matrix>,
     widths: Metrics,
     default_width: Fixed,
@@ -174,6 +185,7 @@ impl Font {
         let font = dict_of(doc, obj, "the font")?;
         match doc.get(&font, "Subtype")? {
             Some(Object::Name(n)) if n == b"Type0" => {}
+            Some(Object::Name(n)) if n == b"TrueType" => return Self::load_simple(doc, &font),
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
@@ -243,12 +255,8 @@ impl Font {
                     }
                     Some(other) => return Err(unsupported("CIDToGIDMap", &other)),
                 };
-                let file = match doc.get(&descriptor, "FontFile2")? {
-                    Some(Object::Stream(s)) => s,
-                    _ => return Err(Error::new("font program not embedded: no FontFile2")),
-                };
                 Program::TrueType {
-                    font: TrueType::parse(&doc.stream_data(&file)?)?,
+                    font: TrueType::parse(&Self::truetype_data(doc, &descriptor)?)?,
                     cid_to_gid,
                 }
             }
@@ -273,11 +281,99 @@ impl Font {
             outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
             interpretations: AtomicUsize::new(0),
             vertical: cmap.as_ref().map_or(vertical, CMap::is_vertical),
-            cmap,
+            encoding: cmap.map_or(Encoding::Identity, Encoding::CMap),
             widths: Metrics::load(doc, doc.get(&descendant, "W")?, 1)?,
             default_width,
             vertical_metrics: Metrics::load(doc, doc.get(&descendant, "W2")?, 3)?,
             default_vertical,
+        })
+    }
+
+    fn truetype_data(doc: &Document, descriptor: &Dict) -> Result<Vec<u8>> {
+        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile2")? else {
+            return Err(Error::new("font program not embedded: no FontFile2"));
+        };
+        doc.stream_data(&file)
+    }
+
+    fn load_simple(doc: &Document, font: &Dict) -> Result<Self> {
+        let encoding = match doc.get(font, "Encoding")? {
+            Some(Object::Name(n)) if n == b"WinAnsiEncoding" => SimpleEncoding::WinAnsi,
+            Some(Object::Name(n)) if n == b"MacRomanEncoding" => SimpleEncoding::MacRoman,
+            Some(other) => return Err(unsupported("Encoding", &other)),
+            None => return Err(Error::new("a simple TrueType font without an Encoding")),
+        };
+        let descriptor = doc
+            .get_dict(font, "FontDescriptor")?
+            .ok_or_else(|| Error::new("a simple TrueType font without a FontDescriptor"))?;
+        let flags = doc
+            .get(&descriptor, "Flags")?
+            .as_ref()
+            .and_then(Object::as_int)
+            .and_then(|flags| u32::try_from(flags).ok());
+        let Some(flags) = flags else {
+            return Err(Error::new("invalid Flags in a TrueType FontDescriptor"));
+        };
+        const SYMBOLIC: u32 = 1 << 2;
+        const NONSYMBOLIC: u32 = 1 << 5;
+        match flags & (SYMBOLIC | NONSYMBOLIC) {
+            NONSYMBOLIC => {}
+            SYMBOLIC => return Err(Error::new("unsupported symbolic TrueType font")),
+            _ => {
+                return Err(Error::new(
+                    "Flags must specify exactly one of Symbolic and Nonsymbolic",
+                ));
+            }
+        }
+        let code = |key: &str| match doc.get(font, key)? {
+            Some(Object::Int(n)) => {
+                u8::try_from(n).map_err(|_| Error::new(format!("{key} is not a byte code")))
+            }
+            _ => Err(Error::new(format!("{key} is not a byte code"))),
+        };
+        let first_char = code("FirstChar")?;
+        let last_char = code("LastChar")?;
+        if first_char > last_char {
+            return Err(Error::new("FirstChar is greater than LastChar"));
+        }
+        let expected = usize::from(last_char - first_char) + 1;
+        let widths = match doc.get(font, "Widths")? {
+            Some(Object::Array(values)) if values.len() == expected => values
+                .iter()
+                .map(|value| doc.number(value))
+                .collect::<Result<Vec<_>>>()?,
+            _ => {
+                return Err(Error::new(format!(
+                    "Widths must contain {expected} numbers"
+                )));
+            }
+        };
+        let default_width = match doc.get(&descriptor, "MissingWidth")? {
+            Some(value) => doc.number(&value)?,
+            None => Fixed::ZERO,
+        };
+        let (font, gids) =
+            TrueType::parse_simple(&Self::truetype_data(doc, &descriptor)?, encoding)?;
+        let glyphs = font.glyph_count();
+        let program = Program::TrueType {
+            font,
+            cid_to_gid: None,
+        };
+        Ok(Self {
+            glyph_matrix: Self::compute_glyph_matrix(&program),
+            program,
+            outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
+            interpretations: AtomicUsize::new(0),
+            vertical: false,
+            encoding: Encoding::Simple(Box::new(SimpleFont {
+                gids,
+                first_char,
+                widths,
+            })),
+            widths: Metrics::new(Vec::new()),
+            default_width,
+            vertical_metrics: Metrics::new(Vec::new()),
+            default_vertical: (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
         })
     }
 
@@ -291,11 +387,17 @@ impl Font {
         mut bytes: impl Iterator<Item = u8> + Clone,
         mut show: impl FnMut(u16, bool) -> Result<()>,
     ) -> Result<()> {
-        if let Some(cmap) = &self.cmap {
-            while let Some(code) = cmap.decode_next(&mut bytes)? {
-                show(self.embedded_cid(&code)?, code.word_space)?;
+        match &self.encoding {
+            Encoding::CMap(cmap) => {
+                while let Some(code) = cmap.decode_next(&mut bytes)? {
+                    show(self.embedded_cid(&code)?, code.word_space)?;
+                }
+                return Ok(());
             }
-            return Ok(());
+            Encoding::Simple(_) => {
+                return bytes.try_for_each(|code| show(u16::from(code), code == 32));
+            }
+            Encoding::Identity => {}
         }
         if !bytes.clone().count().is_multiple_of(2) {
             return Err(Error::new("a string of odd length for a two-byte encoding"));
@@ -366,8 +468,15 @@ impl Font {
         ]))
     }
 
-    /// The glyph ID of a CID (ISO 32000-1 9.7.4.2).
+    /// The glyph ID of a CID or of a simple-font character code.
     fn gid(&self, cid: u16) -> Result<u16> {
+        if let Encoding::Simple(simple) = &self.encoding {
+            return simple
+                .gids
+                .get(usize::from(cid))
+                .copied()
+                .ok_or_else(|| Error::new("simple font character code is not a byte"));
+        }
         match &self.program {
             Program::Cff(c) => c.gid(cid),
             Program::TrueType {
@@ -438,8 +547,15 @@ impl Font {
         self.interpretations.load(Ordering::Relaxed)
     }
 
-    /// The horizontal displacement w0 of a CID, in 1/1000 em.
+    /// The horizontal displacement of a CID or character code, in 1/1000 em.
     pub fn width(&self, cid: u16) -> Fixed {
+        if let Encoding::Simple(simple) = &self.encoding {
+            return cid
+                .checked_sub(u16::from(simple.first_char))
+                .and_then(|offset| simple.widths.get(usize::from(offset)))
+                .copied()
+                .unwrap_or(self.default_width);
+        }
         self.widths
             .get(u32::from(cid))
             .map_or(self.default_width, |v| v[0])

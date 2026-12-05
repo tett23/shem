@@ -36,6 +36,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 
 埋め込み TrueType の CIDFont は、`CIDToGIDMap` ストリームで指定したグリフ ID でも描ける。
 Type 0 フォントは、埋め込み CMap と ISO 32000-1 の表 118 にある定義済み CMap を使い、横書きと縦書きで 1〜4 バイトの文字コードを読める。埋め込み CMap は `UseCMap` で、別の埋め込み CMap や対応する定義済み CMap を継承できる。
+TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding` または `MacRomanEncoding` を使って横書きの文字を描ける。
 
 計画は [docs/roadmap.md](docs/roadmap.md) にある。
 
@@ -180,3 +181,4 @@ SHEM_WASM=target/shem.wasm deno test --allow-read --allow-env wasm/test.ts
 [MIT](LICENSE)。
 JPEG の復号器は、Independent JPEG Group の libjpeg の整数の式を書き直して計算する。[NOTICE](NOTICE) を参照。
 同梱の CJK CMap は、[Adobe CMap Resources のライセンス](LICENSE-Adobe-CMaps.md)に従って配布する。
+同梱のグリフ名の対応表は、[Adobe Glyph List のライセンス](LICENSE-Adobe-AGL.md)に従って配布する。

@@ -40,6 +40,15 @@ pub(crate) fn simple(contours: &[&[(i32, i32, bool)]]) -> Vec<u8> {
 
 /// A font of `head`, `maxp`, `loca` and `glyf`.
 pub(crate) fn font(glyphs: &[Vec<u8>], long_loca: bool, units_per_em: u16) -> Vec<u8> {
+    font_with_tables(glyphs, long_loca, units_per_em, &[])
+}
+
+pub(crate) fn font_with_tables(
+    glyphs: &[Vec<u8>],
+    long_loca: bool,
+    units_per_em: u16,
+    extra: &[(&[u8; 4], Vec<u8>)],
+) -> Vec<u8> {
     let mut glyf = Vec::new();
     let mut offsets = vec![0usize];
     glyphs.iter().for_each(|g| {
@@ -64,14 +73,16 @@ pub(crate) fn font(glyphs: &[Vec<u8>], long_loca: bool, units_per_em: u16) -> Ve
     head[50..52].copy_from_slice(&(i16::from(long_loca)).to_be_bytes());
     let mut maxp = vec![0, 0, 0x50, 0];
     maxp.extend((glyphs.len() as u16).to_be_bytes());
-    let tables: [(&[u8; 4], Vec<u8>); 4] = [
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
         (b"glyf", glyf),
         (b"head", head),
         (b"loca", loca),
         (b"maxp", maxp),
     ];
+    tables.extend_from_slice(extra);
+    tables.sort_by_key(|(tag, _)| *tag);
     let mut out = vec![0, 1, 0, 0];
-    out.extend(4u16.to_be_bytes());
+    out.extend((tables.len() as u16).to_be_bytes());
     out.extend([0u8; 6]);
     let mut at = 12 + 16 * tables.len();
     let mut body = Vec::new();

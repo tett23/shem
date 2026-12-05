@@ -219,7 +219,9 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、Type 0 のフォントと一つの CIDFont だけを読み、アウトラインは自前で読む。ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、埋め込み TrueType を持つ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
+
+### Type 0 フォント
 
 - `Encoding` は ISO 32000-1 の表 118 の定義済み CMap、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。他の定義済み CMap には[同梱 CMap](#同梱-cmap)の規則を使う。
 - `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
@@ -227,6 +229,9 @@ CTM が特異なら資源を検査して描画を省く。
 - `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
 - `CIDToGIDMap` を省略するか `/Identity` を指定すると、CID をそのままグリフ ID にする。ストリームの場合は、復号した先頭から CID 0、1、2 の順に 2 バイトのビッグエンディアン整数を読み、グリフ ID にする。復号後の長さは正の偶数で 131,072 バイトまでとする。使う CID の項目が欠ける場合は、埋め込み CMap で定めた代替規則を適用する。名前で指定した Identity での項目の欠落や、明示のグリフ ID がフォントの範囲外なら、描画前にエラーにする（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 - グリフ ID で選んだ輪郭は、同じグリフ ID を指す CID の間で共有する。横書きの幅と縦書きの位置ベクトル、字送りは各 CID の値を使う（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)）。
+
+### 文字の配置と描画モード
+
 - 文字の描画の行列は `Trm = [Tfs·Th 0 0 Tfs 0 Ts] × Tm × CTM` とする。縦組みでは、グリフを位置ベクトル `v` だけ戻して置く。`v` は `W2` か、`DW2`（既定は `[880 −1000]`）の `vy` と `W`（既定は `DW`、1000）の半分の `vx` とする。
 - `BT` はテキスト行列と行頭の行列を初期化し、`Tm` は両方を置き換える。`Td` は行頭から移動して両方を更新する。`TD` は第 2 被演算子の符号を反転した値を行送りに設定してから同じ移動をする。`T*` は行送りの符号を反転した値だけ、行頭から y 方向に移動する。現在位置を進める字送りは行頭を変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `Tc`、`Tw`、`TL`、`Ts` はそれぞれ字間、単語間、行送り、浮かし量を設定する。初期値は 0 で、グラフィックス状態に含める。`Tc` は横書きと縦書きの字送りに加える。`Ts` は描画位置にだけ加える。`Tw` は変換前の文字コードが 1 バイトで値 32 の場合にだけ字送りに加える。横書きでは字間と単語間を足してから `Tz` の倍率を掛ける（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
@@ -254,6 +259,16 @@ CMap のストリームを復号し、コードスペース、通常の CID 対�
 ISO 32000-1 の表 118 のうち、Identity 以外の 59 種をネイティブ版と Wasm に同梱する。PDF のバージョンにかかわらず、名前から同じ同梱資源を引く。同梱資源は `CMapName` を登録名と照合し、本文の `usecmap` で基底の同梱資源を指定する（[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
 
 `Registry` と `Ordering` は CIDFont と一致させる。`Supplement` の差は許容し、対応するグリフがない場合は埋め込み CMap と同じ代替規則を使う。`Encoding` が参照する CMap の `WMode` を使い、書字方向を決める。
+
+### 単純 TrueType フォント
+
+`/Subtype /TrueType` で、`FontDescriptor` の `FontFile2` に埋め込んだ TrueType を使う。`Encoding` は名前付きの `/WinAnsiEncoding` または `/MacRomanEncoding` とする。`Flags` は符号なし 32 ビットの整数とし、`Nonsymbolic` が設定され、`Symbolic` がクリアされていることを求める（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
+
+文字列は一文字につき 1 バイトとし、横書きで描く。`FirstChar` と `LastChar` は 0〜255 の整数とする。`Widths` の配列には `FirstChar` から `LastChar` までのコードの幅が順に一つずつ必要である。その範囲外のコードの幅は `MissingWidth` を使う。省略時は 0 とする。同じグリフ ID を指すコードの輪郭は共有し、幅と `Tw` の適用は元のコードで決める。
+
+PDF の文字コードから ISO 32000-1 Annex D のグリフ名を引く。TrueType の `cmap` が `(3, 1)` を持つ場合は Adobe Glyph List の一つの Unicode 値を使う。`(3, 1)` がなく `(1, 0)` があれば、表 115 を反映した Mac OS Roman のコードを使う。同じ名前に複数のコードがあれば最小のコードを使う。どちらのサブテーブルもなければエラーにする。選んだサブテーブルは形式 0、4、6 を扱う。
+
+`cmap` でグリフが得られない場合は、`post` バージョン 1 または 2 のグリフ名を調べる。`post` がないかバージョン 3 の場合、または `post` でも見つからない場合はグリフ ID 0 を使う。必要な辞書やテーブルの破損、使用時の範囲外のグリフ ID は描画前にエラーにする。
 
 ## 画像と図版
 
@@ -401,9 +416,10 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 `v` で始まるタグを push すると、Linux の x86-64 と aarch64（musl で静的にリンク）と macOS の aarch64 のアーカイブ `shem-<タグ>-<ターゲット>.tar.gz` と `SHA256SUMS` を、GitHub の Releases に置く（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)）。
 同じリリースに、wasm のモジュール `shem.wasm` も置く。名前は版によらず同じで、`SHA256SUMS` にも入る（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
 同梱 CJK CMap のライセンス文書 `LICENSE-Adobe-CMaps.md` をネイティブ版のアーカイブに含め、同じリリースに単独でも置く。単独の文書も `SHA256SUMS` に含める（[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
+Adobe Glyph List のライセンス文書 `LICENSE-Adobe-AGL.md` も同じように配布する（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
 タグと `Cargo.toml` の版が合わないか、タグのコミットが main の祖先でなければ、リリースは失敗する（[ADR 0024](adr/0024-provenance-and-pinning-for-ci-and-releases.md)）。
 
-リリースの成果物（三つのアーカイブ、`shem.wasm`、単独の `LICENSE-Adobe-CMaps.md`）には、リリースのワークフローで、出自の attestation を付ける。
+リリースの成果物（三つのアーカイブ、`shem.wasm`、単独の二つの Adobe ライセンス文書）には、リリースのワークフローで、出自の attestation を付ける。
 `gh attestation verify <ファイル> -R tett23/shem` で確かめられる。
 `SHA256SUMS` は同じリリースに置くので、取得の破損を確かめるものであり、リリースの書き換えは防がない。
 リポジトリの immutable releases を有効にしているので、公開したリリースの資産とタグは変えられない。

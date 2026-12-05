@@ -8,3 +8,6 @@ this software is based in part on the work of the Independent JPEG Group.
 
 The bundled Adobe CMaps in src/font/cmap/adobe are distributed under the
 license in LICENSE-Adobe-CMaps.md.
+
+The bundled Adobe Glyph List is distributed under the license in
+LICENSE-Adobe-AGL.md.

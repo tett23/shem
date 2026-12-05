@@ -3,7 +3,7 @@
 use super::Metrics;
 use crate::error::Result;
 use crate::fixed::Fixed;
-use crate::font::truetype::tests::{font, simple};
+use crate::font::truetype::tests::{font, font_with_tables, simple};
 use crate::pdf::Document;
 use crate::pdf::tests::build_pdf_bytes;
 use crate::raster::Canvas;
@@ -821,4 +821,125 @@ fn metrics_find_the_first_range_of_a_cid() {
             );
         });
     });
+}
+
+fn simple_truetype_font(gid: u8) -> Vec<u8> {
+    // A (3, 1) cmap in format 0.
+    let mut cmap = vec![0; 274];
+    for (at, value) in [(2, 1u16), (4, 3), (6, 1), (10, 12), (14, 262)] {
+        cmap[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    cmap[18 + 0x20] = 2;
+    cmap[18 + 0x41] = gid;
+    cmap[18 + 0xff] = 1;
+    font_with_tables(
+        &[
+            Vec::new(),
+            simple(&[&[
+                (0, 0, true),
+                (1000, 0, true),
+                (1000, 1000, true),
+                (0, 1000, true),
+            ]]),
+            Vec::new(),
+        ],
+        false,
+        1000,
+        &[(b"cmap", cmap)],
+    )
+}
+
+fn simple_truetype_objects(content: &str, metrics: &str, gid: u8) -> Vec<Vec<u8>> {
+    let mut objects = text_objects(&Text::default(), content);
+    objects[4] = format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding \
+         /FontDescriptor 7 0 R {metrics} >>"
+    )
+    .into_bytes();
+    objects[6] =
+        b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 8 0 R /MissingWidth 1200 >>"
+            .to_vec();
+    objects[7] = stream("", &simple_truetype_font(gid));
+    objects
+}
+
+#[test]
+fn adr0047_i2_a1_draws_a_simple_font_with_pdf_widths_and_spacing() {
+    let widths = (0x20..=0xa0)
+        .map(|code| match code {
+            0x20 => "400",
+            0xa0 => "600",
+            _ => "1000",
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let metrics = format!("/FirstChar 32 /LastChar 160 /Widths [{widths}]");
+    let content = "BT /F1 10 Tf 50 Tz 4 Tw 1 0 0 1 3 2 Tm <4120A0410041> Tj ET";
+    let mut objects = simple_truetype_objects(content, &metrics, 1);
+    let expected = render(
+        &Text::default(),
+        "3 2 5 10 re f 15 2 5 10 re f 26 2 5 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Fm 9 0 R >> >> /Contents 4 0 R >>".to_vec();
+    objects[3] = stream("", b"/Fm Do");
+    objects.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+        content.as_bytes(),
+    ));
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+}
+
+#[test]
+fn adr0047_i3_rejects_bad_width_arrays_and_out_of_range_gids() {
+    let content = "BT /F1 10 Tf <41> Tj ET";
+    for (metrics, diagnostic) in [
+        ("/FirstChar 255 /LastChar 0 /Widths []", "FirstChar"),
+        ("/FirstChar 255 /LastChar 255 /Widths []", "Widths"),
+        ("/FirstChar 255 /LastChar 255 /Widths [0 1]", "Widths"),
+    ] {
+        let bad = simple_truetype_objects(content, metrics, 1);
+        let error = draw_objects(&bad).unwrap_err();
+        assert!(error.message().contains(diagnostic), "{error}");
+    }
+    let metrics = "/FirstChar 255 /LastChar 255 /Widths [500]";
+    assert!(draw_objects(&simple_truetype_objects(content, metrics, 1)).is_ok());
+    let error = draw_objects(&simple_truetype_objects(content, metrics, 3)).unwrap_err();
+    assert!(error.message().contains("glyph 3"), "{error}");
+}
+
+#[test]
+fn adr0047_i2_reads_the_width_at_byte_255_and_defaults_other_widths_to_zero() {
+    let mut objects = simple_truetype_objects(
+        "BT /F1 10 Tf 1 0 0 1 3 2 Tm <41ff41> Tj ET",
+        "/FirstChar 255 /LastChar 255 /Widths [600]",
+        1,
+    );
+    objects[6] = b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 8 0 R >>".to_vec();
+    let expected = render(&Text::default(), "3 2 10 10 re f 9 2 10 10 re f").unwrap();
+    assert_eq!(draw_objects(&objects).unwrap(), expected);
+}
+
+#[test]
+fn adr0047_i3_requires_valid_nonsymbolic_flags() {
+    for (flags, diagnostic) in [
+        (-1, "invalid Flags"),
+        (4_294_967_296i64, "invalid Flags"),
+        (0, "exactly one of Symbolic and Nonsymbolic"),
+        (36, "exactly one of Symbolic and Nonsymbolic"),
+        (4, "unsupported symbolic TrueType font"),
+    ] {
+        let mut objects = simple_truetype_objects(
+            "BT /F1 10 Tf <41> Tj ET",
+            "/FirstChar 65 /LastChar 65 /Widths [500]",
+            1,
+        );
+        objects[6] =
+            format!("<< /Type /FontDescriptor /FontName /X /Flags {flags} /FontFile2 8 0 R >>")
+                .into_bytes();
+        let error = draw_objects(&objects).unwrap_err();
+        assert!(error.message().contains(diagnostic), "{error}");
+    }
 }

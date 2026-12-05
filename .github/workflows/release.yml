@@ -94,10 +94,10 @@ jobs:
         run: |
           name="shem-$TAG-$TARGET"
           mkdir "$name"
-          cp "target/$TARGET/release/shem" LICENSE LICENSE-Adobe-CMaps.md README.md "$name/"
+          cp "target/$TARGET/release/shem" LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md README.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           listing=$(tar -tzf "$name.tar.gz")
-          for file in shem LICENSE LICENSE-Adobe-CMaps.md README.md; do
+          for file in shem LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md README.md; do
             if ! printf '%s\n' "$listing" | grep -qxF "$name/$file"; then
               echo "::error::$name.tar.gz has no $file"
               exit 1
@@ -129,6 +129,7 @@ jobs:
           path: |
             shem.wasm
             LICENSE-Adobe-CMaps.md
+            LICENSE-Adobe-AGL.md
           if-no-files-found: error
 
   release:
@@ -146,13 +147,14 @@ jobs:
           merge-multiple: true
       - name: Create checksums
         working-directory: dist
-        run: sha256sum shem-*.tar.gz shem.wasm LICENSE-Adobe-CMaps.md > SHA256SUMS
+        run: sha256sum shem-*.tar.gz shem.wasm LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/shem-*.tar.gz
             dist/shem.wasm
             dist/LICENSE-Adobe-CMaps.md
+            dist/LICENSE-Adobe-AGL.md
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
