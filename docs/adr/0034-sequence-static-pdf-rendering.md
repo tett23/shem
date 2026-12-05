@@ -1,6 +1,6 @@
 # ADR 0034: 静的な PDF 描画の実装順
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
