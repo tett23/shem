@@ -1,6 +1,6 @@
 # ADR 0045: UseCMap で文字コードの対応を継承する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
