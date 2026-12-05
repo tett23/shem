@@ -1,6 +1,6 @@
 # ADR 0022: キャンバスの外の線分と曲線に、バイト列を変えずに時間をかけない
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の描画モードに応じた線の範囲の検査"}]
 
 ## 文脈
 

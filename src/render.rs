@@ -2,7 +2,7 @@
 
 use crate::clip::ClipStack;
 use crate::color::{self, ColorSpace, Device};
-use crate::content::{self, Op, Operator, Text};
+use crate::content::{self, Op, Operator, Text, TextItem};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::{Font, FontCache, Segment};
@@ -10,9 +10,8 @@ use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache};
 use crate::raster::{
-    Canvas, Cap, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
-    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
-    stroke_styled_into,
+    Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
+    StrokeScratch, StrokeScratchOf, signed_area, stroke_mapped_hairline, stroke_styled_into,
 };
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -34,6 +33,8 @@ const MAX_FORMS_IN_PAGE: usize = 4096;
 const MAX_FORM_BYTES_IN_PAGE: usize = 1 << 26;
 const MAX_Q_DEPTH: usize = 64;
 const MAX_CLIPS: usize = 16;
+/// The most flattened outline points retained by one text clip (docs/adr/0040).
+const MAX_TEXT_CLIP_POINTS: usize = 1 << 20;
 const DEFAULT_PATH_FLATNESS: Fixed = Fixed::from_raw(crate::raster::FLATNESS << 24);
 
 /// The size of the image of a page: the size of the MediaBox times dpi / 72,
@@ -137,7 +138,7 @@ fn fits_with_extent(m: &Matrix, extent: (u64, u64)) -> bool {
 }
 
 /// [`fits_with_extent`] with every unit at most `reach` in size: the
-/// points of a glyph of Tr 2 leave room for the margin of its stroke
+/// points of a stroked glyph leave room for the margin of its stroke
 /// (docs/adr/0022).
 fn fits_within(m: &Matrix, (mx, my): (u64, u64), reach: i64) -> bool {
     if reach < 2 {
@@ -157,7 +158,7 @@ fn fits_within(m: &Matrix, (mx, my): (u64, u64), reach: i64) -> bool {
         .all(|b| b.is_some_and(|b| b <= limit))
 }
 
-/// The margin around the points of a glyph of Tr 2 that holds the polygons
+/// The margin around the points of a path that holds the polygons
 /// of its stroke: the quadrilaterals reach `half` from the segments, the
 /// miters at most 10 · half from the vertices, and the rounding a few units
 /// (docs/adr/0022).
@@ -273,6 +274,31 @@ struct GraphicsState {
     font_size: Fixed,
     h_scale: Fixed,
     render_mode: i64,
+    character_spacing: Fixed,
+    // Kept in the text state; Identity-H and Identity-V have no single-byte codes.
+    word_spacing: Fixed,
+    leading: Fixed,
+    rise: Fixed,
+}
+
+#[derive(Clone, Copy)]
+struct TextMatrices {
+    position: Matrix,
+    line: Matrix,
+}
+
+impl TextMatrices {
+    fn new(matrix: Matrix) -> Self {
+        Self {
+            position: matrix,
+            line: matrix,
+        }
+    }
+}
+
+struct SavedState {
+    graphics: GraphicsState,
+    text: Option<TextMatrices>,
 }
 
 struct Renderer<'a> {
@@ -290,10 +316,11 @@ struct Renderer<'a> {
     height: usize,
     frame: Frame,
     state: GraphicsState,
-    stack: Vec<GraphicsState>,
+    stack: Vec<SavedState>,
     path: Path,
-    // The text matrix, set by BT and Tm.
-    text_matrix: Matrix,
+    // The two matrices are live only between BT and ET.
+    text: Option<TextMatrices>,
+    text_clip: Path,
     // The fonts of the resources, read once per page.
     fonts: BTreeMap<Vec<u8>, Arc<Font>>,
     // How many forms the content being drawn is within (docs/adr/0027).
@@ -326,6 +353,52 @@ struct Renderer<'a> {
     pending_clip: Option<FillRule>,
     // The parallelogram of an image or the BBox of a form (docs/adr/0027).
     quad: Path,
+}
+
+fn thousandth(value: Fixed) -> Result<Fixed> {
+    value.checked_div(Fixed::from_int(1000)?)
+}
+
+fn outline_point_limit() -> Error {
+    Error::new("text clip exceeds the outline point limit")
+}
+
+fn trace_outline<C: Coord>(
+    outline: &[Segment],
+    path: &mut PathOf<C>,
+    build: bool,
+    point: impl Fn(Fixed, Fixed) -> Result<(C, C)>,
+    max_points: usize,
+    curve: impl Fn(&mut PathOf<C>, [(C, C); 3]) -> Result<()>,
+) -> Result<()> {
+    for segment in outline {
+        match *segment {
+            Segment::Move(x, y) => {
+                let p = point(x, y)?;
+                if build {
+                    path.move_to(p);
+                }
+            }
+            Segment::Line(x, y) => {
+                let p = point(x, y)?;
+                if build {
+                    path.line_to(p);
+                }
+            }
+            Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
+                let points = [point(x1, y1)?, point(x2, y2)?, point(x3, y3)?];
+                if build {
+                    curve(path, points)?;
+                }
+            }
+            Segment::Close if build => path.close(),
+            Segment::Close => {}
+        }
+        if path.points().len() > max_points {
+            return Err(outline_point_limit());
+        }
+    }
+    Ok(())
 }
 
 impl Renderer<'_> {
@@ -375,7 +448,11 @@ impl Renderer<'_> {
         if !self.paint {
             return Ok(());
         }
-        let keep = self.stack.last().and_then(|s| s.clip).map_or(0, |i| i + 1);
+        let keep = self
+            .stack
+            .last()
+            .and_then(|s| s.graphics.clip)
+            .map_or(0, |i| i + 1);
         let index = self.clips.intersect(
             keep,
             self.state.clip,
@@ -387,18 +464,6 @@ impl Renderer<'_> {
         );
         self.state.clip = Some(index);
         Ok(())
-    }
-
-    /// Fills the stroke of a path, `half` units on each side.
-    fn fill_stroke(&mut self, path: &Path, half: i64, rgb: [u8; 3]) {
-        if !self.paint {
-            return;
-        }
-        let mut outline = std::mem::take(&mut self.outline);
-        outline.clear();
-        stroke_into(path, half, &mut outline);
-        self.fill(&outline, rgb);
-        self.outline = outline;
     }
 
     /// The frame of the flattening of a curve of the page's path
@@ -676,132 +741,236 @@ impl Renderer<'_> {
     }
 
     /// Shows a string: each two bytes are a CID (Identity-H and Identity-V).
-    fn show_text(&mut self, s: &Text) -> Result<()> {
-        let font = self
-            .state
+    fn text_matrices(&mut self) -> &mut TextMatrices {
+        self.text
+            .as_mut()
+            .expect("the parser checked the text object")
+    }
+
+    fn move_text_line(&mut self, x: Fixed, y: Fixed) -> Result<()> {
+        let text = self.text_matrices();
+        *text = TextMatrices::new(Matrix::translation(x, y).concat(&text.line)?);
+        Ok(())
+    }
+
+    fn next_text_line(&mut self) -> Result<()> {
+        self.move_text_line(Fixed::ZERO, self.state.leading.checked_neg()?)
+    }
+
+    fn advance_text(&mut self, vertical: bool, advance: Fixed) -> Result<()> {
+        let shift = if vertical {
+            Matrix::translation(Fixed::ZERO, advance)
+        } else {
+            Matrix::translation(advance.checked_mul(self.state.h_scale)?, Fixed::ZERO)
+        };
+        let text = self.text_matrices();
+        text.position = shift.concat(&text.position)?;
+        Ok(())
+    }
+
+    fn text_font(&self, operator: &str) -> Result<Arc<Font>> {
+        self.state
             .font
             .clone()
-            .ok_or_else(|| Error::new("Tj without a font"))?;
+            .ok_or_else(|| Error::new(format!("{operator} without a font")))
+    }
+
+    fn show_text(&mut self, s: &Text) -> Result<()> {
+        let font = self.text_font("Tj")?;
+        self.show_text_with_font(s, &font)
+    }
+
+    fn show_text_with_font(&mut self, s: &Text, font: &Font) -> Result<()> {
         if !s.bytes().count().is_multiple_of(2) {
             return Err(Error::new("a string of odd length for a two-byte encoding"));
         }
         let mut bytes = s.bytes();
         std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
-            .try_for_each(|cid| self.show_glyph(&font, cid))
+            .try_for_each(|cid| self.show_glyph(font, cid))
+    }
+
+    fn show_text_array(&mut self, items: &[TextItem<'_>]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let font = self.text_font("TJ")?;
+        for item in items {
+            match item {
+                TextItem::Text(s) => self.show_text_with_font(s, &font)?,
+                TextItem::Adjustment(value) => {
+                    let advance = thousandth(*value)?
+                        .checked_mul(self.state.font_size)?
+                        .checked_neg()?;
+                    self.advance_text(font.is_vertical(), advance)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn show_glyph(&mut self, font: &Font, cid: u16) -> Result<()> {
         let size = self.state.font_size;
-        let thousandth = |v: Fixed| v.checked_div(Fixed::from_int(1000)?);
-        // Trm = [Tfs·Th 0 0 Tfs 0 0] × Tm × CTM (ISO 32000-1 9.4.4)
         let scale = Matrix::new([
             size.checked_mul(self.state.h_scale)?,
             Fixed::ZERO,
             Fixed::ZERO,
             size,
             Fixed::ZERO,
-            Fixed::ZERO,
+            self.state.rise,
         ]);
-        let trm = scale.concat(&self.text_matrix)?.concat(&self.state.ctm)?;
+        let text_to_user = scale.concat(&self.text_matrices().position)?;
+        let text_to_device = text_to_user.concat(&self.state.ctm)?;
         // In vertical writing, the glyph is placed back by its position vector (9.7.4.3).
-        let (shift, advance) = if font.is_vertical() {
+        let vertical = font.is_vertical();
+        let (shift, width) = if vertical {
             let (w1, vx, vy) = font.vertical_metrics(cid)?;
             let shift = Matrix::translation(
                 thousandth(vx)?.checked_neg()?,
                 thousandth(vy)?.checked_neg()?,
             );
-            (
-                shift,
-                Matrix::translation(Fixed::ZERO, thousandth(w1)?.checked_mul(size)?),
-            )
+            (shift, w1)
         } else {
-            let tx = thousandth(font.width(cid))?
-                .checked_mul(size)?
-                .checked_mul(self.state.h_scale)?;
-            (Matrix::IDENTITY, Matrix::translation(tx, Fixed::ZERO))
+            (Matrix::IDENTITY, font.width(cid))
         };
-        let m = font.glyph_matrix()?.concat(&shift)?.concat(&trm)?;
+        let advance = thousandth(width)?
+            .checked_mul(size)?
+            .checked_add(self.state.character_spacing)?;
+        let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
+        let glyph_to_device = glyph_to_text.concat(&text_to_device)?;
+        let clipping = self.state.render_mode >= 4;
+        let base_mode = self.state.render_mode % 4;
+        let fill = base_mode == 0 || base_mode == 2;
+        let stroke = base_mode == 1 || base_mode == 2;
+        let affine = stroke && self.builds_user_path()?;
+        let draw_outline = clipping || stroke && !affine || self.paint && fill;
+        let frame = if stroke {
+            self.curve_frame()
+        } else {
+            self.frame
+        };
+        let flatness = self.state.path_flatness.raw() >> 24;
+        let max_points = if clipping {
+            MAX_TEXT_CLIP_POINTS - self.text_clip.points().len()
+        } else {
+            usize::MAX
+        };
+        let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
+        let fits = fits_with_extent(&glyph_to_device, extent);
+        // Check the controls as well as the flattened points under the
+        // stroke's coordinate margin, as for the original mode 2.
+        let half =
+            (stroke && !affine).then(|| stroke_half_width(&self.state.ctm, self.state.line_width));
+        let reach = i64::from(i32::MAX) - half.and_then(Result::ok).map_or(0, stroke_margin);
+        let within = !stroke || affine || fits_within(&glyph_to_device, extent, reach);
         let mut path = std::mem::take(&mut self.glyph);
         path.clear();
-        // Without painting, the points are only checked: making the path,
-        // which cannot fail, is left to the rendering (docs/adr/0014).
-        let paint = self.paint;
-        let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
-        // When the bounds show that every point fits, the check need not
-        // map them, and the rendering maps them without the checks
-        // (docs/adr/0015).
-        let fits = fits_with_extent(&m, extent);
-        // In mode 2, the glyph is stroked, and the points with the margin
-        // of the stroke around them must stay within the device
-        // (docs/adr/0022). An error of the width is reported after the
-        // points, as before.
-        let half = (self.state.render_mode == 2)
-            .then(|| stroke_half_width(&self.state.ctm, self.state.line_width));
-        let margin = match half {
-            Some(Ok(half)) => stroke_margin(half),
-            _ => 0,
-        };
-        let reach = i64::from(i32::MAX) - margin;
-        let within = margin == 0 || fits_within(&m, extent, reach);
-        let frame = Frame::around(self.width, self.height, margin);
-        if paint || !fits || !within {
-            let point = |x: Fixed, y: Fixed| {
-                let p = if fits {
-                    to_device_fitting(&m, x, y)
-                } else {
-                    to_device(&m, x, y)?
+        let result = (|| {
+            if draw_outline || !fits || !within {
+                let point = |x, y| {
+                    let p = if fits {
+                        to_device_fitting(&glyph_to_device, x, y)
+                    } else {
+                        to_device(&glyph_to_device, x, y)?
+                    };
+                    if !within && (i64::from(p.0).abs() > reach || i64::from(p.1).abs() > reach) {
+                        return Err(Error::new("glyph stroke outside the range of coordinates"));
+                    }
+                    Ok(p)
                 };
-                if !within && (i64::from(p.0).abs() > reach || i64::from(p.1).abs() > reach) {
-                    return Err(Error::new("glyph stroke outside the range of coordinates"));
-                }
-                Ok(p)
-            };
-            outline.iter().try_for_each(|s| {
-                match *s {
-                    Segment::Move(x, y) => {
-                        let p = point(x, y)?;
-                        if paint {
-                            path.move_to(p);
+                trace_outline(
+                    &outline,
+                    &mut path,
+                    draw_outline,
+                    point,
+                    max_points,
+                    |path, points| {
+                        if path.curve_to_flat_limited(points, &frame, flatness, max_points) {
+                            Ok(())
+                        } else {
+                            Err(outline_point_limit())
                         }
-                    }
-                    Segment::Line(x, y) => {
-                        let p = point(x, y)?;
-                        if paint {
-                            path.line_to(p);
-                        }
-                    }
-                    Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
-                        let (c1, c2, p) = (point(x1, y1)?, point(x2, y2)?, point(x3, y3)?);
-                        if paint {
-                            path.curve_to_within(c1, c2, p, &frame);
-                        }
-                    }
-                    Segment::Close => path.close(),
-                }
-                Ok::<_, Error>(())
-            })?;
-        }
-        // Each glyph is filled, then stroked in mode 2 (9.3.6).
-        let fill = self.state.fill;
-        self.fill(&path, fill);
-        let stroked = match half {
-            // The line width is in user space, so the CTM decides the width.
-            Some(Ok(half)) => {
-                let rgb = self.state.stroke;
-                self.fill_stroke(&path, half, rgb);
-                Ok(())
+                    },
+                )?;
             }
-            Some(Err(e)) => Err(e),
-            None => Ok(()),
-        };
+            if affine {
+                let matrix = glyph_to_text.concat(&text_to_user)?;
+                let bound = scale_bound(&self.state.ctm);
+                let tolerance = (((self.state.path_flatness.raw() as u128) << 32) / bound)
+                    .min(i64::MAX as u128) as i64;
+                self.user_path.clear();
+                trace_outline(
+                    &outline,
+                    &mut self.user_path,
+                    true,
+                    |x, y| {
+                        let (x, y) = matrix.apply(x, y)?;
+                        let (x, y) = Self::user_point(x, y);
+                        if x.unsigned_abs().max(y.unsigned_abs()) > USER_REACH as u64 {
+                            return Err(Error::new(
+                                "glyph stroke outside the range of coordinates",
+                            ));
+                        }
+                        Ok((x, y))
+                    },
+                    usize::MAX,
+                    |path, [c1, c2, p]| {
+                        path.curve_to_flat(c1, c2, p, tolerance);
+                        Ok(())
+                    },
+                )?;
+            }
+
+            if clipping {
+                self.text_clip.append(&path);
+            }
+            if fill {
+                self.fill(&path, self.state.fill);
+            }
+            if stroke {
+                let stroked = if affine {
+                    self.stroke_user_path()
+                } else {
+                    self.stroke_path(&path)
+                };
+                stroked.map_err(|e| {
+                    if e.message() == "stroke outside the range of coordinates" {
+                        Error::new("glyph stroke outside the range of coordinates")
+                    } else {
+                        e
+                    }
+                })?;
+            }
+            self.advance_text(vertical, advance)
+        })();
         self.glyph = path;
-        stroked?;
-        self.text_matrix = advance.concat(&self.text_matrix)?;
+        if affine {
+            self.user_path.clear();
+        }
+        result
+    }
+
+    fn check_text_mode(&self, next: i64) -> Result<()> {
+        if self.text.is_some() && self.state.render_mode >= 4 && next < 4 {
+            return Err(Error::new(
+                "leaving a clipping text rendering mode before ET",
+            ));
+        }
         Ok(())
     }
 
-    /// Draws the XObject of a name of the resources: an image or a form
-    /// (docs/adr/0027). The errors of the XObject name its object.
+    fn finish_text(&mut self) -> Result<()> {
+        self.text = None;
+        let clip = std::mem::take(&mut self.text_clip);
+        let result = if clip.is_empty() {
+            Ok(())
+        } else {
+            self.clip_to(&clip, FillRule::NonZero)
+        };
+        self.text_clip = clip;
+        self.text_clip.clear();
+        result
+    }
+
     fn xobject(&mut self, name: &[u8]) -> Result<()> {
         // The entry is a reference, cloned without an allocation; the
         // dictionary of the resources is borrowed when it is direct, so
@@ -974,7 +1143,8 @@ impl Renderer<'_> {
                 "form contents larger than {MAX_FORM_BYTES_IN_PAGE} bytes in a page"
             )));
         }
-        let ops = content::parse(&content)?;
+        let mut ops = Vec::new();
+        content::parse_into_for_version(&content, &mut ops, self.doc.version())?;
         content::check_resources(self.doc, &resources, &ops)?;
         // q
         self.save()?;
@@ -998,7 +1168,11 @@ impl Renderer<'_> {
         })();
         // Q, whatever the content left on the stack
         self.stack.truncate(depth);
-        self.state = self.stack.pop().expect("the state saved before the form");
+        self.state = self
+            .stack
+            .pop()
+            .expect("the state saved before the form")
+            .graphics;
         self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
         result
     }
@@ -1008,7 +1182,10 @@ impl Renderer<'_> {
         if self.stack.len() >= MAX_Q_DEPTH {
             return Err(Error::new(format!("q nested deeper than {MAX_Q_DEPTH}")));
         }
-        self.stack.push(self.state.clone());
+        self.stack.push(SavedState {
+            graphics: self.state.clone(),
+            text: self.text,
+        });
         self.state.own_clip = false;
         Ok(())
     }
@@ -1101,7 +1278,10 @@ impl Renderer<'_> {
         match op {
             Operator::Save => self.save()?,
             Operator::Restore => {
-                self.state = self.stack.pop().ok_or_else(|| Error::new("Q without q"))?;
+                let saved = self.stack.pop().ok_or_else(|| Error::new("Q without q"))?;
+                self.check_text_mode(saved.graphics.render_mode)?;
+                self.state = saved.graphics;
+                self.text = saved.text;
                 // The masks above the restored state's are free (docs/adr/0027).
                 self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
             }
@@ -1243,16 +1423,40 @@ impl Renderer<'_> {
             | Operator::MarkPoint
             | Operator::BeginCompat
             | Operator::EndCompat => {}
-            Operator::BeginText => self.text_matrix = Matrix::IDENTITY,
-            Operator::EndText => {}
+            Operator::BeginText => self.text = Some(TextMatrices::new(Matrix::IDENTITY)),
+            Operator::EndText => self.finish_text()?,
             Operator::Font(name, size) => {
                 self.state.font = Some(self.font(name)?);
                 self.state.font_size = *size;
             }
             Operator::HScale(v) => self.state.h_scale = v.checked_div(Fixed::from_int(100)?)?,
-            Operator::RenderMode(m) => self.state.render_mode = *m,
-            Operator::TextMatrix(m) => self.text_matrix = *m,
+            Operator::RenderMode(m) => {
+                self.check_text_mode(*m)?;
+                self.state.render_mode = *m;
+            }
+            Operator::CharacterSpacing(value) => self.state.character_spacing = *value,
+            Operator::WordSpacing(value) => self.state.word_spacing = *value,
+            Operator::Leading(value) => self.state.leading = *value,
+            Operator::Rise(value) => self.state.rise = *value,
+            Operator::TextMatrix(m) => *self.text_matrices() = TextMatrices::new(*m),
+            Operator::MoveText(x, y) => self.move_text_line(*x, *y)?,
+            Operator::MoveTextSetLeading(x, y) => {
+                self.state.leading = y.checked_neg()?;
+                self.move_text_line(*x, *y)?;
+            }
+            Operator::NextTextLine => self.next_text_line()?,
             Operator::ShowText(s) => self.show_text(s)?,
+            Operator::ShowTextArray(items) => self.show_text_array(items)?,
+            Operator::ShowTextNextLine(s) => {
+                self.next_text_line()?;
+                self.show_text(s)?;
+            }
+            Operator::ShowTextWithSpacing(word, character, s) => {
+                self.state.word_spacing = *word;
+                self.state.character_spacing = *character;
+                self.next_text_line()?;
+                self.show_text(s)?;
+            }
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => self.shade(name)?,
         }
@@ -1307,9 +1511,10 @@ pub fn check_page_with(doc: &Document, page: &Page, dpi: u32, cache: &FontCache)
 #[derive(Default)]
 pub struct Workspace {
     ops: Vec<Op<'static>>,
-    stack: Vec<GraphicsState>,
+    stack: Vec<SavedState>,
     scratch: Scratch,
     glyph: Path,
+    text_clip: Path,
     outline: Path,
     path: Path,
     canvas: Canvas,
@@ -1364,7 +1569,7 @@ fn interpret_ops<'c>(
 ) -> Result<()> {
     // Operators parsed by the check of the page are given as they are.
     if parse {
-        content::parse_into(&page.contents, ops)?;
+        content::parse_into_for_version(&page.contents, ops, doc.version())?;
     }
     content::check_resources(doc, &page.resources, ops)?;
     let (width, height) = page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
@@ -1423,15 +1628,21 @@ fn interpret_ops<'c>(
             font_size: Fixed::ZERO,
             h_scale: Fixed::ONE,
             render_mode: 0,
+            character_spacing: Fixed::ZERO,
+            word_spacing: Fixed::ZERO,
+            leading: Fixed::ZERO,
+            rise: Fixed::ZERO,
         },
         stack: std::mem::take(&mut ws.stack),
         path: std::mem::take(&mut ws.path),
-        text_matrix: Matrix::IDENTITY,
+        text: None,
+        text_clip: std::mem::take(&mut ws.text_clip),
         fonts: BTreeMap::new(),
         form_depth: 0,
     };
     renderer.stack.clear();
     renderer.path.clear();
+    renderer.text_clip.clear();
     renderer.user_path.clear();
     renderer.clips.clear();
     let result = (|| {
@@ -1446,6 +1657,7 @@ fn interpret_ops<'c>(
     })();
     ws.canvas = renderer.canvas;
     ws.glyph = renderer.glyph;
+    ws.text_clip = renderer.text_clip;
     ws.outline = renderer.outline;
     ws.scratch = renderer.scratch;
     ws.stack = renderer.stack;
@@ -1706,3 +1918,6 @@ mod clip_tests;
 
 #[cfg(test)]
 mod shading_tests;
+
+#[cfg(test)]
+mod text_tests;

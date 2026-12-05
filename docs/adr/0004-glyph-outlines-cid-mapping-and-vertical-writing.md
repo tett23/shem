@@ -1,6 +1,6 @@
 # ADR 0004: 文字のアウトラインの取得、CID の写像、縦組み
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、描画行列、字送り、描画モード"}]
 
 ## 文脈
 

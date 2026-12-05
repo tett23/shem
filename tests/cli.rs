@@ -339,7 +339,7 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["0 0 1 1 re f", "", "q (x) TJ Q"], "0 0 10 10"),
+        &pdf(&["0 0 1 1 re f", "", "q /GS gs Q"], "0 0 10 10"),
     );
     let out = dir.join("out");
     let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
@@ -347,8 +347,25 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        format!("shem: {input}: page 3: offset 6: unsupported operator TJ\n")
+        format!("shem: {input}: page 3: offset 6: unsupported operator gs\n")
     );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0040_i3_leaving_a_text_clip_mode_stops_before_writing() {
+    let dir = scratch("invalid-text-clip");
+    let input = write_pdf(
+        &dir,
+        "bad.pdf",
+        &pdf(&["0 0 1 1 re f", "BT 7 Tr 0 Tr ET"], "0 0 10 10"),
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("page 2: offset 10:"), "{stderr}");
+    assert!(stderr.contains("clipping text rendering mode"), "{stderr}");
     assert!(files(&out).is_empty());
 }
 
@@ -388,13 +405,13 @@ fn the_messages_of_broken_contents_are_unchanged() {
             "page 1: offset 2: number out of range: 2147483647.9999999999",
         ),
         ("BT 2.0 Tr ET", "page 1: offset 7: wrong operands of Tr"),
-        ("BT 1 Tr ET", "page 1: offset 5: unsupported Tr 1"),
+        ("BT 8 Tr ET", "page 1: offset 5: unsupported Tr 8"),
         ("q 1 2 Q", "page 1: offset 6: wrong operands of Q"),
         (
             "1 2",
             "page 1: offset 3: operands without an operator at the end of the content",
         ),
-        ("q (x) TJ Q", "page 1: offset 6: unsupported operator TJ"),
+        ("q (x) TJ Q", "page 1: offset 6: wrong operands of TJ"),
         (
             "q /F1 1 Tf Q",
             "page 1: offset 8: no font F1 in the resources",
@@ -685,7 +702,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["", "q (x) TJ Q", "", "q (y) Td Q", ""], "0 0 10 10"),
+        &pdf(&["", "q /GS gs Q", "", "q /RI ri Q", ""], "0 0 10 10"),
     );
     let out = dir.join("out");
     for jobs in ["1", "8"] {
@@ -696,7 +713,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
             assert_eq!(stdout, "");
             assert_eq!(
                 stderr,
-                format!("shem: {input}: page 2: offset 6: unsupported operator TJ\n")
+                format!("shem: {input}: page 2: offset 6: unsupported operator gs\n")
             );
             assert!(files(&out).is_empty());
         }

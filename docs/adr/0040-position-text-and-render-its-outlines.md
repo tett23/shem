@@ -1,6 +1,6 @@
 # ADR 0040: 文字の状態、配置、描画モードを扱う
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

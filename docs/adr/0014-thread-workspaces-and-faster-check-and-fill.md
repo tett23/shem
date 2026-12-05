@@ -1,6 +1,6 @@
 # ADR 0014: スレッドごとの作業用の場所を持ち、検査と塗りを速くする
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"線やクリップに使うグリフのパスの事前検査"}]
 
 ## 文脈
 

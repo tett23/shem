@@ -112,6 +112,17 @@ impl<C: Coord> PathOf<C> {
         self.points.push(p);
     }
 
+    /// Copies the path's subpaths after the existing subpaths.
+    pub(crate) fn append(&mut self, path: &Self) {
+        let start = self.points.len();
+        self.points.extend_from_slice(&path.points);
+        self.starts.extend(
+            path.starts
+                .iter()
+                .map(|&(index, closed)| (start + index, closed)),
+        );
+    }
+
     /// The current point: the last point, or the start of a closed subpath.
     pub fn current_point(&self) -> Option<(C, C)> {
         self.starts.last().map(|&(start, closed)| {
@@ -213,17 +224,37 @@ impl Path {
         frame: &Frame,
         limit: i64,
     ) {
+        self.curve_to_flat_limited([c1, c2, p], frame, limit, usize::MAX);
+    }
+
+    /// As for `curve_to_flat_within`, stopping before the path exceeds `max_points`.
+    pub(crate) fn curve_to_flat_limited(
+        &mut self,
+        [c1, c2, p]: [Point; 3],
+        frame: &Frame,
+        flatness: i64,
+        max_points: usize,
+    ) -> bool {
         let start = self.current_point().unwrap_or(c1);
         // After the first point, the subpath is open: the others are pushed.
         let mut first = true;
-        flatten_curve_into(start, c1, c2, p, frame, limit, |q| {
+        try_flatten_curve_into([start, c1, c2, p], frame, flatness, |q| {
+            let added = if first && self.starts.last().is_none_or(|&(_, closed)| closed) {
+                2
+            } else {
+                1
+            };
+            if added > max_points.saturating_sub(self.points.len()) {
+                return false;
+            }
             if first {
                 self.line_to(q);
                 first = false;
             } else {
                 self.points.push(q);
             }
-        });
+            true
+        })
     }
 }
 
@@ -373,6 +404,18 @@ fn flatten_curve_into(
     limit: i64,
     mut emit: impl FnMut(Point),
 ) {
+    try_flatten_curve_into([p0, p1, p2, p3], frame, limit, |q| {
+        emit(q);
+        true
+    });
+}
+
+fn try_flatten_curve_into(
+    [p0, p1, p2, p3]: [Point; 4],
+    frame: &Frame,
+    limit: i64,
+    mut emit: impl FnMut(Point) -> bool,
+) -> bool {
     // The regions are checked only for a curve whose bounds reach one:
     // the control points of the curves split from it, and so their
     // bounds, are within its bounds.
@@ -381,14 +424,13 @@ fn flatten_curve_into(
         depth: u32,
         frame: Option<&Frame>,
         limit: i64,
-        emit: &mut impl FnMut(Point),
-    ) {
+        emit: &mut impl FnMut(Point) -> bool,
+    ) -> bool {
         if depth >= MAX_DEPTH
             || flatness(a, b, c, d) <= limit
             || frame.is_some_and(|f| f.holds(a, b, c, d))
         {
-            emit(d);
-            return;
+            return emit(d);
         }
         let ab = mid(a, b);
         let bc = mid(b, c);
@@ -396,11 +438,11 @@ fn flatten_curve_into(
         let abc = mid(ab, bc);
         let bcd = mid(bc, cd);
         let m = mid(abc, bcd);
-        split([a, ab, abc, m], depth + 1, frame, limit, emit);
-        split([m, bcd, cd, d], depth + 1, frame, limit, emit);
+        split([a, ab, abc, m], depth + 1, frame, limit, emit)
+            && split([m, bcd, cd, d], depth + 1, frame, limit, emit)
     }
     let frame = frame.reaches(p0, p1, p2, p3).then_some(frame);
-    split([p0, p1, p2, p3], 0, frame, limit, &mut emit);
+    split([p0, p1, p2, p3], 0, frame, limit, &mut emit)
 }
 
 /// The points of [`flatten_curve`] with the flatness `limit` in the units

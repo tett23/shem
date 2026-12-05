@@ -253,21 +253,22 @@ fn fill_and_stroke_colors_are_apart() {
 }
 
 #[test]
-fn a_stroke_needs_a_ctm_that_keeps_angles() {
-    let e = render(
-        &Text::default(),
-        "2 0 0 1 0 0 cm BT /F1 10 Tf 2 Tr 1 0 0 1 5 5 Tm <0001> Tj ET",
+fn adr0040_a2_a_glyph_stroke_uses_the_ctm_like_a_page_path() {
+    let font = Text::default();
+    let glyph = render(
+        &font,
+        "2 0 0 1 0 0 cm 2 w BT /F1 10 Tf 2 Tr 1 0 0 1 5 5 Tm <0001> Tj ET",
     )
-    .unwrap_err();
-    assert!(e.to_string().contains("unsupported stroke"));
-    // the text matrix may stretch: the line width is in user space
-    assert!(
-        render(
-            &Text::default(),
-            "BT /F1 10 Tf 2 Tr 2 0 0 1 5 5 Tm <0001> Tj ET"
-        )
-        .is_ok()
-    );
+    .unwrap();
+    let path = render(&font, "2 0 0 1 0 0 cm 2 w 5 5 10 10 re B").unwrap();
+    assert_eq!(glyph, path);
+
+    // Scaling just the text matrix stretches the glyph but leaves the line
+    // width unchanged in user space.
+    let stretched_text =
+        render(&font, "2 w BT /F1 10 Tf 2 Tr 2 0 0 1 10 5 Tm <0001> Tj ET").unwrap();
+    assert_eq!(at(&glyph, 8, 10), BLACK);
+    assert_eq!(at(&stretched_text, 8, 10), WHITE);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # ADR 0037: マーク付き内容と互換セクションを読む
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"PDF 2.0 のテキストオブジェクト内の q/Q"}]
 
 ## 文脈
 

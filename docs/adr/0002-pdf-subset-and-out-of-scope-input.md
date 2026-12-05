@@ -1,6 +1,6 @@
 # ADR 0002: v0.1 が読む PDF の部分集合と、範囲の外の入力の扱い
 
-Status: superseded [{"by":["docs/adr/0033-draw-golem-gradient-shadings.md"],"part":"ページの内容での sh の扱い"},{"by":["docs/adr/0036-read-pdf-cross-reference-streams-and-updates.md"],"part":"xref とオブジェクトの参照"},{"by":["docs/adr/0035-decode-pdf-filter-chains.md"],"part":"ストリームのフィルタ"},{"by":["docs/adr/0037-read-marked-content-and-compatibility-sections.md"],"part":"内容の区切りと未知の演算子"},{"by":["docs/adr/0038-draw-pdf-path-aliases-and-device-colors.md"],"part":"パス、デバイス色、平坦度の演算子"},{"by":["docs/adr/0039-render-page-boxes-and-resolve-form-resources.md"],"part":"PDF の版とページのボックス、回転、単位"}]
+Status: superseded [{"by":["docs/adr/0033-draw-golem-gradient-shadings.md"],"part":"ページの内容での sh の扱い"},{"by":["docs/adr/0036-read-pdf-cross-reference-streams-and-updates.md"],"part":"xref とオブジェクトの参照"},{"by":["docs/adr/0035-decode-pdf-filter-chains.md"],"part":"ストリームのフィルタ"},{"by":["docs/adr/0037-read-marked-content-and-compatibility-sections.md"],"part":"内容の区切りと未知の演算子"},{"by":["docs/adr/0038-draw-pdf-path-aliases-and-device-colors.md"],"part":"パス、デバイス色、平坦度の演算子"},{"by":["docs/adr/0039-render-page-boxes-and-resolve-form-resources.md"],"part":"PDF の版とページのボックス、回転、単位"},{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、配置、描画モードとテキストオブジェクト内の q/Q"}]
 
 ## 文脈
 

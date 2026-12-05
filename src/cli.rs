@@ -50,7 +50,7 @@ shem reads the subset of PDF that Golem writes. Before anything is
 written, every page to render is read and checked; anything outside the
 subset stops shem with an error such as
 
-  shem: input.pdf: page 3: offset 120: unsupported operator TJ
+  shem: input.pdf: page 3: offset 120: unsupported operator gs
 
 and no file is written.
 

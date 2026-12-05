@@ -14,6 +14,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 さらに、画像と図版の中身の描画（[ADR 0027](adr/0027-images-and-figures.md)、[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)、[ADR 0029](adr/0029-details-left-open-by-images-and-forms.md)）と、Form の展開、切り抜きの入れ子、JPEG の走査の上限（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）を実装し、v0.1.0-rc9 をプレリリースとして出した。
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -102,7 +103,7 @@ shem --help
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 範囲の外の入力と壊れた入力は、エラーで止める。互換セクション内の未知の演算子は、後述の規則に従って読み飛ばす。
-エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator TJ` の形で示す。
+エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator gs` の形で示す。
 
 ### ファイルの構造
 
@@ -117,18 +118,19 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tm Tr Tj Do sh BMC BDC EMC MP DP BX EX` である。
+解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
-- 被演算子の数と型が合わなければ `wrong operands of <演算子>` のエラーにする。`w` の負の値もエラーにする。`Tr` は 0 と 2 だけを認める。
+- 被演算子の数と型が合わなければ `wrong operands of <演算子>` のエラーにする。`w` の負の値もエラーにする。`Tr` は 0〜7 の整数を認める。範囲外の整数は `unsupported Tr <値>` のエラーにする（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `J` は整数 1 で、0（butt）、1（round）、2（square）を認め、ほかの整数は `malformed J <値>` のエラーにする。
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
 - `sc` と `SC` は 1 個から 4 個の数を取る。`CS` は名前 1 を取る。
 - `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
-- 文字のオブジェクトの中では `q Q cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- テキストオブジェクトの中では `cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- テキストオブジェクトの中の `q` と `Q` は、有効な版が PDF 2.0 以降のときに使える。両方のテキスト行列をグラフィックス状態とともに保存し、同じテキストオブジェクトの中で復元する（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `W` と `W*` の直後には、パスを終える演算子だけを置ける。ほかの演算子は `<演算子> after W` のエラーにする。
 - `Tf`、`Do` の名前は `Resources` の `Font`、`XObject` から引く。`cs` と `CS` は組み込みのデバイス色空間か、`ColorSpace` の資源名を取る。
 - `sh` は名前を一つ取り、ページまたは Form の `Resources` の `Shading` から引く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
@@ -144,7 +146,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - TrueType の一つのアウトラインが読むグリフは、自身と部品を合わせて 256 個までとし、超えれば `composite glyph of more than 256 glyphs` のエラーにする。入れ子の深さ（8）の上限は変わらない。
 - 内容やフォントなどのストリームの各復号段は 2^26 バイト（64 MiB）までとする。画像の最終段には期待する標本のバイト数を、中間段にはその数と 2^26 バイトの大きいほうを使う。予測子は、元の標本列に戻した大きさを上限と照合する。`Contents` の配列は、ストリームごとに上限を当てる（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 一つのページで置く Form は、入れ子の中のものも数えて 4,096 回までとし、超えれば `more than 4096 forms in a page` のエラーにする。一つのページで解釈する Form の内容は合計 2^26 バイトまでとし、超えれば `form contents larger than 67108864 bytes in a page` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
-- `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜きは 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。`W`、`W*`、Form の `BBox`、ページボックスの初期クリップを含み、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)、[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+- `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜きは 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。`W`、`W*`、Form の `BBox`、ページボックスの初期クリップ、`ET` で適用した文字のクリップを含み、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)、[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)、[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 一つの JPEG の走査は 256 個までとし、超えれば `JPEG with more than 256 scans` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
 
@@ -164,7 +166,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 線は、区間ごとの四角形と継ぎ目の多角形を、向きを正にそろえて nonzero で塗る。線端は `J`（0 butt、1 round、2 square）、角は `j`（0 miter、1 round、2 bevel）で選ぶ（[ADR 0027](adr/0027-images-and-figures.md)）。miter の点は、二つの区間の方向から `half · (N1 + N2) / (1 + cos θ)`（`N1` と `N2` は単位の法線、`θ` は方向の間の角）として求め、方向の成分を 2^28 未満にシフトし、長さを 2^−32 の精度にした整数の計算で丸める。頂点からの距離は、線の幅の半分の 16 倍以内である（[ADR 0023](adr/0023-miter-points-within-the-limit.md)）。線の幅は利用者の空間の値に `sqrt(|det CTM|)` を掛ける。幅 0 は 1 画素とする。
 - miter の上限は `M` とする。二つの区間の方向の内積を `dot`、長さの積を `lens` として、`M² · (lens + dot) ≥ 2 · lens` なら miter、そうでなければ bevel とする。`M` の 2 乗は Q32.32 の値の 2 乗（2^64 倍した整数）のまま、256 ビットの積で厳密に比べる。`M` が 10 なら `100 · dot + 98 · lens ≥ 0` と同じである（[ADR 0027](adr/0027-images-and-figures.md)）。
 - `1 j` の継ぎ目は、頂点を中心とする半径 `half` の円板とする。向きが逆になる頂点にも円板を置く。`2 J` の線端は、開いた部分パスと破線の両端を、区間の向きに `half` だけ延ばした butt の線端とする。延ばす量は、法線と同じ丸めで求める。長さ 0 の破線は `2 J` でも描かない。
-- `S` は、現在のパスを線の色（`K`、`SC`）で線として描き、パスを空にする（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。`h` で閉じた部分パスは閉じたまま、閉じていない部分パスは開いたまま描く。`J`、`j`、`M`、`d` の値はグラフィックスの状態に入り、`q` と `Q` で保存と復元をする。初期値は `0 J`、`0 j`、`10 M`、`[] 0 d` である。`2 Tr` の字の線は、`J`、`j`、`M`、`d` によらず、butt の線端と上限 10 の miter の実線である。
+- `S` は、現在のパスを線の色（`K`、`SC`）で線として描き、パスを空にする（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。`h` で閉じた部分パスは閉じたまま、閉じていない部分パスは開いたまま描く。`J`、`j`、`M`、`d` の値はグラフィックスの状態に入り、`q` と `Q` で保存と復元をする。初期値は `0 J`、`0 j`、`10 M`、`[] 0 d` である。文字の線にも同じ線の設定を使う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `1 J` の線は、開いた部分パスと破線の一つ一つの両端に、端点を中心とする半径 `half` の円板を加える。円板は、原点を中心とし、制御点の距離を `k = div_round(half · 36195, 65536)` とする第一象限の四分円の 3 次のベジエ曲線を、曲線と同じ平坦化で線分の列にし、軸で反転して四つの四分円にした多角形である（[ADR 0026](adr/0026-corrections-to-round-caps-and-dashes.md)）。円板は一つの `S` で一度だけ作り、各端点へ平行移動する。
 - 点が一つの閉じた部分パス（`m h`）と、すべての点が同じ部分パスは、`1 J` ならその点に円板を描き、`0 J` なら何も描かない。点が一つの開いた部分パス（`m` だけ）は何も描かない（ISO 32000-1 の 8.5.3.2）。
 - 破線は、平坦化した装置の空間の線分の列の上で長さを測って切る。長さは、装置の単位の 2^−16 を単位とする整数で、配列の要素と位相は利用者の空間の値に `sqrt(|det CTM|)` を掛けてこの単位に丸め、線分 (a, b) の長さは `isqrt((dx² + dy²) · 2^32)` とする。奇数の要素の配列は二回つないだものとして扱い、周期は二回つないだ配列の和とする（[ADR 0026](adr/0026-corrections-to-round-caps-and-dashes.md)）。部分パスごとに配列の最初から位相（周期で割った余り）だけ進めた位置で始め、「描く」要素の区間を、区間の中の頂点に継ぎ目、両端に線端を付けた開いた部分パスとして線にする。線分の上の距離 t の点は `a + div_round((b − a) · t, L)` とする。長さ 0 の「描く」要素は `1 J` なら円板になる。ただし、部分パスの終点にちょうど重なる長さ 0 の要素は、開いた部分パスでも閉じた部分パスでも描かない（[ADR 0026](adr/0026-corrections-to-round-caps-and-dashes.md)）。閉じた部分パスの最後の破線と最初の破線は継がない。
@@ -174,20 +176,21 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 角を保たない CTM での曲線は、利用者の空間で、制御点の二階差分が `2^60 / S` 以下になるまで中点で二分する。`S` は `isqrt(a² + b² + c² + d²) + 1`（Q32.32 の値の整数の平方根に 1 を足した、拡大率の上界）である。キャンバスの外の平坦化は省かない。破線の周期は、`S` を掛けた値が 1/16 画素未満（`周期 · S < 2^60`）なら `dash pattern shorter than 1/16 pixel` のエラーにする。
 - 角を保たない CTM での線は、継ぎ目と法線の計算のために、区間の方向の成分を 2^28 未満にシフトする（[ADR 0028](adr/0028-details-left-open-by-images-and-figures.md)）。利用者の空間の点の絶対値が 2^62 以上なら `stroke outside the range of coordinates` のエラーにする。多角形の点を装置の空間に写した値が `2^31 − 1` を超えても同じエラーにする。ページと Form のパスで幅が 0 の線は、破線の位置を利用者の空間で決め、装置の空間で幅 1 画素に描く（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。これらのエラーも、画素を描かない検査で見つける。
 - 線分の交点は、キャンバスの行（y が 0 以上、高さ以下）と列（x が 0 以上、幅以下）の中だけを求める（[ADR 0022](adr/0022-no-work-for-geometry-off-the-canvas.md)）。キャンバスの右と上下のセルは捨て、左のセルは行ごとに列 −1 の一つのセルにまとめて cover だけを足す。
-- 曲線の二分は、部分の曲線の四つの制御点がすべてキャンバスの上（y が −m 以下）、下（y が高さ + m 以上）、右（x が幅 + m 以上）、左（x が −m − 1 以下）のどれか一つの領域にあれば、そこで止めて部分の曲線を一本の線分にする。余白 `m` は、`0 Tr` の字では 0、`2 Tr` の字では線の幅の半分 `half`（装置の単位）に対して `16 · half + 16` とする。
+- 曲線の二分は、部分の曲線の四つの制御点がすべてキャンバスの上（y が −m 以下）、下（y が高さ + m 以上）、右（x が幅 + m 以上）、左（x が −m − 1 以下）のどれか一つの領域にあれば、そこで止めて部分の曲線を一本の線分にする。文字の輪郭でも、線を描かないときの余白は 0、線ではページのパスと同じ余白または平坦化の規則を使う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - ページのパスの `c` の余白は、`c` を読んだときのグラフィックスの状態で決める（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。実線（空の配列）で CTM が角を保てば `16 · half + 16`、破線なら平坦化を省かず、CTM が角を保たなければ 0 とする。`f` の画素は余白によらない。
 - 破線を切るとき、両端が同じ一つの外の領域（余白は `16 · half + 16`）にある線分は、多角形を作らず、破線の位置だけを進める。その線分で描いている区間を終え、継ぎ目も線端も作らない。
-- `2 Tr` の字は、アウトラインのすべての点（制御点を含む）を装置の空間に写した x と y の絶対値に余白 `m` を足した値が `2^31 − 1` 以下でなければ、`glyph stroke outside the range of coordinates` のエラーにする。この検査は描く前に行う。
+- 文字の線の座標は、CTM に応じてページの線と同じ範囲を検査する。装置の空間で線にする場合は、アウトラインの制御点にも線の余白を見込む。範囲を超える場合は、描く前に `glyph stroke outside the range of coordinates` を返す（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 
 ## 切り抜き
 
 切り抜きは、グラフィックスの状態に入れ、`q` と `Q` で保存と復元をする（[ADR 0027](adr/0027-images-and-figures.md)）。
-初期値は、切り抜きなしである。
+ページボックスで範囲を狭めた場合はその範囲を初期クリップとし、それ以外では初期クリップを持たない（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 `W` と `W*` は、直後のパスを終える演算子（`f`、`f*`、`S`、`B`、`B*`、`n`）がパスを描いた後に、そのパスで切り抜きを狭める。
 パスは、塗りと同じ覆い（`W` は nonzero、`W*` は偶奇）で 0 から 255 の値にする。
 新しい切り抜きの各画素は、今の切り抜きとの積 `div_round(c × p, 255)` とする。
 塗りと線は、覆いに切り抜きの値を `div_round(a × c, 255)` で掛けてから合成する。
-`2 Tr` の字の線と画像にも切り抜きを掛ける。
+文字の塗りと線、画像にも切り抜きを掛ける。
+`Tr` 4〜7 で表示したグリフの輪郭は、一つのテキストオブジェクトにつき一つの非ゼロ規則のパスとして `ET` でクリップに適用する。輪郭がなければ既存のクリップを保つ（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 `sh` のグラデーションは、切り抜きの値を不透明度として画素に重ねる（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
 Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と図版](#画像と図版)）。
 切り抜きの値は、それが 0 でない画素の外接矩形の中だけに持ち、外接矩形の外は 0 とする。
@@ -195,7 +198,7 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 切り抜きの作業用の領域は、スレッドの `Workspace` で使い回す（[ADR 0013](adr/0013-fewer-allocations-for-musl-threads.md)）。
 `Q` で戻った状態より後に作った切り抜きの領域は、次の切り抜きに使う。
 切り抜きの計算は、画素を描かない検査では省く。
-切り抜きで止まるエラーはない。
+同時に残る切り抜きの数は、描画前に検査する。文字のクリップは、一つのテキストオブジェクトにつき平坦化後の点を 2^20 個までとする。超えると `text clip exceeds the outline point limit` のエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 
 ## グラデーション
 
@@ -221,9 +224,11 @@ CTM が特異なら資源を検査して描画を省く。
 - `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
 - Type 2 charstring は、パスの演算子、`endchar`、サブルーチンの呼び出し、ヒントの演算子（数えるだけ）を解釈する。算術と記憶の演算子、`random`、`seac` の形の `endchar` はエラーにする。スタックは 48、呼び出しの深さは 10 までとする。
 - `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読み、CID をグリフ ID とする。`CIDToGIDMap` は `/Identity` か省略だけを認める。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
-- 文字の描画の行列は `Trm = [Tfs·Th 0 0 Tfs 0 0] × Tm × CTM` とする。縦組みでは、グリフを位置ベクトル `v` だけ戻して置く。`v` は `W2` か、`DW2`（既定は `[880 −1000]`）の `vy` と `W`（既定は `DW`、1000）の半分の `vx` とする。
-- `Tj` の後、字ごとに字送り（横組みは `w0`、縦組みは `w1`）の分だけ `Tm` を進める。
-- `0 Tr` はグリフを塗り、`2 Tr` は塗った後に線でなぞる。線の幅は CTM で装置の空間に写す。
+- 文字の描画の行列は `Trm = [Tfs·Th 0 0 Tfs 0 Ts] × Tm × CTM` とする。縦組みでは、グリフを位置ベクトル `v` だけ戻して置く。`v` は `W2` か、`DW2`（既定は `[880 −1000]`）の `vy` と `W`（既定は `DW`、1000）の半分の `vx` とする。
+- `BT` はテキスト行列と行頭の行列を初期化し、`Tm` は両方を置き換える。`Td` は行頭から移動して両方を更新する。`TD` は第 2 被演算子の符号を反転した値を行送りに設定してから同じ移動をする。`T*` は行送りの符号を反転した値だけ、行頭から y 方向に移動する。現在位置を進める字送りは行頭を変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+- `Tc`、`Tw`、`TL`、`Ts` はそれぞれ字間、単語間、行送り、浮かし量を設定する。初期値は 0 で、グラフィックス状態に含める。`Tc` は横書きと縦書きの字送りに加え、横書きでは `Tz` の倍率も掛ける。`Ts` は描画位置にだけ加える。`Tw` は 1 バイトの文字コード 32 用のため、2 バイトの Identity-H と Identity-V の字送りは変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+- `TJ` は文字列と数を順に処理する。文字列は `Tj` と同様に表示し、数はフォントサイズの千分の一単位で、横書きでは `Tz` の倍率も掛けて x から、縦書きでは y から引く。`'` は改行して表示する。`"` は `Tw` と `Tc` を設定してから同じ処理をする（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+- `Tr` 0、1、2、3 はそれぞれ塗り、線、塗りと線、非表示とする。4〜7 は同じ処理に加えて輪郭をクリップに使う。描画モードによらず字送りは同じである。`ET` の前に `Tr` または `Q` で 4〜7 から 0〜3 に変えるとエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 
 ## 画像と図版
 
@@ -326,7 +331,7 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 - スレッドは、検査と描画のすべてのページで一つの `Workspace` を使い回す。
 - 十進の数は、小数部が 19 桁以下なら一度の割り算と余りで丸める。20 桁以上は、小数部を 2 倍しては繰り上げて読む。どちらも、最も近い Q32.32 の値（同じ近さなら偶数）になる。
 - W と W2 は、範囲が昇順で重ならなければ二分探索で引き、そうでなければ先頭からたどる。どちらも、CID を含む最初の範囲を使う。
-- 画素を描かない検査では、グリフの点をデバイス空間に写して桁あふれを確かめるだけで、パスと線の多角形は作らない。
+- 画素を描かない検査では、グリフの点をデバイス空間に写して桁あふれを確かめる。塗りだけの文字ではパスを作らない。文字の線やクリップを検査する場合は必要な輪郭を作る（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 塗りでは、パスの点の外接矩形から、画素を変えうるセル（画像の中の行と、列 −1 から画像の右端までの列）を求める。その数が 2^16 以下なら、セルを密な格子に足し込み、超えれば並べ替えて同じセルを足す。画像の左のセルは列 −1 にまとめ、右と上下のセルは捨てる。
 
 さらに、PNG の書き出し、描画、Flate の展開を速くした（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。これも出力のバイト列とエラーを変えない。
@@ -356,7 +361,7 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 - 線分は、キャンバスの行の中の交点だけを求める。端が行の外にある区間は行の外のセルだけを作るので、渡さない。範囲の最初の交点の座標は、その交点の積を割って求め、次からは商と余りを持ち越す（[ADR 0020](adr/0020-carried-crossings-for-every-i64.md)）。最初の交点が線分の始点から遠いと積が i64 を超えうるので、そのときは積だけを i128 で割る。値は交点ごとに割るものと同じである。
 - 行の中の区間は、キャンバスの列の中の交点だけを求める。左の部分のセルの cover の和は、隣り合うセルの y の差の和なので、両端の y の差に等しい。これを列 −1 の一つのセルとして足す。
 - 曲線の二分で、部分の曲線の制御点がすべて一つの領域にあれば、その部分の曲線を一本の線分にする。中点は両端の間にあるので、二分で生まれる点はすべて制御点の座標の範囲に収まり、置き換える前の線分の列も置き換えた線分も同じ領域にある。上、下、右の領域の線分は画素を変えず、左の領域では行に足す cover の和が始点と終点の y だけで決まるので、どちらも同じである。
-- `2 Tr` の字の線の多角形は、区間の四角形が区間から `half`、継ぎ目の多角形が頂点から `16 · half` と数単位（[ADR 0023](adr/0023-miter-points-within-the-limit.md)）の範囲にあるので、余白 `16 · half + 16` の中にある。左の領域の多角形は閉じているので、行に足す cover の和は 0 である。余白を足しても i32 に収まる字だけを描くので、多角形の点は折り返さない。
+- 装置の空間で描く文字の線の多角形は、区間の四角形が区間から `half`、継ぎ目の多角形が頂点から `16 · half` と数単位（[ADR 0023](adr/0023-miter-points-within-the-limit.md)）の範囲にあるので、余白 `16 · half + 16` の中にある。左の領域の多角形は閉じているので、行に足す cover の和は 0 である。余白を足しても i32 に収まる字だけを描くので、多角形の点は折り返さない。
 
 ## 配布
 

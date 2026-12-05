@@ -71,9 +71,19 @@ pub enum Operator<'a> {
     EndText,
     Font(Cow<'a, [u8]>, Fixed),
     HScale(Fixed),
+    CharacterSpacing(Fixed),
+    WordSpacing(Fixed),
+    Leading(Fixed),
+    Rise(Fixed),
     TextMatrix(Matrix),
+    MoveText(Fixed, Fixed),
+    MoveTextSetLeading(Fixed, Fixed),
+    NextTextLine,
     RenderMode(i64),
     ShowText(Text<'a>),
+    ShowTextArray(Vec<TextItem<'a>>),
+    ShowTextNextLine(Text<'a>),
+    ShowTextWithSpacing(Fixed, Fixed, Text<'a>),
     Do(Cow<'a, [u8]>),
     Shade(Cow<'a, [u8]>),
     BeginMarked,
@@ -110,9 +120,8 @@ impl Components {
     }
 }
 
-/// The string of `Tj`: a hexadecimal string as the slice of the content,
-/// decoded as it is read, or the bytes of a literal string. Two texts are
-/// equal, and print, as their bytes (docs/adr/0014).
+/// A text-showing operand. A hexadecimal string can borrow the content and
+/// decode on demand (docs/adr/0014). Equality and Debug use the decoded bytes.
 #[derive(Clone)]
 pub enum Text<'a> {
     Hex(&'a [u8]),
@@ -143,6 +152,13 @@ impl std::fmt::Debug for Text<'_> {
     }
 }
 
+/// An element of the `TJ` array, in its original order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextItem<'a> {
+    Text(Text<'a>),
+    Adjustment(Fixed),
+}
+
 /// An operator and the offset of its keyword in the content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Op<'a> {
@@ -162,7 +178,7 @@ enum Operand<'a> {
     Object(Object),
 }
 
-impl Operand<'_> {
+impl<'a> Operand<'a> {
     fn number(&self) -> Option<Fixed> {
         match self {
             Operand::Int(i) => Fixed::from_int(*i).ok(),
@@ -171,16 +187,38 @@ impl Operand<'_> {
             Operand::Name(_) | Operand::Hex(_) => None,
         }
     }
+
+    fn take_text(&mut self) -> Option<Text<'a>> {
+        match self {
+            Operand::Hex(raw) => Some(Text::Hex(raw)),
+            Operand::Object(Object::String(bytes)) => Some(Text::Bytes(std::mem::take(bytes))),
+            _ => None,
+        }
+    }
+}
+
+fn text_items(operand: &mut Operand<'_>) -> Option<Vec<TextItem<'static>>> {
+    let Operand::Object(Object::Array(items)) = operand else {
+        return None;
+    };
+    std::mem::take(items)
+        .into_iter()
+        .map(|item| match item {
+            Object::String(bytes) => Some(TextItem::Text(Text::Bytes(bytes))),
+            other => other.as_number()?.ok().map(TextItem::Adjustment),
+        })
+        .collect()
 }
 
 /// Where an operator is allowed (ISO 32000-1, Annex L, Figure 9).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// The page level only: q Q cm Do BT, and the start of a path.
+    /// The page level: cm Do BT and the start of a path.
+    /// PDF 2.0 also lets q and Q appear in text objects.
     Page,
     /// The page level and text objects: the graphics and text state, colors, marked content.
     Anywhere,
-    /// Text objects only: Tm Tj ET.
+    /// Text objects only: text positioning, showing, and ET.
     Text,
     /// The construction of a path: l c h, which need a current point.
     Path,
@@ -283,15 +321,40 @@ fn operator<'a>(
             _ => None,
         },
         b"Tz" => numbers::<1>(operands).map(|[v]| (HScale(v), Place::Anywhere)),
+        b"Tc" => numbers::<1>(operands).map(|[v]| (CharacterSpacing(v), Place::Anywhere)),
+        b"Tw" => numbers::<1>(operands).map(|[v]| (WordSpacing(v), Place::Anywhere)),
+        b"TL" => numbers::<1>(operands).map(|[v]| (Leading(v), Place::Anywhere)),
+        b"Ts" => numbers::<1>(operands).map(|[v]| (Rise(v), Place::Anywhere)),
         b"Tm" => numbers::<6>(operands).map(|v| (TextMatrix(Matrix::new(v)), Place::Text)),
+        b"Td" => numbers::<2>(operands).map(|[x, y]| (MoveText(x, y), Place::Text)),
+        b"TD" => numbers::<2>(operands).map(|[x, y]| (MoveTextSetLeading(x, y), Place::Text)),
+        b"T*" => return none(NextTextLine, Place::Text),
         b"Tr" => match operands {
             [Operand::Int(mode)] => Some((RenderMode(*mode), Place::Anywhere)),
             _ => None,
         },
         b"Tj" => match operands {
-            [Operand::Hex(raw)] => Some((ShowText(Text::Hex(raw)), Place::Text)),
-            [Operand::Object(Object::String(s))] => {
-                Some((ShowText(Text::Bytes(std::mem::take(s))), Place::Text))
+            [text] => text.take_text().map(|text| (ShowText(text), Place::Text)),
+            _ => None,
+        },
+        b"TJ" => match operands {
+            [array] => text_items(array).map(|items| (ShowTextArray(items), Place::Text)),
+            _ => None,
+        },
+        b"'" => match operands {
+            [text] => text
+                .take_text()
+                .map(|text| (ShowTextNextLine(text), Place::Text)),
+            _ => None,
+        },
+        b"\"" => match operands {
+            [word, character, text] => {
+                word.number()
+                    .zip(character.number())
+                    .and_then(|(word, character)| {
+                        text.take_text()
+                            .map(|text| (ShowTextWithSpacing(word, character, text), Place::Text))
+                    })
             }
             _ => None,
         },
@@ -459,6 +522,7 @@ struct State {
     marked: usize,
     compat: usize,
     scopes: Vec<&'static str>,
+    text_stack_allowed: bool,
     in_text: bool,
     /// A path is being built, with a current point.
     in_path: bool,
@@ -512,7 +576,13 @@ impl State {
             return Err(format!("{} inside a path", k()));
         }
         match place {
-            Place::Page if self.in_text => return Err(format!("{} inside a text object", k())),
+            Place::Page
+                if self.in_text
+                    && !(self.text_stack_allowed
+                        && matches!(op, Operator::Save | Operator::Restore)) =>
+            {
+                return Err(format!("{} inside a text object", k()));
+            }
             Place::Text if !self.in_text => return Err(format!("{} outside a text object", k())),
             Place::Path if !self.in_path => return Err(format!("{} without a current point", k())),
             Place::Paint if self.in_text => return Err(format!("{} inside a text object", k())),
@@ -563,7 +633,7 @@ impl State {
                     return Err("EX crosses another section".into());
                 }
             }
-            Operator::RenderMode(m) if *m != 0 && *m != 2 => {
+            Operator::RenderMode(m) if !(0..=7).contains(m) => {
                 return Err(format!("unsupported Tr {m}"));
             }
             Operator::LineCap(c) if !(0..=2).contains(c) => {
@@ -611,10 +681,22 @@ pub fn parse(content: &[u8]) -> Result<Vec<Op<'_>>> {
 
 /// [`parse`] into `ops`, which is cleared first.
 pub fn parse_into<'a>(content: &'a [u8], ops: &mut Vec<Op<'a>>) -> Result<()> {
+    parse_into_for_version(content, ops, (1, 7))
+}
+
+/// Reads content with the grammar for the document's effective PDF version.
+pub(crate) fn parse_into_for_version<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+) -> Result<()> {
     ops.clear();
     let mut lx = Lexer::new(content, 0);
     let mut operands: Vec<Operand> = Vec::new();
-    let mut state = State::default();
+    let mut state = State {
+        text_stack_allowed: version >= (2, 0),
+        ..State::default()
+    };
     while let Some((at, token)) = lx.next_token()? {
         match token {
             Token::Keyword(k) if !matches!(k, b"true" | b"false" | b"null") => {

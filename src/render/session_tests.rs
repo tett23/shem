@@ -90,13 +90,13 @@ fn pdf(contents: &[&str]) -> Vec<u8> {
 
 #[test]
 fn check_pages_reports_the_first_bad_page() {
-    let data = pdf(&["", "q (x) TJ Q", "", "q (y) Td Q", ""]);
+    let data = pdf(&["", "q /GS gs Q", "", "q /GS ri Q", ""]);
     let doc = Document::parse(&data).unwrap();
     let session = Session::new(&doc, 72).unwrap();
     for j in [1, 8] {
         for _ in 0..20 {
             let e = session.check_pages(&[0, 1, 2, 3, 4], jobs(j)).unwrap_err();
-            assert_eq!(e.to_string(), "page 2: offset 6: unsupported operator TJ");
+            assert_eq!(e.to_string(), "page 2: offset 6: unsupported operator gs");
         }
     }
     assert!(session.check_pages(&[0, 2, 4], jobs(4)).is_ok());

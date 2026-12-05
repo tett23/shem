@@ -111,10 +111,7 @@ fn wrong_operands_are_errors() {
 
 #[test]
 fn unsupported_operators_are_errors() {
-    for op in [
-        "TJ", "Td", "TD", "T*", "'", "\"", "Tc", "Tw", "TL", "Ts", "gs", "BI", "d0", "d1", "SCN",
-        "ri", "Tk",
-    ] {
+    for op in ["gs", "BI", "d0", "d1", "SCN", "ri", "Tk"] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
     }
@@ -219,10 +216,109 @@ fn the_strokes_that_golem_writes() {
 }
 
 #[test]
-fn text_render_modes_other_than_0_and_2() {
-    assert!(err("1 Tr").contains("unsupported Tr 1"));
-    assert!(err("3 Tr").contains("unsupported Tr 3"));
+fn text_render_mode_ranges() {
+    for mode in 0..=7 {
+        assert_eq!(ops(&format!("{mode} Tr")), vec![Operator::RenderMode(mode)]);
+    }
+    assert!(err("-1 Tr").contains("unsupported Tr -1"));
+    assert!(err("8 Tr").contains("unsupported Tr 8"));
     assert!(err("0.5 Tr").contains("operands of Tr"));
+}
+
+#[test]
+fn adr0040_i5_accepts_text_positioning_and_showing_operators() {
+    use Operator::*;
+    let content = "1 Tc 2 Tw 3 TL 4 Ts BT 5 6 Td 7 -8 TD T* [<0001> -25.5 (A\\102)] TJ (AB) ' 9 10 <0003> \" 7 Tr ET";
+    assert_eq!(
+        ops(content),
+        vec![
+            CharacterSpacing(n("1")),
+            WordSpacing(n("2")),
+            Leading(n("3")),
+            Rise(n("4")),
+            BeginText,
+            MoveText(n("5"), n("6")),
+            MoveTextSetLeading(n("7"), n("-8")),
+            NextTextLine,
+            ShowTextArray(vec![
+                TextItem::Text(Text::Bytes(vec![0, 1])),
+                TextItem::Adjustment(n("-25.5")),
+                TextItem::Text(Text::Bytes(b"AB".to_vec())),
+            ]),
+            ShowTextNextLine(Text::Bytes(b"AB".to_vec())),
+            ShowTextWithSpacing(n("9"), n("10"), Text::Bytes(vec![0, 3])),
+            RenderMode(7),
+            EndText,
+        ]
+    );
+}
+
+#[test]
+fn adr0040_i5_rejects_malformed_text_operands_at_their_operators() {
+    for (args, op) in [
+        ("/Name", "Tc"),
+        ("true", "Tw"),
+        ("[]", "TL"),
+        ("1 2", "Ts"),
+        ("1", "Td"),
+        ("1 (2)", "TD"),
+        ("0", "T*"),
+        ("(AB)", "TJ"),
+        ("[null]", "TJ"),
+        ("[/Name]", "TJ"),
+        ("[[1]]", "TJ"),
+        ("[2147483648]", "TJ"),
+        ("(AB) (CD)", "'"),
+        ("1 /Name (AB)", "\""),
+    ] {
+        let content = format!("BT {args} {op} ET");
+        let start = 4 + args.len();
+        assert_eq!(
+            err(&content),
+            format!("offset {start}: wrong operands of {op}"),
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn adr0040_i5_text_positioning_and_showing_are_scoped() {
+    for (content, op) in [
+        ("1 2 Td", "Td"),
+        ("1 2 TD", "TD"),
+        ("T*", "T*"),
+        ("[(AB)] TJ", "TJ"),
+        ("(AB) '", "'"),
+        ("1 2 (AB) \"", "\""),
+    ] {
+        let start = content.len() - op.len();
+        assert_eq!(
+            err(content),
+            format!("offset {start}: {op} outside a text object"),
+        );
+    }
+}
+
+#[test]
+fn adr0040_i4_graphics_stack_respects_version_and_text_scope() {
+    let mut operators = Vec::new();
+    let content = b"q BT q /P BMC EMC Q ET Q";
+    let legacy = parse_into_for_version(content, &mut operators, (1, 7)).unwrap_err();
+    assert_eq!(legacy.to_string(), "offset 5: q inside a text object");
+    parse_into_for_version(content, &mut operators, (2, 0)).unwrap();
+    assert_eq!(operators.len(), 8);
+    for (content, message) in [
+        (b"q BT Q ET".as_slice(), "Q crosses another section"),
+        (b"BT q ET Q".as_slice(), "ET crosses another section"),
+        (b"BT Q ET".as_slice(), "Q without q"),
+        (
+            b"BT q /P BMC Q EMC ET".as_slice(),
+            "Q crosses another section",
+        ),
+    ] {
+        let e = parse_into_for_version(content, &mut operators, (2, 0)).unwrap_err();
+        assert_eq!(e.message(), message);
+    }
 }
 
 #[test]
@@ -292,7 +388,7 @@ fn adr0037_i2_balanced_scopes() {
 fn adr0037_i3_compatibility_unknown_only() {
     assert!(parse(b"BX BX 1 /X Unknown EX EX 2 w").is_ok());
     assert!(err("1 /X Unknown").contains("unsupported operator Unknown"));
-    assert!(err("BX 0 TJ EX").contains("unsupported operator TJ"));
+    assert!(err("BX 0 TJ EX").contains("wrong operands of TJ"));
     assert!(err("BX BI EX").contains("unsupported operator BI"));
     assert!(err("BX 1e5 EX").contains("unsupported operator 1e5"));
     assert!(err("BX 1 0 R EX").contains("unsupported operator R"));
@@ -389,12 +485,22 @@ fn show(ops: &[Op]) -> String {
         EndText => "ET".into(),
         Font(n, s) => format!("Tf({},{s})", name(n)),
         HScale(v) => format!("Tz({v})"),
+        CharacterSpacing(v) => format!("Tc({v})"),
+        WordSpacing(v) => format!("Tw({v})"),
+        Leading(v) => format!("TL({v})"),
+        Rise(v) => format!("Ts({v})"),
         TextMatrix(m) => format!("Tm({})", matrix(m)),
+        MoveText(x, y) => format!("Td({x},{y})"),
+        MoveTextSetLeading(x, y) => format!("TD({x},{y})"),
+        NextTextLine => "T*".into(),
         RenderMode(m) => format!("Tr({m})"),
         ShowText(t) => format!(
             "Tj(<{}>)",
             t.bytes().map(|b| format!("{b:02x}")).collect::<String>()
         ),
+        ShowTextArray(items) => format!("TJ({items:?})"),
+        ShowTextNextLine(text) => format!("'({text:?})"),
+        ShowTextWithSpacing(word, character, text) => format!("\"({word},{character},{text:?})"),
         Do(n) => format!("Do({})", name(n)),
         Shade(n) => format!("sh({})", name(n)),
         BeginMarked => "BDC".into(),
@@ -561,9 +667,9 @@ const CASES_OF_OPERANDS: &[(&str, &str)] = &[
     ("2.0 Tr", "error: offset 4: wrong operands of Tr"),
     ("0.0 Tr", "error: offset 4: wrong operands of Tr"),
     ("2. Tr", "error: offset 3: wrong operands of Tr"),
-    ("1 Tr", "error: offset 2: unsupported Tr 1"),
+    ("1 Tr", "Tr(1)"),
     ("-1 Tr", "error: offset 3: unsupported Tr -1"),
-    ("3 Tr", "error: offset 2: unsupported Tr 3"),
+    ("3 Tr", "Tr(3)"),
     (
         "2147483648 Tr",
         "error: offset 11: unsupported Tr 2147483648",

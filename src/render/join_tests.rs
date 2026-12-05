@@ -175,9 +175,7 @@ fn square_caps_on_dashes_and_slanted_lines() {
 }
 
 #[test]
-fn the_joins_of_a_stroke_in_mode_2_and_of_a_box_do_not_change() {
-    // The glyphs of 2 Tr and the crosses of the boxes keep miter joins of
-    // limit 10 and butt caps, whatever j, M and J say (docs/adr/0025).
+fn mode_two_uses_the_current_stroke_style() {
     let doc = crate::pdf::Document::parse(
         &std::fs::read(format!(
             "{}/tests/fixtures/golem/sample.pdf",
@@ -194,5 +192,5 @@ fn the_joins_of_a_stroke_in_mode_2_and_of_a_box_do_not_change() {
     };
     let plain = render_page(&doc, &page(text), 72).unwrap();
     let styled = render_page(&doc, &page(&format!("1 j 2 J 1 M {text}")), 72).unwrap();
-    assert_eq!(plain, styled);
+    assert!(plain != styled);
 }
