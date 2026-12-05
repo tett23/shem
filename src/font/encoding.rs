@@ -1,7 +1,8 @@
-//! PDF encoding dictionaries for nonsymbolic simple TrueType fonts (ADR 0049).
+//! PDF encoding dictionaries for simple TrueType and Type1C fonts.
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
+use super::cff::Type1cEncoding;
 use super::{SimpleEncoding, unsupported};
 use crate::error::{Error, Result};
 use crate::pdf::{Dict, Document, Object};
@@ -89,4 +90,19 @@ impl EncodingDictionary {
             }
         })
     }
+
+    pub(super) fn type1c_gids(&self, font: &Type1cEncoding) -> [u16; 256] {
+        let mut gids = match self.base {
+            Some(base) => named_type1c_gids(base, font),
+            None => *font.builtin_gids(),
+        };
+        for (&code, name) in &self.differences {
+            gids[usize::from(code)] = font.gid_by_name(name);
+        }
+        gids
+    }
+}
+
+pub(super) fn named_type1c_gids(encoding: SimpleEncoding, font: &Type1cEncoding) -> [u16; 256] {
+    std::array::from_fn(|code| font.gid_by_name(encoding.glyph_name(code as u8).as_bytes()))
 }

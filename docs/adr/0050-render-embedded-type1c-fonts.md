@@ -1,6 +1,6 @@
 # ADR 0050: 単純 Type 1 の埋め込み Type1C を描く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

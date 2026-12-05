@@ -1,4 +1,4 @@
-//! Type 0 and simple TrueType fonts, and the outlines of their glyphs.
+//! Type 0, simple TrueType and Type 1 fonts, and their glyph outlines.
 
 pub mod cff;
 mod cmap;
@@ -14,7 +14,7 @@ use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use cmap::{CMap, Code};
-use encoding::EncodingDictionary;
+use encoding::{EncodingDictionary, named_type1c_gids};
 use truetype::{SimpleEncoding, TrueType};
 
 /// A segment of a glyph's outline, in glyph units.
@@ -33,6 +33,15 @@ enum Program {
         /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
         cid_to_gid: Option<Vec<u8>>,
     },
+}
+
+impl Program {
+    fn glyph_count(&self) -> usize {
+        match self {
+            Self::Cff(font) => font.glyph_count(),
+            Self::TrueType { font, .. } => font.glyph_count(),
+        }
+    }
 }
 
 /// Two bytes per CID, for the full range of 16-bit CIDs (docs/adr/0043).
@@ -153,15 +162,24 @@ enum PdfSimpleEncoding {
 }
 
 impl PdfSimpleEncoding {
-    fn load(doc: &Document, value: &Object) -> Result<Self> {
-        match value {
+    fn load(doc: &Document, font: &Dict) -> Result<Option<Self>> {
+        let Some(value) = doc.get(font, "Encoding")? else {
+            return Ok(None);
+        };
+        match &value {
             Object::Name(name) => SimpleEncoding::from_name(name)
                 .map(Self::Named)
-                .ok_or_else(|| unsupported("Encoding", value)),
+                .ok_or_else(|| unsupported("Encoding", &value)),
             Object::Dict(dict) => Ok(Self::Dictionary(EncodingDictionary::load(doc, dict)?)),
-            _ => Err(unsupported("Encoding", value)),
+            _ => Err(unsupported("Encoding", &value)),
         }
+        .map(Some)
     }
+}
+
+enum SimpleFontKind {
+    TrueType,
+    Type1,
 }
 
 struct SimpleFont {
@@ -170,7 +188,7 @@ struct SimpleFont {
     widths: Vec<Fixed>,
 }
 
-/// An embedded Type 0 or simple TrueType font.
+/// An embedded Type 0, simple TrueType or Type 1 font.
 pub struct Font {
     program: Program,
     /// The outline of each glyph ID, interpreted at its first use (docs/adr/0011).
@@ -204,7 +222,12 @@ impl Font {
         let font = dict_of(doc, obj, "the font")?;
         match doc.get(&font, "Subtype")? {
             Some(Object::Name(n)) if n == b"Type0" => {}
-            Some(Object::Name(n)) if n == b"TrueType" => return Self::load_simple(doc, &font),
+            Some(Object::Name(n)) if n == b"TrueType" => {
+                return Self::load_simple(doc, &font, SimpleFontKind::TrueType);
+            }
+            Some(Object::Name(n)) if n == b"Type1" => {
+                return Self::load_simple(doc, &font, SimpleFontKind::Type1);
+            }
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
@@ -241,18 +264,11 @@ impl Font {
             .as_ref()
             .and_then(Object::as_name)
         {
-            Some(b"CIDFontType0") => {
-                let file = match doc.get(&descriptor, "FontFile3")? {
-                    Some(Object::Stream(s)) => s,
-                    _ => return Err(Error::new("font program not embedded: no FontFile3")),
-                };
-                match doc.get(&file.dict, "Subtype")? {
-                    Some(Object::Name(n)) if n == b"CIDFontType0C" => {}
-                    Some(other) => return Err(unsupported("FontFile3 Subtype", &other)),
-                    None => return Err(Error::new("unsupported FontFile3 without a Subtype")),
-                }
-                Program::Cff(Cff::parse(&doc.stream_data(&file)?)?)
-            }
+            Some(b"CIDFontType0") => Program::Cff(Cff::parse(&Self::cff_data(
+                doc,
+                &descriptor,
+                b"CIDFontType0C",
+            )?)?),
             Some(b"CIDFontType2") => {
                 let cid_to_gid = match doc.get(&descendant, "CIDToGIDMap")? {
                     None => None,
@@ -290,10 +306,7 @@ impl Font {
             Some(other) => return Err(unsupported("DW2", &other)),
             None => (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
         };
-        let glyphs = match &program {
-            Program::Cff(c) => c.glyph_count(),
-            Program::TrueType { font, .. } => font.glyph_count(),
-        };
+        let glyphs = program.glyph_count();
         Ok(Font {
             glyph_matrix: Font::compute_glyph_matrix(&program),
             program,
@@ -315,12 +328,24 @@ impl Font {
         doc.stream_data(&file)
     }
 
-    fn load_simple(doc: &Document, font: &Dict) -> Result<Self> {
-        let descriptor = doc
-            .get_dict(font, "FontDescriptor")?
-            .ok_or_else(|| Error::new("a simple TrueType font without a FontDescriptor"))?;
+    fn cff_data(doc: &Document, descriptor: &Dict, subtype: &[u8]) -> Result<Vec<u8>> {
+        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile3")? else {
+            return Err(Error::new("font program not embedded: no FontFile3"));
+        };
+        match doc.get(&file.dict, "Subtype")? {
+            Some(Object::Name(name)) if name == subtype => doc.stream_data(&file),
+            Some(other) => Err(unsupported("FontFile3 Subtype", &other)),
+            None => Err(Error::new("unsupported FontFile3 without a Subtype")),
+        }
+    }
+
+    fn truetype_encoding(
+        doc: &Document,
+        font: &Dict,
+        descriptor: &Dict,
+    ) -> Result<Option<PdfSimpleEncoding>> {
         let flags = doc
-            .get(&descriptor, "Flags")?
+            .get(descriptor, "Flags")?
             .as_ref()
             .and_then(Object::as_int)
             .and_then(|flags| u32::try_from(flags).ok());
@@ -329,18 +354,25 @@ impl Font {
         };
         const SYMBOLIC: u32 = 1 << 2;
         const NONSYMBOLIC: u32 = 1 << 5;
-        let encoding = match flags & (SYMBOLIC | NONSYMBOLIC) {
-            SYMBOLIC => None,
-            NONSYMBOLIC => doc
-                .get(font, "Encoding")?
-                .as_ref()
-                .map(|encoding| PdfSimpleEncoding::load(doc, encoding))
-                .transpose()?,
-            _ => {
-                return Err(Error::new(
-                    "Flags must specify exactly one of Symbolic and Nonsymbolic",
-                ));
-            }
+        match flags & (SYMBOLIC | NONSYMBOLIC) {
+            SYMBOLIC => Ok(None),
+            NONSYMBOLIC => PdfSimpleEncoding::load(doc, font),
+            _ => Err(Error::new(
+                "Flags must specify exactly one of Symbolic and Nonsymbolic",
+            )),
+        }
+    }
+
+    fn load_simple(doc: &Document, font: &Dict, kind: SimpleFontKind) -> Result<Self> {
+        let descriptor = doc.get_dict(font, "FontDescriptor")?.ok_or_else(|| {
+            Error::new(match kind {
+                SimpleFontKind::TrueType => "a simple TrueType font without a FontDescriptor",
+                SimpleFontKind::Type1 => "a simple Type 1 font without a FontDescriptor",
+            })
+        })?;
+        let encoding = match kind {
+            SimpleFontKind::TrueType => Self::truetype_encoding(doc, font, &descriptor)?,
+            SimpleFontKind::Type1 => PdfSimpleEncoding::load(doc, font)?,
         };
         let code = |key: &str| match doc.get(font, key)? {
             Some(Object::Int(n)) => {
@@ -369,19 +401,38 @@ impl Font {
             Some(value) => doc.number(&value)?,
             None => Fixed::ZERO,
         };
-        let data = Self::truetype_data(doc, &descriptor)?;
-        let (font, gids) = match encoding {
-            Some(PdfSimpleEncoding::Named(encoding)) => TrueType::parse_simple(&data, encoding)?,
-            Some(PdfSimpleEncoding::Dictionary(encoding)) => {
-                TrueType::parse_simple_with_names(&data, &encoding.glyph_names())?
+        let (program, gids) = match kind {
+            SimpleFontKind::TrueType => {
+                let data = Self::truetype_data(doc, &descriptor)?;
+                let (font, gids) = match encoding {
+                    Some(PdfSimpleEncoding::Named(encoding)) => {
+                        TrueType::parse_simple(&data, encoding)?
+                    }
+                    Some(PdfSimpleEncoding::Dictionary(encoding)) => {
+                        TrueType::parse_simple_with_names(&data, &encoding.glyph_names())?
+                    }
+                    None => TrueType::parse_simple_direct(&data)?,
+                };
+                (
+                    Program::TrueType {
+                        font,
+                        cid_to_gid: None,
+                    },
+                    gids,
+                )
             }
-            None => TrueType::parse_simple_direct(&data)?,
+            SimpleFontKind::Type1 => {
+                let (font, names) =
+                    Cff::parse_type1c(&Self::cff_data(doc, &descriptor, b"Type1C")?)?;
+                let gids = match encoding {
+                    Some(PdfSimpleEncoding::Named(encoding)) => named_type1c_gids(encoding, &names),
+                    Some(PdfSimpleEncoding::Dictionary(encoding)) => encoding.type1c_gids(&names),
+                    None => *names.builtin_gids(),
+                };
+                (Program::Cff(font), gids)
+            }
         };
-        let glyphs = font.glyph_count();
-        let program = Program::TrueType {
-            font,
-            cid_to_gid: None,
-        };
+        let glyphs = program.glyph_count();
         Ok(Self {
             glyph_matrix: Self::compute_glyph_matrix(&program),
             program,

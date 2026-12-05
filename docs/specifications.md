@@ -219,7 +219,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、一つの CIDFont を持つ Type 0 フォントと、埋め込み TrueType を持つ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType または Type1C を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)）。
 
 ### Type 0 フォント
 
@@ -281,6 +281,18 @@ PDF の対応で得たグリフ名からフォント内のグリフを選ぶ。T
 `Symbolic` が設定されていれば `Encoding` を解決せず、TrueType の `cmap` を使う。`Nonsymbolic` が設定されていても、`Encoding` が省略されていれば同じ規則を使う。`(3, 0)` を優先し、なければ `(1, 0)` を使う。どちらもなければ描画前にエラーにする。選んだサブテーブルは形式 0、4、6 を扱う（[ADR 0048](adr/0048-render-symbolic-simple-truetype-fonts.md)）。
 
 `(3, 0)` ではグリフ ID 0 以外を指すコードが、一つの上位バイト `0x00`、`0xF0`、`0xF1`、`0xF2` のいずれかにそろうことを確かめる。その値を PDF の元の 1 バイトの前に付けてからサブテーブルを引く。値が許可された範囲から外れるか、対応が複数の範囲にまたがれば、描画前にエラーにする。`(1, 0)` は元の 1 バイトで引く。選んだサブテーブルに対応がなければ、グリフ ID 0 を使う。
+
+### 単純 Type 1 フォントの Type1C
+
+`/Subtype /Type1` の `FontDescriptor` から `FontFile3 /Subtype /Type1C` を読み、CFF 1 の名前付きフォントを一つ使う。Type 2 charstring と `FontMatrix` には CIDFont と同じ輪郭の規則を適用する。Top DICT に PostScript があれば描画前にエラーにする（[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)）。
+
+CFF の `charset` は、定義済みの ISOAdobe、Expert、ExpertSubset と、フォント固有の形式 0、1、2 を扱う。`charset` の SID は、CFF の定義済みの文字列かフォントの `String INDEX` からグリフ名に変換する。グリフ数を超える範囲、文字列の欠落、グリフ名の重複は描画前にエラーにする。
+
+フォント内蔵のエンコーディングは CFF の Standard、Expert とフォント固有の形式 0、1 を扱う。内蔵の指定を省略した場合は CFF の Standard を使う。形式 0、1 はグリフ ID 1 から順にコードを割り当てる。補足エントリでは、主表でコードを割り当てたグリフを SID で参照する。不正な参照や文字コードの重複は描画前にエラーにする。
+
+PDF の `Encoding` を省略した場合はフォント内蔵の対応を使う。名前付きの `/WinAnsiEncoding`、`/MacRomanEncoding`、`/MacExpertEncoding` とエンコーディング辞書を扱う。辞書では、`BaseEncoding` が指定する名前付きの対応か、省略時は内蔵の対応に `Differences` を適用する。差分の構文は [ADR 0049](adr/0049-read-simple-truetype-encoding-dictionaries.md) と同じとする。適用後に未定義のコードや、フォントに存在しない名前にはグリフ ID 0 の `.notdef` を使う。
+
+一文字につき 1 バイトを横書きで描く。元のコードが `FirstChar` から `LastChar` までなら `Widths` で字送りを決める。その範囲外では `MissingWidth` を使い、省略時は 0 とする。値が `0x20` の元のコードに `Tw` を適用する。輪郭は同じグリフ ID を指すコードの間で共有する。
 
 ## 画像と図版
 

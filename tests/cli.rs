@@ -549,6 +549,47 @@ fn adr0049_i3_overlapping_differences_on_page_two_prevent_all_output() {
 }
 
 #[test]
+fn adr0050_i4_a_type1c_missing_a_charset_string_on_page_two_writes_no_png() {
+    let program = [
+        &[1, 0, 4, 1][..],                  // header
+        &[0, 1, 1, 1, 2, b'X'],             // Name INDEX
+        &[0, 1, 1, 1, 5, 162, 15, 165, 17], // Top DICT INDEX
+        &[0, 0, 0, 0],                      // empty String and Global Subr INDEXes
+        &[0, 1, 135],                       // charset format 0, missing SID 391
+        &[0, 2, 1, 1, 2, 3, 14, 14],        // CharStrings INDEX
+    ]
+    .concat();
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    let pdf = pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(b"BT /F1 10 Tf <41> Tj ET", ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 8 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile3 9 0 R >>".to_vec(),
+        stream(&program, "/Subtype /Type1C"),
+    ]);
+    let dir = scratch("missing-charset-string");
+    let path = write_pdf(&dir, "font.pdf", &pdf);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("SID"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
 fn adr0033_i3_an_unknown_shading_on_page_two_writes_no_png() {
     let dir = scratch("missing-shading");
     let input = write_pdf(&dir, "bad.pdf", &pdf(&["", "/Ramp sh"], "0 0 10 10"));

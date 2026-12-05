@@ -1,14 +1,16 @@
 //! The Compact Font Format (Adobe TN 5176) and Type 2 charstrings (TN 5177).
 //!
-//! v0.1 reads the CFF that Golem embeds as `FontFile3 /CIDFontType0C`: one
-//! font, CID-keyed or not, with Type 2 charstrings whose outlines it
-//! interprets without hints (docs/adr/0004).
+//! Reads one CFF font with Type 2 charstrings without hints, as
+//! `FontFile3 /CIDFontType0C` or `FontFile3 /Type1C` (ADRs 0004 and 0050).
 
 use std::collections::BTreeMap;
 
 use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
+
+mod type1c;
+pub(crate) use type1c::Type1cEncoding;
 
 fn bad(what: &str) -> Error {
     Error::new(format!("malformed CFF: {what}"))
@@ -46,7 +48,9 @@ pub fn parse_index(data: &[u8], offset: usize) -> Result<(Vec<&[u8]>, usize)> {
     if offsets[0] != 1 || offsets.windows(2).any(|w| w[0] > w[1]) {
         return Err(bad("INDEX offsets"));
     }
-    let end = base + offsets[count];
+    let end = base
+        .checked_add(offsets[count])
+        .ok_or_else(|| bad("INDEX past the end"))?;
     if end > data.len() {
         return Err(bad("INDEX past the end"));
     }
@@ -112,6 +116,10 @@ fn dict_real(data: &[u8], mut i: usize) -> Result<(Fixed, usize)> {
 
 /// A DICT (TN 5176 4): operator to operands. An escaped operator 12 x is 1200 + x.
 pub fn parse_dict(data: &[u8]) -> Result<BTreeMap<u16, Vec<Fixed>>> {
+    parse_dict_inner(data, false)
+}
+
+fn parse_dict_inner(data: &[u8], strict: bool) -> Result<BTreeMap<u16, Vec<Fixed>>> {
     let mut dict = BTreeMap::new();
     let mut operands = Vec::new();
     let mut i = 0;
@@ -126,7 +134,10 @@ pub fn parse_dict(data: &[u8]) -> Result<BTreeMap<u16, Vec<Fixed>>> {
                 } else {
                     u16::from(b0)
                 };
-                dict.insert(op, std::mem::take(&mut operands));
+                let previous = dict.insert(op, std::mem::take(&mut operands));
+                if strict && previous.is_some() {
+                    return Err(bad("duplicate DICT operator"));
+                }
                 i += 1;
             }
             28 => {
@@ -164,11 +175,23 @@ pub fn parse_dict(data: &[u8]) -> Result<BTreeMap<u16, Vec<Fixed>>> {
             _ => return Err(bad("DICT operator")),
         }
     }
+    if strict && !operands.is_empty() {
+        return Err(bad("DICT operands without an operator"));
+    }
     Ok(dict)
 }
 
 /// The SID (or the CID of a CID-keyed font) of each glyph (TN 5176 13).
 pub fn parse_charset(data: &[u8], offset: usize, glyphs: usize) -> Result<Vec<u16>> {
+    parse_charset_inner(data, offset, glyphs, false)
+}
+
+fn parse_charset_inner(
+    data: &[u8],
+    offset: usize,
+    glyphs: usize,
+    strict: bool,
+) -> Result<Vec<u16>> {
     let mut out = vec![0u16];
     match u8_at(data, offset)? {
         0 => {
@@ -187,6 +210,14 @@ pub fn parse_charset(data: &[u8], offset: usize, glyphs: usize) -> Result<Vec<u1
                     u16_at(data, i + 2)?
                 };
                 i += if format == 1 { 3 } else { 4 };
+                if strict
+                    && (usize::from(left) >= glyphs - out.len()
+                        || first.checked_add(left).is_none())
+                {
+                    return Err(bad(
+                        "charset range exceeds the remaining glyphs or SID range",
+                    ));
+                }
                 (0..=left)
                     .map_while(|k| first.checked_add(k))
                     .take(glyphs - out.len())
@@ -733,16 +764,45 @@ fn font_matrix(dict: &BTreeMap<u16, Vec<Fixed>>) -> Result<Option<crate::fixed::
 }
 
 impl Cff {
+    pub(crate) fn parse_type1c(data: &[u8]) -> Result<(Self, Type1cEncoding)> {
+        let (cff, encoding) = Self::parse_inner(data, true)?;
+        let encoding = encoding.ok_or_else(|| bad("missing Type1C encoding"))?;
+        Ok((cff, encoding))
+    }
+
     pub fn parse(data: &[u8]) -> Result<Cff> {
+        Self::parse_inner(data, false).map(|(cff, _)| cff)
+    }
+
+    fn parse_inner(data: &[u8], type1c: bool) -> Result<(Self, Option<Type1cEncoding>)> {
         let header_size = usize::from(u8_at(data, 2)?);
+        if type1c
+            && (u8_at(data, 0)? != 1 || header_size < 4 || !(1..=4).contains(&u8_at(data, 3)?))
+        {
+            return Err(bad("Type1C requires a CFF 1 header"));
+        }
         let (names, at) = parse_index(data, header_size)?;
         if names.len() != 1 {
             return Err(Error::new("unsupported CFF with more than one font"));
         }
+        if type1c && names[0].is_empty() {
+            return Err(bad("Type1C requires a font name"));
+        }
         let (tops, at) = parse_index(data, at)?;
-        let (_strings, at) = parse_index(data, at)?;
+        if type1c && tops.len() != 1 {
+            return Err(bad("Type1C requires one Top DICT"));
+        }
+        let (strings, at) = parse_index(data, at)?;
         let (global, _) = parse_index(data, at)?;
-        let top = parse_dict(tops.first().ok_or_else(|| bad("no Top DICT"))?)?;
+        let top = parse_dict_inner(tops.first().ok_or_else(|| bad("no Top DICT"))?, type1c)?;
+        if type1c {
+            if top.contains_key(&1221) {
+                return Err(Error::new("unsupported PostScript in Type1C Top DICT"));
+            }
+            if top.contains_key(&1230) || top.contains_key(&1220) {
+                return Err(bad("Type1C requires a single name-keyed font"));
+            }
+        }
         if let Some(t) = top.get(&1206).and_then(|v| v.first())
             && *t != Fixed::from_int(2)?
         {
@@ -755,6 +815,9 @@ impl Cff {
             .map(<[u8]>::to_vec)
             .collect();
         let glyphs = charstrings.len();
+        let type1c_encoding = type1c
+            .then(|| Type1cEncoding::parse(data, &top, &strings, glyphs))
+            .transpose()?;
         let thousandth = crate::fixed::Matrix::new([
             Fixed::parse(b"0.001")?,
             Fixed::ZERO,
@@ -774,7 +837,7 @@ impl Cff {
             }
         };
         let global: Vec<Vec<u8>> = global.into_iter().map(<[u8]>::to_vec).collect();
-        if top.contains_key(&1230) {
+        let cff = if top.contains_key(&1230) {
             // CID-keyed: ROS, charset, FDArray and FDSelect
             let charset_at = dict_offset(&top, 15, 0)?
                 .filter(|&o| o > 2)
@@ -805,24 +868,25 @@ impl Cff {
             if fd_select.iter().any(|&fd| usize::from(fd) >= local.len()) {
                 return Err(bad("FDSelect refers to a missing Font DICT"));
             }
-            Ok(Cff {
+            Cff {
                 charstrings,
                 global,
                 local,
                 fd_select: Some(fd_select),
                 cid_to_gid: Some(cid_to_gid),
-            })
+            }
         } else {
             check_matrix(top_matrix)?;
             let local = vec![local_subrs(data, &top)?];
-            Ok(Cff {
+            Cff {
                 charstrings,
                 global,
                 local,
                 fd_select: None,
                 cid_to_gid: None,
-            })
-        }
+            }
+        };
+        Ok((cff, type1c_encoding))
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -874,3 +938,5 @@ impl Cff {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type1c_tests;
