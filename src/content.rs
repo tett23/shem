@@ -11,7 +11,7 @@ use crate::pdf::lexer::{Lexer, Token, hex_bytes, object_from};
 use crate::pdf::{Dict, Document, Object};
 use std::borrow::Cow;
 
-/// An operator. The names of `cs`, `Tf` and `Do` are slices of the content
+/// An operator. The names of `cs`, `Tf`, `Do` and `sh` are slices of the content
 /// when they have no `#` escapes, so that reading them allocates nothing
 /// (docs/adr/0013).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +64,7 @@ pub enum Operator<'a> {
     RenderMode(i64),
     ShowText(Text<'a>),
     Do(Cow<'a, [u8]>),
+    Shade(Cow<'a, [u8]>),
     BeginMarked,
     EndMarked,
 }
@@ -270,6 +271,10 @@ fn operator<'a>(
         },
         b"Do" => match operands {
             [n] => name(n).map(|n| (Do(n), Place::Page)),
+            _ => None,
+        },
+        b"sh" => match operands {
+            [n] => name(n).map(|n| (Shade(n), Place::Page)),
             _ => None,
         },
         b"BDC" => match operands {

@@ -1,6 +1,6 @@
 # ADR 0033: Golem の線形と同心円のグラデーションを描く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

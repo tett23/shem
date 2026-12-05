@@ -37,9 +37,9 @@ v1 の範囲は、まだ決めていない。
 
 - ファイルの構造：xref のストリーム、オブジェクトのストリーム、増分更新
 - フィルタ：`LZWDecode`、`RunLengthDecode`、`ASCIIHexDecode`、`ASCII85Decode`、予測子
-- 内容のストリーム：すべての演算子（インライン画像、Type 3 のフォントの `d0` と `d1`、`s`、`b`、`b*`、`g`、`G`、`rg`、`RG`、`gs`、`sh` を含む）
+- 内容のストリーム：すべての演算子（インライン画像、Type 3 のフォントの `d0` と `d1`、`s`、`b`、`b*`、`g`、`G`、`rg`、`RG`、`gs` を含む）
 - 文字：単純なフォント（Type 1、TrueType、Type 3）、埋め込みの CMap
-- 色：DeviceRGB、ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、シェーディング
+- 色：DeviceRGB、ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、Golem の出力以外のシェーディング
 - 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState`
 - 画像：`CCITTFaxDecode`、`JBIG2Decode`、`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
 
