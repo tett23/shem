@@ -34,6 +34,8 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
+For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
+
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Status

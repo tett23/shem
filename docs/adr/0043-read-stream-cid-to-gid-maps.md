@@ -1,6 +1,6 @@
 # ADR 0043: CIDToGIDMap のストリームを読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

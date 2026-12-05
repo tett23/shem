@@ -25,8 +25,15 @@ pub enum Segment {
 
 enum Program {
     Cff(Cff),
-    TrueType(TrueType),
+    TrueType {
+        font: TrueType,
+        /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
+        cid_to_gid: Option<Vec<u8>>,
+    },
 }
+
+/// Two bytes per CID, for the full range of 16-bit CIDs (docs/adr/0043).
+const MAX_CID_MAP_BYTES: usize = 2 * (u16::MAX as usize + 1);
 
 /// Metrics of CIDs: ranges of CIDs and their values (W or W2, ISO 32000-1 9.7.4.3).
 struct Metrics {
@@ -198,16 +205,34 @@ impl Font {
                 Program::Cff(Cff::parse(&doc.stream_data(&file)?)?)
             }
             Some(b"CIDFontType2") => {
-                match doc.get(&descendant, "CIDToGIDMap")? {
-                    None => {}
-                    Some(Object::Name(n)) if n == b"Identity" => {}
+                let cid_to_gid = match doc.get(&descendant, "CIDToGIDMap")? {
+                    None => None,
+                    Some(Object::Name(n)) if n == b"Identity" => None,
+                    Some(Object::Stream(stream)) => {
+                        let bytes = doc
+                            .stream_data_with_limit(&stream, MAX_CID_MAP_BYTES)
+                            .map_err(|e| Error::new(format!("CIDToGIDMap: {e}")))?;
+                        if bytes.is_empty()
+                            || bytes.len() > MAX_CID_MAP_BYTES
+                            || !bytes.len().is_multiple_of(2)
+                        {
+                            return Err(Error::new(format!(
+                                "CIDToGIDMap has invalid length {}: expected a nonzero even length of at most {MAX_CID_MAP_BYTES} bytes",
+                                bytes.len()
+                            )));
+                        }
+                        Some(bytes)
+                    }
                     Some(other) => return Err(unsupported("CIDToGIDMap", &other)),
-                }
+                };
                 let file = match doc.get(&descriptor, "FontFile2")? {
                     Some(Object::Stream(s)) => s,
                     _ => return Err(Error::new("font program not embedded: no FontFile2")),
                 };
-                Program::TrueType(TrueType::parse(&doc.stream_data(&file)?)?)
+                Program::TrueType {
+                    font: TrueType::parse(&doc.stream_data(&file)?)?,
+                    cid_to_gid,
+                }
             }
             _ => return Err(Error::new("unsupported CIDFont Subtype")),
         };
@@ -222,7 +247,7 @@ impl Font {
         };
         let glyphs = match &program {
             Program::Cff(c) => c.glyph_count(),
-            Program::TrueType(t) => t.glyph_count(),
+            Program::TrueType { font, .. } => font.glyph_count(),
         };
         Ok(Font {
             glyph_matrix: Font::compute_glyph_matrix(&program),
@@ -252,8 +277,8 @@ impl Font {
     fn compute_glyph_matrix(program: &Program) -> Result<Matrix> {
         let s = match program {
             Program::Cff(_) => Fixed::parse(b"0.001")?,
-            Program::TrueType(t) => {
-                Fixed::ONE.checked_div(Fixed::from_int(i64::from(t.units_per_em()))?)?
+            Program::TrueType { font, .. } => {
+                Fixed::ONE.checked_div(Fixed::from_int(i64::from(font.units_per_em()))?)?
             }
         };
         Ok(Matrix::new([
@@ -270,7 +295,19 @@ impl Font {
     fn gid(&self, cid: u16) -> Result<u16> {
         match &self.program {
             Program::Cff(c) => c.gid(cid),
-            Program::TrueType(_) => Ok(cid),
+            Program::TrueType {
+                cid_to_gid: None, ..
+            } => Ok(cid),
+            Program::TrueType {
+                cid_to_gid: Some(map),
+                ..
+            } => {
+                let offset = 2 * usize::from(cid);
+                let pair = map
+                    .get(offset..offset + 2)
+                    .ok_or_else(|| Error::new(format!("CIDToGIDMap has no entry for CID {cid}")))?;
+                Ok(u16::from_be_bytes([pair[0], pair[1]]))
+            }
         }
     }
 
@@ -298,7 +335,7 @@ impl Font {
         match self.outlines.get(usize::from(gid)) {
             Some(cell) => cell
                 .get_or_init(|| {
-                    self.interpret_outline_into(cid, buffer)
+                    self.interpret_glyph_into(gid, buffer)
                         .map(|()| (Arc::from(buffer.as_slice()), extent(buffer)))
                 })
                 .clone(),
@@ -309,18 +346,18 @@ impl Font {
     /// The outline of the glyph of a CID, interpreted now, without the cache.
     pub fn interpret_outline(&self, cid: u16) -> Result<Vec<Segment>> {
         let mut out = Vec::new();
-        self.interpret_outline_into(cid, &mut out)?;
+        self.interpret_glyph_into(self.gid(cid)?, &mut out)?;
         Ok(out)
     }
 
-    /// [`Font::interpret_outline`] into `out`, which is cleared first.
-    fn interpret_outline_into(&self, cid: u16, out: &mut Vec<Segment>) -> Result<()> {
+    /// Interprets a glyph by GID into `out`, which is cleared first.
+    fn interpret_glyph_into(&self, gid: u16, out: &mut Vec<Segment>) -> Result<()> {
         self.interpretations.fetch_add(1, Ordering::Relaxed);
         match &self.program {
-            Program::Cff(c) => c.outline_into(c.gid(cid)?, out),
-            Program::TrueType(t) => {
+            Program::Cff(c) => c.outline_into(gid, out),
+            Program::TrueType { font, .. } => {
                 out.clear();
-                out.extend(t.outline(cid)?);
+                out.extend(font.outline(gid)?);
                 Ok(())
             }
         }

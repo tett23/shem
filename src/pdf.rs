@@ -406,9 +406,12 @@ impl Document {
 
     /// The decoded bytes of a PDF stream.
     pub fn stream_data(&self, stream: &Stream) -> Result<Vec<u8>> {
-        filter::decode_with(&stream.dict, &stream.data, MAX_STREAM_BYTES, |o| {
-            self.resolve(o)
-        })
+        self.stream_data_with_limit(stream, MAX_STREAM_BYTES)
+    }
+
+    /// Decodes a stream with a bound on the last filter's output.
+    pub(crate) fn stream_data_with_limit(&self, stream: &Stream, limit: usize) -> Result<Vec<u8>> {
+        filter::decode_with(&stream.dict, &stream.data, limit, |o| self.resolve(o))
     }
 
     /// The pages in order (ISO 32000-1 7.7.3).

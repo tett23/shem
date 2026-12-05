@@ -370,6 +370,56 @@ fn adr0040_i3_leaving_a_text_clip_mode_stops_before_writing() {
 }
 
 #[test]
+fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
+    use shem::pdf::{Document, Object};
+
+    let sample = std::fs::read(fixture("truetype")).unwrap();
+    let source = Document::parse(&sample).unwrap();
+    // Object 10 in this fixture holds the embedded Source Serif TrueType.
+    let Object::Stream(program) = source.load(10).unwrap() else {
+        panic!("missing TrueType program in the fixture");
+    };
+    let program = source.stream_data(&program).unwrap();
+    let stream = |data: &[u8]| {
+        let mut bytes = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    for (name, map, diagnostic) in [
+        ("missing", &[0, 0][..], "CIDToGIDMap has no entry for CID 1"),
+        (
+            "out-of-range",
+            &[0, 0, 0xff, 0xff][..],
+            "glyph 65535 is not in the font",
+        ),
+    ] {
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+            stream(b"0 0 10 10 re f"),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+            stream(b"BT /F1 10 Tf 1 0 0 1 5 5 Tm <0001> Tj ET"),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [8 0 R] >>".to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 9 0 R /CIDToGIDMap 11 0 R >>".to_vec(),
+            b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 10 0 R >>".to_vec(),
+            stream(&program),
+            stream(map),
+        ];
+        let dir = scratch(name);
+        let pathname = write_pdf(&dir, "map.pdf", &pdf_of_byte_objects(&objects));
+        let (code, _, error) = shem(&["render", "--dpi", "72", &pathname, dir.to_str().unwrap()]);
+        assert_eq!(code, 1);
+        assert!(
+            error.contains("page 2:") && error.contains(diagnostic),
+            "{error}"
+        );
+        assert_eq!(files(&dir), ["map.pdf"]);
+    }
+}
+
+#[test]
 fn adr0033_i3_an_unknown_shading_on_page_two_writes_no_png() {
     let dir = scratch("missing-shading");
     let input = write_pdf(&dir, "bad.pdf", &pdf(&["", "/Ramp sh"], "0 0 10 10"));

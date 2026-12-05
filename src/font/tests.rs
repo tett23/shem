@@ -46,7 +46,7 @@ impl Default for Text<'_> {
     }
 }
 
-fn text_pdf(t: &Text, content: &str) -> Vec<u8> {
+fn text_objects(t: &Text, content: &str) -> Vec<Vec<u8>> {
     let program = t.program.clone().unwrap_or_default();
     let mut stream = format!("<< /Length {} >>\nstream\n", program.len()).into_bytes();
     stream.extend(&program);
@@ -61,7 +61,7 @@ fn text_pdf(t: &Text, content: &str) -> Vec<u8> {
     } else {
         String::new()
     };
-    let objects: Vec<Vec<u8>> = vec![
+    vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
@@ -74,8 +74,11 @@ fn text_pdf(t: &Text, content: &str) -> Vec<u8> {
         .into_bytes(),
         format!("<< /Type /FontDescriptor /FontName /X /Flags 4 {file} {} >>", t.descriptor_extra).into_bytes(),
         stream,
-    ];
-    build_pdf_bytes(&objects, "")
+    ]
+}
+
+fn text_pdf(t: &Text, content: &str) -> Vec<u8> {
+    build_pdf_bytes(&text_objects(t, content), "")
 }
 
 fn render(t: &Text, content: &str) -> Result<Canvas> {
@@ -324,6 +327,188 @@ fn what_v0_1_does_not_read() {
         ..Text::default()
     };
     assert!(e(&opentype, draw).contains("FontFile3"));
+}
+
+fn stream(options: &str, data: &[u8]) -> Vec<u8> {
+    let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+    bytes.extend(data);
+    bytes.extend(b"\nendstream");
+    bytes
+}
+
+fn cid_map_objects(t: &Text, content: &str, options: &str, mapping: &[u8]) -> Vec<Vec<u8>> {
+    let mut objects = text_objects(t, content);
+    objects.push(stream(options, mapping));
+    objects
+}
+
+fn draw_objects(objects: &[Vec<u8>]) -> Result<Canvas> {
+    let data = build_pdf_bytes(objects, "");
+    let doc = Document::parse(&data)?;
+    render_page(&doc, &doc.pages()?[0], 72)
+}
+
+#[test]
+fn adr0043_i1_i2_a1_the_cid_selects_metrics_and_the_gid_selects_an_outline() {
+    let mut glyphs = vec![Vec::new(); 259];
+    glyphs[258] = simple(&[&[
+        (0, 0, true),
+        (1000, 0, true),
+        (1000, 1000, true),
+        (0, 1000, true),
+    ]]);
+    let program = font(&glyphs, false, 1000);
+    let t = Text {
+        cidfont_extra: "/CIDToGIDMap 9 0 R /W [1 [1200 1700]] /W2 [1 [-1100 200 400 -1300 600 800]]",
+        program: Some(program.clone()),
+        ..Text::default()
+    };
+    let map = [0, 0, 1, 2, 1, 2];
+    let horizontal = cid_map_objects(
+        &t,
+        "BT /F1 10 Tf 1 0 0 1 1 1 Tm <000100020001> Tj ET",
+        "",
+        &map,
+    );
+    let expected = render(
+        &Text::default(),
+        "1 1 10 10 re f 13 1 10 10 re f 30 1 10 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&horizontal).unwrap(), expected);
+
+    let vertical = cid_map_objects(
+        &Text {
+            encoding: "/Identity-V",
+            program: Some(program),
+            ..t
+        },
+        "BT /F1 10 Tf 1 0 0 1 20 34 Tm <000100020001> Tj ET",
+        "",
+        &map,
+    );
+    let expected = render(
+        &Text::default(),
+        "18 30 10 10 re f 14 15 10 10 re f 18 6 10 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&vertical).unwrap(), expected);
+
+    let data = build_pdf_bytes(&horizontal, "");
+    let doc = Document::parse(&data).unwrap();
+    let font = super::Font::load(&doc, &doc.load(5).unwrap()).unwrap();
+    let first = font.outline(1).unwrap();
+    let second = font.outline(2).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(font.interpretations(), 1);
+    assert_eq!(font.interpret_outline(2).unwrap(), first.as_ref());
+}
+
+#[test]
+fn adr0043_i1_i3_map_checks_decoded_length_and_supports_filter_chains() {
+    use std::fmt::Write;
+
+    let t = Text {
+        cidfont_extra: "/CIDToGIDMap 9 0 R",
+        ..Text::default()
+    };
+    let encoded = |bytes: &[u8]| {
+        let mut hex = String::new();
+        for byte in crate::png::zlib(bytes) {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        hex.push('>');
+        hex.into_bytes()
+    };
+    let content = "BT /F1 10 Tf 1 0 0 1 5 5 Tm <FFFF> Tj ET";
+    let mut max_map = vec![0; 131_072];
+    max_map[131_071] = 1;
+    let expected = render(&Text::default(), "5 5 10 10 re f").unwrap();
+    for (options, bytes) in [
+        ("", max_map.clone()),
+        ("/Filter /FlateDecode", crate::png::zlib(&max_map)),
+        ("/Filter [/ASCIIHexDecode /FlateDecode]", encoded(&max_map)),
+    ] {
+        assert_eq!(
+            draw_objects(&cid_map_objects(&t, content, options, &bytes)).unwrap(),
+            expected
+        );
+    }
+
+    for invalid in [vec![], vec![0, 0, 0], vec![0; 131_074]] {
+        for (options, bytes) in [
+            ("", invalid.clone()),
+            ("/Filter /FlateDecode", crate::png::zlib(&invalid)),
+            ("/Filter [/ASCIIHexDecode /FlateDecode]", encoded(&invalid)),
+        ] {
+            let error =
+                draw_objects(&cid_map_objects(&t, "BT /F1 10 Tf ET", options, &bytes)).unwrap_err();
+            assert!(error.message().contains("CIDToGIDMap"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn adr0043_i1_i3_explicit_gid_zero_and_unused_out_of_range_entries() {
+    let mut glyphs = vec![Vec::new(), Vec::new()];
+    glyphs[0] = simple(&[&[
+        (0, 0, true),
+        (1000, 0, true),
+        (1000, 1000, true),
+        (0, 1000, true),
+    ]]);
+    let t = Text {
+        cidfont_extra: "/CIDToGIDMap 9 0 R",
+        program: Some(font(&glyphs, false, 1000)),
+        ..Text::default()
+    };
+    let map = [0, 0, 0, 0, 0xff, 0xff];
+    let content = |cid| format!("BT /F1 10 Tf 1 0 0 1 5 5 Tm <{cid:04x}> Tj ET");
+    let actual = draw_objects(&cid_map_objects(&t, &content(1), "", &map)).unwrap();
+    assert_eq!(actual, render(&Text::default(), "5 5 10 10 re f").unwrap());
+    let invalid_gid = draw_objects(&cid_map_objects(&t, &content(2), "", &map)).unwrap_err();
+    assert!(
+        invalid_gid.message().contains("glyph 65535"),
+        "{invalid_gid}"
+    );
+    let missing = draw_objects(&cid_map_objects(&t, &content(3), "", &map)).unwrap_err();
+    assert!(
+        missing
+            .message()
+            .contains("CIDToGIDMap has no entry for CID 3"),
+        "{missing}"
+    );
+}
+
+#[test]
+fn adr0043_i4_identity_map_and_an_omitted_map_give_the_same_image() {
+    let content = "BT /F1 10 Tf 1 0 0 1 5 5 Tm <00010001> Tj ET";
+    let identity = Text {
+        cidfont_extra: "/W [1 [500]] /CIDToGIDMap /Identity",
+        ..Text::default()
+    };
+    assert_eq!(
+        render(&identity, content).unwrap(),
+        render(&Text::default(), content).unwrap()
+    );
+}
+
+#[test]
+fn adr0043_a2_a_form_uses_its_local_fonts_cid_map() {
+    let t = Text {
+        cidfont_extra: "/CIDToGIDMap 9 0 R",
+        ..Text::default()
+    };
+    let text = "BT /F1 10 Tf 1 0 0 1 5 5 Tm <0002> Tj ET";
+    let map = [0, 0, 0, 0, 0, 1];
+    let direct = cid_map_objects(&t, text, "", &map);
+    let mut form = cid_map_objects(&t, "/X1 Do", "", &map);
+    form[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /X1 10 0 R >> >> /Contents 4 0 R >>".to_vec();
+    form.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+        text.as_bytes(),
+    ));
+    assert_eq!(draw_objects(&form).unwrap(), draw_objects(&direct).unwrap());
 }
 
 #[test]

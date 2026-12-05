@@ -224,7 +224,9 @@ CTM が特異なら資源を検査して描画を省く。
 - `Encoding` は `/Identity-H` か `/Identity-V` の名前に限る。文字列は 2 バイトずつの CID とし、長さが奇数ならエラーにする。
 - `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
 - Type 2 charstring は、パスの演算子、`endchar`、サブルーチンの呼び出し、ヒントの演算子（数えるだけ）を解釈する。算術と記憶の演算子、`random`、`seac` の形の `endchar` はエラーにする。スタックは 48、呼び出しの深さは 10 までとする。
-- `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読み、CID をグリフ ID とする。`CIDToGIDMap` は `/Identity` か省略だけを認める。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
+- `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
+- `CIDToGIDMap` を省略するか `/Identity` を指定すると、CID をそのままグリフ ID にする。ストリームの場合は、復号した先頭から CID 0、1、2 の順に 2 バイトのビッグエンディアン整数を読み、グリフ ID にする。復号後の長さは正の偶数で 131,072 バイトまでとする。使う CID の項目が欠けるか、対応するグリフ ID が埋め込みフォントのグリフ数以上なら、描画前にエラーにする（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)）。
+- グリフ ID で選んだ輪郭は、同じグリフ ID を指す CID の間で共有する。横書きの幅と縦書きの位置ベクトル、字送りは各 CID の値を使う（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)）。
 - 文字の描画の行列は `Trm = [Tfs·Th 0 0 Tfs 0 Ts] × Tm × CTM` とする。縦組みでは、グリフを位置ベクトル `v` だけ戻して置く。`v` は `W2` か、`DW2`（既定は `[880 −1000]`）の `vy` と `W`（既定は `DW`、1000）の半分の `vx` とする。
 - `BT` はテキスト行列と行頭の行列を初期化し、`Tm` は両方を置き換える。`Td` は行頭から移動して両方を更新する。`TD` は第 2 被演算子の符号を反転した値を行送りに設定してから同じ移動をする。`T*` は行送りの符号を反転した値だけ、行頭から y 方向に移動する。現在位置を進める字送りは行頭を変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `Tc`、`Tw`、`TL`、`Ts` はそれぞれ字間、単語間、行送り、浮かし量を設定する。初期値は 0 で、グラフィックス状態に含める。`Tc` は横書きと縦書きの字送りに加え、横書きでは `Tz` の倍率も掛ける。`Ts` は描画位置にだけ加える。`Tw` は 1 バイトの文字コード 32 用のため、2 バイトの Identity-H と Identity-V の字送りは変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。

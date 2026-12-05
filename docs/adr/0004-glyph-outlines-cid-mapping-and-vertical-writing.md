@@ -1,6 +1,6 @@
 # ADR 0004: 文字のアウトラインの取得、CID の写像、縦組み
 
-Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、描画行列、字送り、描画モード"},{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form 内の文字で使うフォント"}]
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の状態、描画行列、字送り、描画モード"},{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form 内の文字で使うフォント"},{"by":["docs/adr/0043-read-stream-cid-to-gid-maps.md"],"part":"ストリーム形式の CIDToGIDMap と TrueType のグリフ選択"}]
 
 ## 文脈
 
