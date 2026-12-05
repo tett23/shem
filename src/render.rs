@@ -276,7 +276,7 @@ struct GraphicsState {
     h_scale: Fixed,
     render_mode: i64,
     character_spacing: Fixed,
-    // Kept in the text state; Identity-H and Identity-V have no single-byte codes.
+    // Applies to a single-byte code 32, independently of its mapped CID.
     word_spacing: Fixed,
     leading: Fixed,
     rise: Fixed,
@@ -741,7 +741,6 @@ impl Renderer<'_> {
         Ok(font)
     }
 
-    /// Shows a string: each two bytes are a CID (Identity-H and Identity-V).
     fn text_matrices(&mut self) -> &mut TextMatrices {
         self.text
             .as_mut()
@@ -782,12 +781,9 @@ impl Renderer<'_> {
     }
 
     fn show_text_with_font(&mut self, s: &Text, font: &Font) -> Result<()> {
-        if !s.bytes().count().is_multiple_of(2) {
-            return Err(Error::new("a string of odd length for a two-byte encoding"));
-        }
-        let mut bytes = s.bytes();
-        std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
-            .try_for_each(|cid| self.show_glyph(font, cid))
+        font.for_each_character(s.bytes(), |cid, word_space| {
+            self.show_glyph(font, cid, word_space)
+        })
     }
 
     fn show_text_array(&mut self, items: &[TextItem<'_>]) -> Result<()> {
@@ -809,7 +805,7 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    fn show_glyph(&mut self, font: &Font, cid: u16) -> Result<()> {
+    fn show_glyph(&mut self, font: &Font, cid: u16, word_space: bool) -> Result<()> {
         let size = self.state.font_size;
         let scale = Matrix::new([
             size.checked_mul(self.state.h_scale)?,
@@ -833,9 +829,12 @@ impl Renderer<'_> {
         } else {
             (Matrix::IDENTITY, font.width(cid))
         };
-        let advance = thousandth(width)?
+        let mut advance = thousandth(width)?
             .checked_mul(size)?
             .checked_add(self.state.character_spacing)?;
+        if word_space {
+            advance = advance.checked_add(self.state.word_spacing)?;
+        }
         let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
         let glyph_to_device = glyph_to_text.concat(&text_to_device)?;
         let clipping = self.state.render_mode >= 4;

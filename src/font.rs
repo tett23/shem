@@ -2,6 +2,7 @@
 //! glyphs (docs/adr/0004).
 
 pub mod cff;
+mod cmap;
 pub mod truetype;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
+use cmap::{CMap, Code};
 use truetype::TrueType;
 
 /// A segment of a glyph's outline, in glyph units.
@@ -147,6 +149,7 @@ pub struct Font {
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
+    cmap: Option<CMap>,
     glyph_matrix: Result<Matrix>,
     widths: Metrics,
     default_width: Fixed,
@@ -174,9 +177,10 @@ impl Font {
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
-        let vertical = match doc.get(&font, "Encoding")? {
-            Some(Object::Name(n)) if n == b"Identity-H" => false,
-            Some(Object::Name(n)) if n == b"Identity-V" => true,
+        let (vertical, cmap_stream) = match doc.get(&font, "Encoding")? {
+            Some(Object::Name(n)) if n == b"Identity-H" => (false, None),
+            Some(Object::Name(n)) if n == b"Identity-V" => (true, None),
+            Some(Object::Stream(stream)) => (false, Some(stream)),
             Some(other) => return Err(unsupported("Encoding", &other)),
             None => return Err(Error::new("a Type 0 font without an Encoding")),
         };
@@ -184,6 +188,10 @@ impl Font {
             Some(Object::Array(a)) if a.len() == 1 => dict_of(doc, &a[0], "the CIDFont")?,
             _ => return Err(Error::new("DescendantFonts is not an array of one CIDFont")),
         };
+        let cmap = cmap_stream
+            .as_ref()
+            .map(|stream| CMap::load(doc, stream, &descendant))
+            .transpose()?;
         let descriptor = doc
             .get_dict(&descendant, "FontDescriptor")?
             .ok_or_else(|| Error::new("a CIDFont without a FontDescriptor"))?;
@@ -254,7 +262,8 @@ impl Font {
             program,
             outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
             interpretations: AtomicUsize::new(0),
-            vertical,
+            vertical: cmap.as_ref().map_or(vertical, CMap::is_vertical),
+            cmap,
             widths: Metrics::load(doc, doc.get(&descendant, "W")?, 1)?,
             default_width,
             vertical_metrics: Metrics::load(doc, doc.get(&descendant, "W2")?, 3)?,
@@ -264,6 +273,62 @@ impl Font {
 
     pub fn is_vertical(&self) -> bool {
         self.vertical
+    }
+
+    /// Shows each complete character code from one PDF string.
+    pub(crate) fn for_each_character(
+        &self,
+        mut bytes: impl Iterator<Item = u8> + Clone,
+        mut show: impl FnMut(u16, bool) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(cmap) = &self.cmap {
+            while let Some(code) = cmap.decode_next(&mut bytes)? {
+                show(self.embedded_cid(&code)?, code.word_space)?;
+            }
+            return Ok(());
+        }
+        if !bytes.clone().count().is_multiple_of(2) {
+            return Err(Error::new("a string of odd length for a two-byte encoding"));
+        }
+        std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
+            .try_for_each(|cid| show(cid, false))
+    }
+
+    fn embedded_cid(&self, code: &Code) -> Result<u16> {
+        for cid in [code.cid, code.notdef, Some(0)].into_iter().flatten() {
+            if self.has_glyph_for_embedded_cid(cid)? {
+                return Ok(cid);
+            }
+        }
+        Err(Error::new("embedded CMap has no glyph for CID 0"))
+    }
+
+    fn has_glyph_for_embedded_cid(&self, cid: u16) -> Result<bool> {
+        match &self.program {
+            Program::Cff(cff) => Ok(cff
+                .mapped_gid(cid)
+                .is_some_and(|gid| usize::from(gid) < cff.glyph_count())),
+            Program::TrueType {
+                font,
+                cid_to_gid: None,
+            } => Ok(usize::from(cid) < font.glyph_count()),
+            Program::TrueType {
+                font,
+                cid_to_gid: Some(map),
+            } => match Self::mapped_gid(map, cid) {
+                Some(gid) if usize::from(gid) >= font.glyph_count() => {
+                    Err(Error::new(format!("glyph {gid} is not in the font")))
+                }
+                Some(_) => Ok(true),
+                None => Ok(false),
+            },
+        }
+    }
+
+    fn mapped_gid(map: &[u8], cid: u16) -> Option<u16> {
+        let offset = 2 * usize::from(cid);
+        let pair = map.get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([pair[0], pair[1]]))
     }
 
     /// The matrix from glyph space to text space: the FontMatrix of a CFF
@@ -301,13 +366,8 @@ impl Font {
             Program::TrueType {
                 cid_to_gid: Some(map),
                 ..
-            } => {
-                let offset = 2 * usize::from(cid);
-                let pair = map
-                    .get(offset..offset + 2)
-                    .ok_or_else(|| Error::new(format!("CIDToGIDMap has no entry for CID {cid}")))?;
-                Ok(u16::from_be_bytes([pair[0], pair[1]]))
-            }
+            } => Self::mapped_gid(map, cid)
+                .ok_or_else(|| Error::new(format!("CIDToGIDMap has no entry for CID {cid}"))),
         }
     }
 

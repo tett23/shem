@@ -1,6 +1,6 @@
 # ADR 0043: CIDToGIDMap のストリームを読む
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0044-read-embedded-cid-cmaps.md"],"part":"埋め込み CMap で使用する CID の対応がない場合"}]
 
 ## 文脈
 

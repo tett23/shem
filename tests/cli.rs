@@ -369,8 +369,13 @@ fn adr0040_i3_leaving_a_text_clip_mode_stops_before_writing() {
     assert!(files(&out).is_empty());
 }
 
-#[test]
-fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
+fn pdf_with_truetype_on_page_two(
+    encoding: &str,
+    cid_map: &str,
+    text: &str,
+    extra_stream_options: &str,
+    extra_stream_data: &[u8],
+) -> Vec<u8> {
     use shem::pdf::{Document, Object};
 
     let sample = std::fs::read(fixture("truetype")).unwrap();
@@ -380,12 +385,29 @@ fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
         panic!("missing TrueType program in the fixture");
     };
     let program = source.stream_data(&program).unwrap();
-    let stream = |data: &[u8]| {
-        let mut bytes = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
         bytes.extend_from_slice(data);
         bytes.extend(b"\nendstream");
         bytes
     };
+    pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(format!("BT /F1 10 Tf 1 0 0 1 5 5 Tm {text} Tj ET").as_bytes(), ""),
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} /DescendantFonts [8 0 R] >>").into_bytes(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 9 0 R /CIDToGIDMap {cid_map} >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 10 0 R >>".to_vec(),
+        stream(&program, ""),
+        stream(extra_stream_data, extra_stream_options),
+    ])
+}
+
+#[test]
+fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
     for (name, map, diagnostic) in [
         ("missing", &[0, 0][..], "CIDToGIDMap has no entry for CID 1"),
         (
@@ -394,21 +416,9 @@ fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
             "glyph 65535 is not in the font",
         ),
     ] {
-        let objects = [
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
-            stream(b"0 0 10 10 re f"),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
-            stream(b"BT /F1 10 Tf 1 0 0 1 5 5 Tm <0001> Tj ET"),
-            b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [8 0 R] >>".to_vec(),
-            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 9 0 R /CIDToGIDMap 11 0 R >>".to_vec(),
-            b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 10 0 R >>".to_vec(),
-            stream(&program),
-            stream(map),
-        ];
+        let pdf = pdf_with_truetype_on_page_two("/Identity-H", "11 0 R", "<0001>", "", map);
         let dir = scratch(name);
-        let pathname = write_pdf(&dir, "map.pdf", &pdf_of_byte_objects(&objects));
+        let pathname = write_pdf(&dir, "map.pdf", &pdf);
         let (code, _, error) = shem(&["render", "--dpi", "72", &pathname, dir.to_str().unwrap()]);
         assert_eq!(code, 1);
         assert!(
@@ -417,6 +427,31 @@ fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
         );
         assert_eq!(files(&dir), ["map.pdf"]);
     }
+}
+
+#[test]
+fn adr0044_i4_a_malformed_cmap_on_page_two_prevents_all_output() {
+    let data = pdf_with_truetype_on_page_two(
+        "11 0 R",
+        "/Identity",
+        "<41>",
+        "/Type /CMap /CMapName /Example /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+        b"begincmap /CMapName /Example def \
+          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
+          1 begincodespacerange <00> <7f> endcodespacerange \
+          2 begincidchar <41> 1 endcidchar endcmap",
+    );
+    let dir = scratch("malformed-embedded-cmap");
+    let path = write_pdf(&dir, "cmap.pdf", &data);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("CMap") && error.contains("endcidchar"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
 }
 
 #[test]

@@ -836,16 +836,21 @@ impl Cff {
     /// The glyph ID of a CID: by the charset in a CID-keyed font, the CID
     /// itself otherwise (ISO 32000-1 9.7.4.2).
     pub fn gid(&self, cid: u16) -> Result<u16> {
-        let gid = match &self.cid_to_gid {
-            Some(map) => *map
-                .get(&cid)
-                .ok_or_else(|| Error::new(format!("CID {cid} is not in the charset")))?,
-            None => cid,
-        };
+        let gid = self
+            .mapped_gid(cid)
+            .ok_or_else(|| Error::new(format!("CID {cid} is not in the charset")))?;
         if usize::from(gid) >= self.glyph_count() {
             return Err(Error::new(format!("glyph {gid} is not in the font")));
         }
         Ok(gid)
+    }
+
+    /// The GID assigned by the charset or identity mapping.
+    pub(super) fn mapped_gid(&self, cid: u16) -> Option<u16> {
+        match &self.cid_to_gid {
+            Some(map) => map.get(&cid).copied(),
+            None => Some(cid),
+        }
     }
 
     /// The outline of a glyph, in units of the FontMatrix (1/1000 em).

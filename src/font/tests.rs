@@ -511,6 +511,119 @@ fn adr0043_a2_a_form_uses_its_local_fonts_cid_map() {
     assert_eq!(draw_objects(&form).unwrap(), draw_objects(&direct).unwrap());
 }
 
+fn embedded_cmap(vertical: bool, mappings: &str) -> Vec<u8> {
+    let mode = u8::from(vertical);
+    let system = "/Registry (Adobe) /Ordering (Identity) /Supplement 0";
+    let body = format!(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo 3 dict dup begin\n/Registry (Adobe) def\n\
+         /Ordering (Identity) def\n/Supplement 0 def\nend def\n\
+         /CMapName /Test def\n/CMapType 1 def\n/WMode {mode} def\n\
+         2 begincodespacerange\n<00> <7F>\n<8100> <81FF>\nendcodespacerange\n\
+         {mappings}\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+    );
+    stream(
+        &format!("/Type /CMap /CMapName /Test /CIDSystemInfo << {system} >> /WMode {mode}"),
+        body.as_bytes(),
+    )
+}
+
+#[test]
+fn adr0044_a1_i3_word_spacing_uses_the_original_code_in_both_writing_modes() {
+    let text = Text {
+        encoding: "9 0 R",
+        cidfont_extra: "/W [1 [1400]] /W2 [1 [-1500 0 0]]",
+        ..Text::default()
+    };
+    for (vertical, content, rectangles) in [
+        (
+            false,
+            "BT /F1 10 Tf 50 Tz 4 Tw 1 0 0 1 2 2 Tm <20812020> Tj ET",
+            "2 2 5 10 re f 11 2 5 10 re f 18 2 5 10 re f",
+        ),
+        (
+            true,
+            "BT /F1 10 Tf 4 Tw 1 0 0 1 2 26 Tm <20812020> Tj ET",
+            "2 26 10 10 re f 2 15 10 10 re f 2 0 10 10 re f",
+        ),
+    ] {
+        let mut objects = text_objects(&text, content);
+        objects.push(embedded_cmap(
+            vertical,
+            "2 begincidchar\n<20> 1\n<8120> 1\nendcidchar",
+        ));
+        let expected = render(&Text::default(), rectangles).unwrap();
+        assert_eq!(draw_objects(&objects).unwrap(), expected);
+    }
+}
+
+#[test]
+fn adr0044_i2_fallback_uses_the_selected_cid_and_rejects_explicit_invalid_gids() {
+    let glyphs = [
+        simple(&[&[
+            (0, 0, true),
+            (500, 0, true),
+            (500, 1000, true),
+            (0, 1000, true),
+        ]]),
+        simple(&[&[
+            (0, 0, true),
+            (1000, 0, true),
+            (1000, 1000, true),
+            (0, 1000, true),
+        ]]),
+    ];
+    let text = Text {
+        encoding: "9 0 R",
+        cidfont_extra: "/CIDToGIDMap 10 0 R /W [0 [1600 1200 800]]",
+        program: Some(font(&glyphs, false, 1000)),
+        ..Text::default()
+    };
+    let test_objects = |codes| {
+        let content = format!("BT /F1 10 Tf 1 0 0 1 1 1 Tm <{codes}> Tj ET");
+        let mut objects = text_objects(&text, &content);
+        objects.push(embedded_cmap(
+            false,
+            "4 begincidchar\n<21> 1\n<21> 2\n<22> 4\n<24> 3\nendcidchar\n\
+             4 beginnotdefchar\n<21> 1\n<22> 0\n<22> 1\n<23> 5\nendnotdefchar",
+        ));
+        objects.push(stream("", &[0, 0, 0, 1, 0, 0, 0, 10]));
+        objects
+    };
+    let expected = render(
+        &Text::default(),
+        "1 1 5 10 re f 9 1 10 10 re f 21 1 5 10 re f 37 1 5 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&test_objects("21222325")).unwrap(), expected);
+    let error = draw_objects(&test_objects("24")).unwrap_err();
+    assert!(error.message().contains("glyph 10"), "{error}");
+}
+
+#[test]
+fn adr0044_i1_i4_a2_form_text_decodes_each_tj_string_independently() {
+    let text = Text {
+        encoding: "9 0 R",
+        ..Text::default()
+    };
+    let content = "BT /F1 10 Tf 1 0 0 1 5 5 Tm [<8120> -1000 <20>] TJ ET";
+    let mut form = text_objects(&text, "/X1 Do");
+    form[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /X1 10 0 R >> >> /Contents 4 0 R >>".to_vec();
+    form.push(embedded_cmap(
+        false,
+        "2 begincidchar\n<20> 1\n<8120> 1\nendcidchar",
+    ));
+    let form_dict =
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>";
+    form.push(stream(form_dict, content.as_bytes()));
+    let expected = render(&Text::default(), "5 5 10 10 re f 20 5 10 10 re f").unwrap();
+    assert_eq!(draw_objects(&form).unwrap(), expected);
+    form[9] = stream(form_dict, content.replace("<8120>", "<81> <20>").as_bytes());
+    let error = draw_objects(&form).unwrap_err();
+    assert_eq!(error.object(), Some(10), "{error}");
+    assert!(error.message().contains("incomplete CMap code"), "{error}");
+}
+
 #[test]
 fn metrics_find_the_first_range_of_a_cid() {
     // docs/adr/0014: sorted ranges are searched by bisection, others in
