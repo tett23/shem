@@ -1,6 +1,6 @@
 # ADR 0047: 名前付き Encoding の単純 TrueType フォントを描く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
