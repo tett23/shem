@@ -455,6 +455,30 @@ fn adr0044_i4_a_malformed_cmap_on_page_two_prevents_all_output() {
 }
 
 #[test]
+fn adr0045_i4_a_cmap_cycle_on_page_two_prevents_all_output() {
+    let data = pdf_with_truetype_on_page_two(
+        "11 0 R",
+        "/Identity",
+        "<0001>",
+        "/Type /CMap /CMapName /Example /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /UseCMap 11 0 R",
+        b"begincmap /CMapName /Example def \
+          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
+          /Example usecmap endcmap",
+    );
+    let dir = scratch("cyclic-embedded-cmap");
+    let path = write_pdf(&dir, "cmap.pdf", &data);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("cycle in CMap UseCMap chain"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
 fn adr0033_i3_an_unknown_shading_on_page_two_writes_no_png() {
     let dir = scratch("missing-shading");
     let input = write_pdf(&dir, "bad.pdf", &pdf(&["", "/Ramp sh"], "0 0 10 10"));

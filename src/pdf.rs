@@ -108,7 +108,7 @@ pub fn parse_object_bytes(s: &[u8]) -> Result<Object> {
 }
 
 /// A stream inflates to at most this many bytes (docs/adr/0021).
-const MAX_STREAM_BYTES: usize = 1 << 26;
+pub(crate) const MAX_STREAM_BYTES: usize = 1 << 26;
 
 /// The page tree has at most this many levels, the root being the first
 /// (docs/adr/0021).
@@ -221,16 +221,17 @@ impl Document {
 
     /// The current object `num`, without following the reference it may contain.
     pub fn load(&self, num: u32) -> Result<Object> {
-        self.load_nested(num, &mut Vec::new(), false, false)
+        self.load_nested(num, &mut Vec::new(), None, false)
+            .map(|(object, _)| object)
     }
 
     fn load_nested(
         &self,
         num: u32,
         chain: &mut Vec<u32>,
-        follow: bool,
+        reference: Option<Ref>,
         uncompressed: bool,
-    ) -> Result<Object> {
+    ) -> Result<(Object, Option<Ref>)> {
         if chain.contains(&num) {
             return Err(Error::new("cycle in indirect references").at_object(num));
         }
@@ -239,8 +240,10 @@ impl Document {
         }
         chain.push(num);
         let result = self.read_object(num, chain).and_then(|obj| match obj {
-            Object::Ref(reference) if follow => self.resolve_ref(reference, chain, uncompressed),
-            other => Ok(other),
+            Object::Ref(next) if reference.is_some() => {
+                self.resolve_referenced(next, chain, uncompressed)
+            }
+            other => Ok((other, reference)),
         });
         chain.pop();
         result.map_err(|e| e.at_object(num))
@@ -331,6 +334,16 @@ impl Document {
     }
 
     fn resolve_ref(&self, r: Ref, chain: &mut Vec<u32>, uncompressed: bool) -> Result<Object> {
+        self.resolve_referenced(r, chain, uncompressed)
+            .map(|(object, _)| object)
+    }
+
+    fn resolve_referenced(
+        &self,
+        r: Ref,
+        chain: &mut Vec<u32>,
+        uncompressed: bool,
+    ) -> Result<(Object, Option<Ref>)> {
         match self.xref.get(&r.num).copied() {
             Some(entry) if entry.generation() == Some(r.generation) => {
                 if uncompressed && matches!(entry, Entry::Compressed { .. }) {
@@ -339,9 +352,9 @@ impl Document {
                             .at_object(r.num),
                     );
                 }
-                self.load_nested(r.num, chain, true, uncompressed)
+                self.load_nested(r.num, chain, Some(r), uncompressed)
             }
-            _ => Ok(Object::Null),
+            _ => Ok((Object::Null, None)),
         }
     }
 
@@ -364,6 +377,14 @@ impl Document {
     /// reference is a PDF null object.
     pub fn resolve(&self, obj: &Object) -> Result<Object> {
         self.resolve_nested(obj, &mut Vec::new())
+    }
+
+    /// As in `resolve`, with the final live reference when following aliases.
+    pub(crate) fn resolve_with_ref(&self, obj: &Object) -> Result<(Object, Option<Ref>)> {
+        match obj {
+            Object::Ref(r) => self.resolve_referenced(*r, &mut Vec::new(), false),
+            value => Ok((value.clone(), None)),
+        }
     }
 
     /// The entry `key` of a dictionary, resolved; `None` if it is absent or null.

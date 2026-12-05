@@ -221,7 +221,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 フォントは、Type 0 のフォントと一つの CIDFont だけを読み、アウトラインは自前で読む。ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)）。
 
-- `Encoding` は `/Identity-H`、`/Identity-V`、または独立した埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。埋め込み CMap の規則は[埋め込み CMap](#埋め込み-cmap)で定める。
+- `Encoding` は `/Identity-H`、`/Identity-V`、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。埋め込み CMap の規則は[埋め込み CMap](#埋め込み-cmap)で定める。
 - `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
 - Type 2 charstring は、パスの演算子、`endchar`、サブルーチンの呼び出し、ヒントの演算子（数えるだけ）を解釈する。算術と記憶の演算子、`random`、`seac` の形の `endchar` はエラーにする。スタックは 48、呼び出しの深さは 10 までとする。
 - `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
@@ -235,11 +235,19 @@ CTM が特異なら資源を検査して描画を省く。
 
 ### 埋め込み CMap
 
-独立した CMap のストリームを復号し、コードスペース、通常の CID 対応、未定義文字用の対応を読む。継承を指定する `UseCMap` と `usecmap` はエラーにする。本文ではテーブルと宣言を読み、定型句も構文として検査する。辞書の `Type` は `/CMap` とし、`CMapName` と `CIDSystemInfo` を本文の宣言と照合する。`Registry` と `Ordering` は CIDFont とも一致させる。`WMode` は辞書と本文で一致する 0（横書き）または 1（縦書き）で、省略時は 0 とする（[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
+CMap のストリームを復号し、コードスペース、通常の CID 対応、未定義文字用の対応を読む。本文ではテーブルと宣言を読み、定型句も構文として検査する。辞書の `Type` は `/CMap` とし、`CMapName` と `CIDSystemInfo` を本文の宣言と照合する。`Registry` と `Ordering` は CIDFont とも一致させる。`WMode` は辞書と本文で一致する 0（横書き）または 1（縦書き）で、省略時は 0 とする（[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 
 - `begincodespacerange`、`begincidchar`、`begincidrange`、`beginnotdefchar`、`beginnotdefrange` と対応する終端を扱う。コードスペースを先に定義し、各ブロックでは宣言した 0〜100 件の項目を読む。`usefont` の引数は 0 を受け入れる。対応表の範囲では最終バイトだけを変え、CID は 0〜65,535 に収める。通常の対応と未定義文字用の対応では、それぞれ後の規則を優先する。
 - 文字列を 1〜4 バイトのコードに分ける。コードスペースは上下限の対応するバイト同士を比べる。重複や先頭の衝突、コードスペース外の値、末尾で途切れたコードはエラーにする。`TJ` 内の文字列をまたいで一つのコードを作らない。
 - 通常の対応でグリフを得られなければ未定義文字用の対応を使い、そこでも得られなければ CID 0 を使う。明示のグリフ ID 0 は通常のグリフとして扱う。明示のグリフ ID が範囲外の場合、または最後に選んだ CID 0 のグリフを得られない場合はエラーにする。字送りと位置ベクトルは実際に選んだ CID から読む。
+
+#### CMap の継承
+
+辞書の `UseCMap` は基底の CMap を指定する。値は埋め込み CMap のストリーム、`/Identity-H`、`/Identity-V` のいずれかとする。本文にも `usecmap` を書く場合は、範囲を宣言する前に一度だけ置き、名前を辞書が指定する基底の名前に一致させる（[ADR 0045](adr/0045-inherit-cid-cmaps.md)）。
+
+コードスペースは基底から継承する。`UseCMap` を指定した CMap でコードスペースを宣言するとエラーにする。通常の CID 対応と未定義文字用の対応は、それぞれ参照元から基底の順で調べる。Identity を基底とする場合は、2 バイトの文字コードをその値の CID に対応させる。書字方向は、フォントの `Encoding` が直接参照する CMap の `WMode` で決める。
+
+継承鎖は最初の CMap と名前で指定した基底を含めて 5 段までとする。復号する埋め込み CMap の合計は 2^26 バイトまでとする。不正な参照、循環、上限の超過は描画前にエラーにする。
 
 ## 画像と図版
 

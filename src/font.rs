@@ -177,12 +177,18 @@ impl Font {
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
-        let (vertical, cmap_stream) = match doc.get(&font, "Encoding")? {
-            Some(Object::Name(n)) if n == b"Identity-H" => (false, None),
-            Some(Object::Name(n)) if n == b"Identity-V" => (true, None),
-            Some(Object::Stream(stream)) => (false, Some(stream)),
-            Some(other) => return Err(unsupported("Encoding", &other)),
-            None => return Err(Error::new("a Type 0 font without an Encoding")),
+        let encoding = font
+            .get(b"Encoding".as_slice())
+            .map(|object| doc.resolve_with_ref(object))
+            .transpose()?;
+        let (vertical, cmap_stream) = match encoding {
+            Some((Object::Name(n), _)) if n == b"Identity-H" => (false, None),
+            Some((Object::Name(n), _)) if n == b"Identity-V" => (true, None),
+            Some((Object::Stream(stream), reference)) => (false, Some((stream, reference))),
+            None | Some((Object::Null, _)) => {
+                return Err(Error::new("a Type 0 font without an Encoding"));
+            }
+            Some((other, _)) => return Err(unsupported("Encoding", &other)),
         };
         let descendant = match doc.get(&font, "DescendantFonts")? {
             Some(Object::Array(a)) if a.len() == 1 => dict_of(doc, &a[0], "the CIDFont")?,
@@ -190,7 +196,7 @@ impl Font {
         };
         let cmap = cmap_stream
             .as_ref()
-            .map(|stream| CMap::load(doc, stream, &descendant))
+            .map(|(stream, reference)| CMap::load(doc, stream, &descendant, *reference))
             .transpose()?;
         let descriptor = doc
             .get_dict(&descendant, "FontDescriptor")?

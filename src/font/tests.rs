@@ -512,18 +512,28 @@ fn adr0043_a2_a_form_uses_its_local_fonts_cid_map() {
 }
 
 fn embedded_cmap(vertical: bool, mappings: &str) -> Vec<u8> {
+    test_cmap(
+        "Test",
+        vertical,
+        "",
+        &format!("2 begincodespacerange\n<00> <7F>\n<8100> <81FF>\nendcodespacerange\n{mappings}"),
+    )
+}
+
+fn test_cmap(name: &str, vertical: bool, dictionary: &str, operators: &str) -> Vec<u8> {
     let mode = u8::from(vertical);
     let system = "/Registry (Adobe) /Ordering (Identity) /Supplement 0";
     let body = format!(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
          /CIDSystemInfo 3 dict dup begin\n/Registry (Adobe) def\n\
          /Ordering (Identity) def\n/Supplement 0 def\nend def\n\
-         /CMapName /Test def\n/CMapType 1 def\n/WMode {mode} def\n\
-         2 begincodespacerange\n<00> <7F>\n<8100> <81FF>\nendcodespacerange\n\
-         {mappings}\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+         /CMapName /{name} def\n/CMapType 1 def\n/WMode {mode} def\n\
+         {operators}\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
     );
     stream(
-        &format!("/Type /CMap /CMapName /Test /CIDSystemInfo << {system} >> /WMode {mode}"),
+        &format!(
+            "/Type /CMap /CMapName /{name} /CIDSystemInfo << {system} >> /WMode {mode} {dictionary}"
+        ),
         body.as_bytes(),
     )
 }
@@ -622,6 +632,112 @@ fn adr0044_i1_i4_a2_form_text_decodes_each_tj_string_independently() {
     let error = draw_objects(&form).unwrap_err();
     assert_eq!(error.object(), Some(10), "{error}");
     assert!(error.message().contains("incomplete CMap code"), "{error}");
+}
+
+/// Glyphs 1 and 2 differ in width so their placement and identity are visible.
+fn cmap_test_font() -> Vec<u8> {
+    let glyph = |width| {
+        simple(&[&[
+            (0, 0, true),
+            (width, 0, true),
+            (width, 1000, true),
+            (0, 1000, true),
+        ]])
+    };
+    font(&[Vec::new(), glyph(400), glyph(700)], false, 1000)
+}
+
+#[test]
+fn adr0045_a1_i1_i2_inherited_cmaps_match_a_flat_cmap_in_page_and_form_text() {
+    let text = Text {
+        encoding: "9 0 R",
+        cidfont_extra: "/W [1 [500 800]]",
+        program: Some(cmap_test_font()),
+        ..Text::default()
+    };
+    let content = "BT /F1 10 Tf 1 0 0 1 2 2 Tm <218120232425> Tj ET";
+    let mut inherited = text_objects(&text, content);
+    inherited.extend([
+        test_cmap(
+            "Child",
+            false,
+            "/UseCMap 10 0 R",
+            "/Middle usecmap\n\
+             2 begincidchar <21> 2 <23> 8 endcidchar\n\
+             2 beginnotdefchar <8120> 2 <24> 2 endnotdefchar",
+        ),
+        test_cmap(
+            "Middle",
+            false,
+            "/UseCMap 11 0 R",
+            "1 begincidchar <25> 1 endcidchar",
+        ),
+        test_cmap(
+            "Base",
+            false,
+            "",
+            "2 begincodespacerange <00> <7f> <8100> <81ff> endcodespacerange\n\
+             2 begincidchar <21> 1 <8120> 1 endcidchar\n\
+             2 beginnotdefchar <23> 1 <24> 1 endnotdefchar",
+        ),
+    ]);
+    let mut flat = text_objects(&text, content);
+    flat.push(embedded_cmap(
+        false,
+        "4 begincidchar <21> 2 <8120> 1 <23> 8 <25> 1 endcidchar\n\
+         3 beginnotdefchar <8120> 2 <23> 1 <24> 2 endnotdefchar",
+    ));
+    let expected = render(
+        &Text::default(),
+        "2 2 7 10 re f 10 2 4 10 re f 15 2 4 10 re f 20 2 7 10 re f 28 2 4 10 re f",
+    )
+    .unwrap();
+    assert_eq!(draw_objects(&flat).unwrap(), expected);
+    assert_eq!(draw_objects(&inherited).unwrap(), expected);
+
+    for mut objects in [inherited, flat] {
+        let form = objects.len() + 1;
+        objects[2] = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] \
+             /Resources << /XObject << /X1 {form} 0 R >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes();
+        objects[3] = stream("", b"/X1 Do");
+        objects.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+            content.as_bytes(),
+        ));
+        assert_eq!(draw_objects(&objects).unwrap(), expected);
+    }
+}
+
+#[test]
+fn adr0045_a1_i1_i3_an_identity_h_base_keeps_the_childs_vertical_writing_mode() {
+    let text = Text {
+        encoding: "9 0 R",
+        cidfont_extra: "/W2 [1 [-1000 0 0 -1400 0 0]]",
+        program: Some(cmap_test_font()),
+        ..Text::default()
+    };
+    let content = "BT /F1 10 Tf 1 0 0 1 2 26 Tm <00030001> Tj ET";
+    let mut inherited = text_objects(&text, content);
+    inherited.push(test_cmap(
+        "Child",
+        true,
+        "/UseCMap /Identity-H",
+        "/Identity-H usecmap\n1 begincidchar <0003> 2 endcidchar",
+    ));
+    let mut flat = text_objects(&text, content);
+    flat.push(test_cmap(
+        "Flat",
+        true,
+        "",
+        "1 begincodespacerange <0000> <ffff> endcodespacerange\n\
+         2 begincidchar <0001> 1 <0003> 2 endcidchar",
+    ));
+    let expected = render(&Text::default(), "2 26 7 10 re f 2 12 4 10 re f").unwrap();
+    assert_eq!(draw_objects(&flat).unwrap(), expected);
+    assert_eq!(draw_objects(&inherited).unwrap(), expected);
 }
 
 #[test]
