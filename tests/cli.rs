@@ -310,6 +310,21 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
 }
 
 #[test]
+fn adr0033_i3_an_unknown_shading_on_page_two_writes_no_png() {
+    let dir = scratch("missing-shading");
+    let input = write_pdf(&dir, "bad.pdf", &pdf(&["", "/Ramp sh"], "0 0 10 10"));
+    let out = dir.join("out");
+    let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        format!("shem: {input}: page 2: offset 6: no shading Ramp in the resources\n")
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
 fn the_messages_of_broken_contents_are_unchanged() {
     // docs/adr/0019: the operands and the Error changed inside; the text on
     // stderr, with the page and the offset, is what it was before. Each

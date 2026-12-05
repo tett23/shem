@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+mod shading;
+
 /// The largest number of pixels of a page (docs/adr/0007).
 const MAX_PIXELS: u128 = 1 << 28;
 
@@ -1090,6 +1092,7 @@ impl Renderer<'_> {
             Operator::TextMatrix(m) => self.text_matrix = *m,
             Operator::ShowText(s) => self.show_text(s)?,
             Operator::Do(name) => self.xobject(name)?,
+            Operator::Shade(name) => self.shade(name)?,
         }
         Ok(())
     }
@@ -1525,3 +1528,6 @@ mod affine_tests;
 
 #[cfg(test)]
 mod clip_tests;
+
+#[cfg(test)]
+mod shading_tests;

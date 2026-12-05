@@ -1,6 +1,6 @@
 # ADR 0002: v0.1 が読む PDF の部分集合と、範囲の外の入力の扱い
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0033-draw-golem-gradient-shadings.md"],"part":"ページの内容での sh の扱い"}]
 
 ## 文脈
 

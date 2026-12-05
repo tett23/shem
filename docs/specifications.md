@@ -111,7 +111,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d m l c h re f f* S B B* n W W* k K cs CS sc SC scn BT ET Tf Tz Tm Tr Tj Do BDC EMC` だけで、ほかの演算子は `unsupported operator <演算子>` のエラーにする。
+解釈する演算子は `q Q cm w J j M d m l c h re f f* S B B* n W W* k K cs CS sc SC scn BT ET Tf Tz Tm Tr Tj Do sh BDC EMC` だけで、ほかの演算子は `unsupported operator <演算子>` のエラーにする。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
@@ -120,9 +120,10 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
 - `sc` と `SC` は 1 個から 4 個の数を取る。`CS` は名前 1 を取る。
-- `q` と `Q`、`BT` と `ET`、`BDC` と `EMC` は対応する。文字のオブジェクトの中では `q Q cm Do BT` とパスの演算子を、パスの途中では `m l c h re W W*` とパスを終える演算子 `f f* S B B* n` 以外を、エラーにする（ISO 32000-1 の附属書 L の図 9）。`l`、`c`、`h`、`W`、`W*` は現在の点を要る。`J`、`j`、`M`、`d`、`CS`、`sc`、`SC` は `w` と同じ場所に置ける。
+- `q` と `Q`、`BT` と `ET`、`BDC` と `EMC` は対応する。文字のオブジェクトの中では `q Q cm Do sh BT` とパスの演算子を、パスの途中では `m l c h re W W*` とパスを終える演算子 `f f* S B B* n` 以外を、エラーにする（ISO 32000-1 の附属書 L の図 9）。`l`、`c`、`h`、`W`、`W*` は現在の点を要る。`J`、`j`、`M`、`d`、`CS`、`sc`、`SC` は `w` と同じ場所に置ける。
 - `W` と `W*` の直後には、パスを終える演算子だけを置ける。ほかの演算子は `<演算子> after W` のエラーにする。
 - `Tf`、`cs`、`CS`、`Do` の名前は、ページの `Resources` の `Font`、`ColorSpace`、`XObject` になければエラーにする。
+- `sh` は名前を一つ取り、ページまたは Form の `Resources` の `Shading` から引く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
 
 ### 入れ子、フォントの解釈、伸長の上限
 
@@ -177,6 +178,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 新しい切り抜きの各画素は、今の切り抜きとの積 `div_round(c × p, 255)` とする。
 塗りと線は、覆いに切り抜きの値を `div_round(a × c, 255)` で掛けてから合成する。
 `2 Tr` の字の線と画像にも切り抜きを掛ける。
+`sh` のグラデーションは、切り抜きの値を不透明度として画素に重ねる（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
 Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と図版](#画像と図版)）。
 切り抜きの値は、それが 0 でない画素の外接矩形の中だけに持ち、外接矩形の外は 0 とする。
 0 でない画素がなければ、何も描かない。
@@ -184,6 +186,22 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 `Q` で戻った状態より後に作った切り抜きの領域は、次の切り抜きに使う。
 切り抜きの計算は、画素を描かない検査では省く。
 切り抜きで止まるエラーはない。
+
+## グラデーション
+
+`sh` は、Golem が書く線形と同心円のシェーディングを描く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
+線形は異なる二点を結ぶ軸を持つ `ShadingType 2` である。
+同心円は内半径が 0 で外半径が正の `ShadingType 3` である。
+どちらも、`Domain` の省略または `[0 1]` と、両端の色を延ばす `Extend [true true]` を扱う。
+色空間は ICCBased RGB と DeviceCMYK で、既存の色変換を使う。
+
+画素の中心を CTM の逆で利用者の空間に写し、軸上の位置または中心からの距離を 0 から 1 の割合にする。
+範囲の外は最寄りの端の色とする。
+色は `FunctionType 2` で線形補間するか、`FunctionType 3` の区間を選んでから線形補間する。
+区間の境界では後ろの区間を選ぶ。
+補間は小数部が 32 ビットの固定小数点で行う。
+CTM が特異なら資源を検査して描画を省く。
+範囲の外または壊れたシェーディングは事前検査でエラーにする。
 
 ## 文字
 
@@ -265,7 +283,7 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 - Separation は、代替の色空間が DeviceCMYK か DeviceGray で、変換が `N` 1 の `FunctionType 2` のものだけを読む。濃度 `t` を `Domain` に切り詰め、`C0 + t × (C1 − C0)` を代替の色空間で RGB にする。`cs` の後の色は濃度 1 とする。色材の名前は使わない。
 - `cs` は塗りの色空間を、`CS` は線の色空間を、ページの `Resources` の `ColorSpace` にある `ICCBased` か Separation にする。`ICCBased` を選んだ後の色は黒とする。
 - `k` は塗りの色を、`K` は線の色を DeviceCMYK にする。`sc` は塗りの色を、`SC` は線の色を、その色空間の成分の数の数で指定する。色空間が `ICCBased` か Device のときだけ認め、成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>`、Separation なら `unsupported <演算子> with a Separation color space` のエラーにする。`scn` は塗りの色空間が Separation のときだけ認める。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
-- ほかの色空間（名前の DeviceRGB、Indexed など）と、ほかの関数はエラーにする。
+- 塗りや線の色空間として名前の DeviceRGB や Indexed を指定するとエラーにする。
 
 ## 決定性
 

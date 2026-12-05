@@ -112,9 +112,9 @@ fn wrong_operands_are_errors() {
 #[test]
 fn unsupported_operators_are_errors() {
     for op in [
-        "TJ", "Td", "TD", "T*", "'", "\"", "Tc", "Tw", "TL", "Ts", "v", "y", "s", "b", "gs", "sh",
-        "BI", "d0", "d1", "g", "G", "rg", "RG", "SCN", "BX", "EX", "MP", "DP", "BMC", "ri", "i",
-        "F", "b*", "Tk",
+        "TJ", "Td", "TD", "T*", "'", "\"", "Tc", "Tw", "TL", "Ts", "v", "y", "s", "b", "gs", "BI",
+        "d0", "d1", "g", "G", "rg", "RG", "SCN", "BX", "EX", "MP", "DP", "BMC", "ri", "i", "F",
+        "b*", "Tk",
     ] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
@@ -361,6 +361,7 @@ fn show(ops: &[Op]) -> String {
             t.bytes().map(|b| format!("{b:02x}")).collect::<String>()
         ),
         Do(n) => format!("Do({})", name(n)),
+        Shade(n) => format!("sh({})", name(n)),
         BeginMarked => "BDC".into(),
         EndMarked => "EMC".into(),
     };

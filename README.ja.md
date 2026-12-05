@@ -28,7 +28,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 
 ## 版ごとの範囲
 
-- **v0.1**：今の Golem が書く PDF の部分集合だけを読む。画像（Flate の標本と JPEG、SMask つき）と図版（Form XObject）は復号して描く。ほかの PDF は、多くの場合エラーで拒む。
+- **v0.1**：今の Golem が書く PDF の部分集合だけを読む。画像（Flate の標本と JPEG、SMask つき）と図版（Form XObject）を描く。v0.1.0-rc10 からは、Golem の線形と同心円のグラデーションも描く。ほかの PDF は、多くの場合エラーで拒む。
 - **v0.x**：Golem が書くものに追従し、v1 に向けて範囲を少しずつ広げる。
 - **v1**：汎用の PDF のラスタライザを目指す。ほかの生成系が書く PDF も対象にする。
 
@@ -37,7 +37,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 ## 状態
 
 v0.1 の範囲を実装した。
-最新のリリース候補 v0.1.0-rc9 を [Releases](https://github.com/tett23/shem/releases) に置いている。
+リリース候補は [Releases](https://github.com/tett23/shem/releases) に置いている。
 設計は [docs/adr/](docs/adr/) の ADR（Architecture Decision Record）で決めている。
 仕様は [docs/specifications.md](docs/specifications.md) にある。
 
@@ -53,7 +53,7 @@ v0.1 の範囲を実装した。
 | `shem.wasm` | WebAssembly。ブラウザと Deno 用（どのリリースでも同じ名前） |
 
 ```sh
-tag=v0.1.0-rc9
+tag=v0.1.0-rc10
 target=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/shem-$tag-$target.tar.gz"
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/SHA256SUMS"
