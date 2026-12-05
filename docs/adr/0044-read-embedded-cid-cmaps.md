@@ -1,6 +1,6 @@
 # ADR 0044: 埋め込み CMap で文字コードを CID に変換する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
