@@ -1,6 +1,6 @@
 # ADR 0055: PDF に埋め込まれた OpenType フォントを描く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
