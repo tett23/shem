@@ -167,6 +167,9 @@ git config core.hooksPath .githooks
 ```
 
 テストは `cargo test` で実行する。
+文書だけのプルリクエストでは、文書検査用のワークフローを使い、ビルドやテストを起動しない。
+[CI の時間予算](docs/budgets.md) にはランナー待ちを含める。
+
 `shem.wasm` を確かめるには、`rust-toolchain.toml` の版の Rust でビルドして、Deno のテストを実行する。
 
 ```sh
