@@ -1,3 +1,6 @@
+// Different test crates use different parts of this fixture.
+#![allow(dead_code)]
+
 fn encrypt(seed: u16, bytes: &[u8]) -> Vec<u8> {
     let mut state = seed;
     bytes
@@ -23,45 +26,100 @@ fn number(value: i16, out: &mut Vec<u8>) {
     }
 }
 
-fn rectangle(width: i16) -> Vec<u8> {
-    let mut out = vec![139];
-    number(800, &mut out);
-    out.extend([13, 139, 139, 21]); // hsbw; 0 0 rmoveto
-    for (x, y) in [(width, 0), (0, 1000), (-width, 0)] {
+fn rectangle_path(width: i16, height: i16) -> Vec<u8> {
+    let mut out = vec![139, 139, 21]; // 0 0 rmoveto
+    for (x, y) in [(width, 0), (0, height), (-width, 0)] {
         number(x, &mut out);
         number(y, &mut out);
         out.push(5); // rlineto
     }
-    out.extend([9, 14]); // closepath; endchar
+    out.push(9); // closepath
     out
 }
 
-/// A Type 1 program with five rectangular glyphs, or a seac composite for A.
-pub fn program(standard: bool, composite_a: bool) -> (Vec<u8>, [usize; 3]) {
-    let mut clear = b"%!FontType1-1.0: X 1.0\n8 dict begin\n/FontName /X def\n/FontType 1 def\n/PaintType 2 def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/FontBBox {0 0 500 1000} readonly def\n".to_vec();
-    clear.extend_from_slice(if standard {
+/// A Type 1 program with five rectangular glyphs, or an unsupported glyph for A.
+pub fn program(standard: bool, unsupported_a: bool) -> (Vec<u8>, [usize; 3]) {
+    let encoding: &[u8] = if standard {
         b"/Encoding StandardEncoding def\n"
     } else {
         b"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 32 /Special put\ndup 33 /Special put\ndup 34 /A put\nreadonly def\n"
-    });
-    clear.extend(b"currentdict end\ncurrentfile eexec\n");
-
-    let mut private = b"ABCDdup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n/Subrs 0 array ND\n2 index /CharStrings 5 dict dup begin\n".to_vec();
-    for (name, width) in [
+    };
+    let glyphs = [
         (".notdef", 100),
         ("Special", 400),
         ("A", 200),
         ("eacute", 300),
         ("Asmall", 500),
-    ] {
-        let mut glyph = b"WXYZ".to_vec();
-        if name == "A" && composite_a {
-            // 0 500 hsbw; 0 0 0 65 194 seac (A, acute).
-            glyph.extend([139, 248, 136, 13, 139, 139, 139, 204, 247, 86, 12, 6]);
+    ]
+    .map(|(name, width)| {
+        let mut glyph = vec![139];
+        number(800, &mut glyph);
+        glyph.push(13); // hsbw
+        if name == "A" && unsupported_a {
+            glyph.extend([139, 142, 12, 16, 14]); // 0 3 callothersubr; endchar
         } else {
-            glyph.extend(rectangle(width));
+            glyph.extend(rectangle_path(width, 1000));
+            glyph.push(14); // endchar
         }
-        let cipher = encrypt(4330, &glyph);
+        (name, glyph)
+    });
+    font(encoding, &[], &glyphs)
+}
+
+/// A with bearing (300, 100), acute with bearing (200, 300), and Aacute.
+pub fn seac_program(composite: Option<&[u8]>) -> (Vec<u8>, [usize; 3]) {
+    let metrics = |x, y, width| {
+        let mut glyph = Vec::new();
+        for value in [x, y, width, 0] {
+            number(value, &mut glyph);
+        }
+        glyph.extend([12, 7]); // sbw
+        glyph
+    };
+    let mut base = metrics(300, 100, 800);
+    base.extend([139, 10, 14]); // 0 callsubr endchar
+    let mut subr = rectangle_path(200, 400);
+    subr.push(11); // return
+    let mut accent = metrics(200, 300, 600);
+    accent.extend(rectangle_path(100, 200));
+    accent.push(14);
+    let composite = composite.map(<[u8]>::to_vec).unwrap_or_else(|| {
+        let mut glyph = metrics(300, 100, 800);
+        for value in [200, -100, 1000, 65, 194] {
+            number(value, &mut glyph);
+        }
+        glyph.extend([12, 6]); // seac
+        glyph
+    });
+    font(
+        b"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 32 /Aacute put\ndup 33 /Aacute put\ndup 34 /Aacute put\ndup 65 /acute put\ndup 194 /A put\nreadonly def\n",
+        &[subr],
+        &[
+            (".notdef", vec![139, 139, 13, 14]),
+            ("A", base),
+            ("acute", accent),
+            ("Aacute", composite),
+        ],
+    )
+}
+
+fn font(encoding: &[u8], subrs: &[Vec<u8>], glyphs: &[(&str, Vec<u8>)]) -> (Vec<u8>, [usize; 3]) {
+    let mut clear = b"%!FontType1-1.0: X 1.0\n8 dict begin\n/FontName /X def\n/FontType 1 def\n/PaintType 2 def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/FontBBox {0 0 500 1300} readonly def\n".to_vec();
+    clear.extend_from_slice(encoding);
+    clear.extend(b"currentdict end\ncurrentfile eexec\n");
+
+    let mut private = b"ABCDdup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n".to_vec();
+    private.extend(format!("/Subrs {} array\n", subrs.len()).as_bytes());
+    for (index, subr) in subrs.iter().enumerate() {
+        let cipher = encrypt(4330, &[b"WXYZ", subr.as_slice()].concat());
+        private.extend(format!("dup {index} {} RD ", cipher.len()).as_bytes());
+        private.extend(cipher);
+        private.extend(b" NP\n");
+    }
+    private
+        .extend(format!("ND\n2 index /CharStrings {} dict dup begin\n", glyphs.len()).as_bytes());
+    for (name, glyph) in glyphs {
+        let cipher = encrypt(4330, &[b"WXYZ", glyph.as_slice()].concat());
         private.extend(format!("/{name} {} RD ", cipher.len()).as_bytes());
         private.extend(cipher);
         private.extend(b" ND\n");

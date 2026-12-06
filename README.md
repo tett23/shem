@@ -37,7 +37,7 @@ The current source marks visible multimedia annotations, such as video and 3D, w
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
 Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
 Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.
-Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines and local subroutines.
+Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, and composites built with `seac`.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 

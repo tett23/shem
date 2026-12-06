@@ -39,7 +39,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **Type 1 の合成グリフ（未実装）**：`seac` で基底グリフとアクセントを組み合わせる（[ADR 0052](adr/0052-compose-type1-seac-glyphs.md)）。
 - **追加のフォント資源**：Type 1 の Flex、`MMType1`、標準 14 フォントの代替、OpenType と埋め込みアウトラインの残りを扱う。
 - **静的コンテンツの代替表示（未実装）**：オプション指定時に、未対応の画像コーデックやメッシュシェーディングの描画領域を示す（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - 内容のストリーム：インライン画像、Type 3 のフォントの `d0` と `d1`、`gs`

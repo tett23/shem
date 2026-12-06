@@ -612,14 +612,16 @@ fn adr0051_i4_an_unsupported_type1_glyph_on_page_two_writes_no_png() {
         b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 9 0 R >>".to_vec(),
         stream(&program, &format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")),
     ]);
-    let dir = scratch("type1-seac");
+    let dir = scratch("type1-unsupported-charstring");
     let path = write_pdf(&dir, "font.pdf", &pdf);
     let out = dir.join("out");
     let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
     assert_eq!(code, 1);
     assert!(stdout.is_empty());
     assert!(
-        error.contains("page 2:") && error.contains("unsupported") && error.contains("seac"),
+        error.contains("page 2:")
+            && error.contains("unsupported")
+            && error.contains("callothersubr"),
         "{error}"
     );
     assert!(files(&out).is_empty());

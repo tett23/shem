@@ -1,6 +1,6 @@
 # ADR 0051: 単純 Type 1 の FontFile を描く
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0052-compose-type1-seac-glyphs.md"],"part":"seac による合成"}]
 
 ## 文脈
 

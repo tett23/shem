@@ -1,6 +1,6 @@
 # ADR 0052: Type 1 の seac で合成グリフを描く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

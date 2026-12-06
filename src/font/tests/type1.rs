@@ -122,3 +122,30 @@ fn adr0051_i4_rejects_missing_wrong_type_negative_and_inconsistent_fontfile_leng
         assert!(error.message().contains(key), "{options}: {error}");
     }
 }
+
+#[test]
+fn adr0052_i1_i2_i3_a1_draws_seac_in_a_page_and_form_with_pdf_advances() {
+    let (font, lengths) = fixture::seac_program(None);
+    let expected = render(
+        &Text::default(),
+        "6 3 2 4 re 5 13 1 2 re 12 3 2 4 re 11 13 1 2 re 21 3 2 4 re 20 13 1 2 re f",
+    )
+    .unwrap();
+    for encoding in [
+        "",
+        "/Encoding << /Differences [32 /Aacute /Aacute /Aacute 65 /acute 194 /A] >>",
+    ] {
+        let content = "BT /F1 10 Tf 2 Tw 3 2 Td <202122> Tj ET";
+        let mut pdf = objects(encoding, content, false);
+        pdf[6] = stream(&options(lengths), &font);
+        assert_eq!(draw_objects(&pdf).unwrap(), expected);
+
+        pdf[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Fm 8 0 R >> >> /Contents 4 0 R >>".to_vec();
+        pdf[3] = stream("", b"/Fm Do");
+        pdf.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+            content.as_bytes(),
+        ));
+        assert_eq!(draw_objects(&pdf).unwrap(), expected);
+    }
+}

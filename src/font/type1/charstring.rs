@@ -1,4 +1,4 @@
-//! Type 1 glyph outlines and local subroutines (ADR 0051).
+//! Type 1 glyph outlines and local subroutines (ADRs 0051 and 0052).
 //! See Adobe Type 1 Font Format, sections 6.2–6.4 and chapter 8.
 
 use std::collections::BTreeMap;
@@ -12,19 +12,46 @@ const MAX_DEPTH: usize = 10;
 const MAX_STEPS: usize = 65_536;
 const ZERO: Fixed = Fixed::ZERO;
 
-pub(super) fn outline(code: &[u8], subrs: &BTreeMap<usize, Vec<u8>>) -> Result<Vec<Segment>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Metrics {
+    pub(super) sidebearing: [Fixed; 2],
+    advance: [Fixed; 2],
+}
+
+pub(super) struct Seac {
+    pub(super) accent_x: Fixed,
+    pub(super) offset: [Fixed; 2],
+    pub(super) base: u8,
+    pub(super) accent: u8,
+}
+
+pub(super) struct Glyph {
+    pub(super) metrics: Metrics,
+    pub(super) segments: Vec<Segment>,
+    pub(super) seac: Option<Seac>,
+}
+
+pub(super) fn decode(
+    code: &[u8],
+    subrs: &BTreeMap<usize, Vec<u8>>,
+    steps: &mut usize,
+) -> Result<Glyph> {
     let mut interpreter = Interpreter {
         stack: Vec::with_capacity(MAX_STACK),
         subrs,
         segments: Vec::new(),
         x: ZERO,
         y: ZERO,
-        sidebearing_set: false,
+        metrics: None,
         contour_open: false,
-        steps: 0,
+        steps,
     };
-    interpreter.run(code, 0)?;
-    Ok(interpreter.segments)
+    let seac = interpreter.run(code, 0)?;
+    Ok(Glyph {
+        metrics: interpreter.metrics()?,
+        segments: interpreter.segments,
+        seac,
+    })
 }
 
 struct Interpreter<'a> {
@@ -33,9 +60,9 @@ struct Interpreter<'a> {
     segments: Vec<Segment>,
     x: Fixed,
     y: Fixed,
-    sidebearing_set: bool,
+    metrics: Option<Metrics>,
     contour_open: bool,
-    steps: usize,
+    steps: &'a mut usize,
 }
 
 fn malformed(reason: &str) -> Error {
@@ -63,10 +90,10 @@ fn number(first: u8, code: &mut &[u8]) -> Result<Fixed> {
 }
 
 impl Interpreter<'_> {
-    fn run(&mut self, mut code: &[u8], depth: usize) -> Result<()> {
+    fn run(&mut self, mut code: &[u8], depth: usize) -> Result<Option<Seac>> {
         while let Some((&first, rest)) = code.split_first() {
-            self.steps += 1;
-            if self.steps > MAX_STEPS {
+            *self.steps += 1;
+            if *self.steps > MAX_STEPS {
                 return Err(Error::new(format!(
                     "charstring longer than {MAX_STEPS} steps"
                 )));
@@ -79,19 +106,28 @@ impl Interpreter<'_> {
                     }
                     self.stack.push(number(first, &mut code)?);
                 }
-                12 => self.escape(read::<1>(&mut code)?[0])?,
-                13 => {
-                    let [sbx, _wx] = self.arguments()?;
-                    self.set_sidebearing(sbx, ZERO)?;
+                12 => {
+                    let [op] = read(&mut code)?;
+                    if op == 6 {
+                        if depth != 0 || !code.is_empty() {
+                            return Err(malformed("seac must be terminal in a glyph"));
+                        }
+                        return self.seac().map(Some);
+                    }
+                    self.escape(op)?;
                 }
-                11 if depth != 0 && code.is_empty() => return Ok(()),
+                13 => {
+                    let [sbx, wx] = self.arguments()?;
+                    self.set_metrics([sbx, ZERO], [wx, ZERO])?;
+                }
+                11 if depth != 0 && code.is_empty() => return Ok(None),
                 14 if depth == 0 && code.is_empty() => {
-                    self.require_sidebearing()?;
-                    return self.arguments::<0>().map(|[]| ());
+                    self.metrics()?;
+                    return self.arguments::<0>().map(|[]| None);
                 }
                 11 | 14 => return Err(malformed("misplaced return or endchar")),
                 _ => {
-                    self.require_sidebearing()?;
+                    self.metrics()?;
                     self.command(first, depth)?;
                 }
             }
@@ -119,22 +155,41 @@ impl Interpreter<'_> {
             .ok_or_else(|| malformed("operand stack underflow"))
     }
 
-    fn require_sidebearing(&self) -> Result<()> {
-        if self.sidebearing_set {
-            Ok(())
-        } else {
-            Err(malformed("missing initial sidebearing"))
-        }
+    fn metrics(&self) -> Result<Metrics> {
+        self.metrics
+            .ok_or_else(|| malformed("missing initial sidebearing"))
     }
 
-    fn set_sidebearing(&mut self, x: Fixed, y: Fixed) -> Result<()> {
-        if self.sidebearing_set {
+    fn set_metrics(&mut self, sidebearing: [Fixed; 2], advance: [Fixed; 2]) -> Result<()> {
+        if self.metrics.is_some() {
             return Err(malformed("repeated sidebearing"));
         }
-        self.sidebearing_set = true;
-        self.x = x;
-        self.y = y;
+        self.metrics = Some(Metrics {
+            sidebearing,
+            advance,
+        });
+        [self.x, self.y] = sidebearing;
         Ok(())
+    }
+
+    fn seac(&mut self) -> Result<Seac> {
+        self.metrics()?;
+        if !self.segments.is_empty() {
+            return Err(malformed("seac must occur before drawing a path"));
+        }
+        let [accent_x, dx, dy, base, accent] = self.arguments()?;
+        let code = |value: Fixed| {
+            u8::try_from(value.floor())
+                .ok()
+                .filter(|_| value.raw() & 0xffff_ffff == 0)
+                .ok_or_else(|| malformed("seac code must be an integer from 0 through 255"))
+        };
+        Ok(Seac {
+            accent_x,
+            offset: [dx, dy],
+            base: code(base)?,
+            accent: code(accent)?,
+        })
     }
 
     fn advance(&mut self, dx: Fixed, dy: Fixed) -> Result<(Fixed, Fixed)> {
@@ -186,7 +241,7 @@ impl Interpreter<'_> {
             .and_then(|index| self.subrs.get(&index))
             .map(Vec::as_slice)
             .ok_or_else(|| malformed("invalid or missing subroutine"))?;
-        self.run(subr, depth + 1)
+        self.run(subr, depth + 1).map(|_| ())
     }
 
     fn command(&mut self, op: u8, depth: usize) -> Result<()> {
@@ -246,16 +301,16 @@ impl Interpreter<'_> {
     fn escape(&mut self, op: u8) -> Result<()> {
         match op {
             0 => {
-                self.require_sidebearing()?;
+                self.metrics()?;
                 self.arguments::<0>().map(|[]| ()) // dotsection
             }
             1 | 2 => {
-                self.require_sidebearing()?;
+                self.metrics()?;
                 self.arguments::<6>().map(|_| ()) // vstem3, hstem3
             }
             7 => {
-                let [sbx, sby, _wx, _wy] = self.arguments()?;
-                self.set_sidebearing(sbx, sby)
+                let [sbx, sby, wx, wy] = self.arguments()?;
+                self.set_metrics([sbx, sby], [wx, wy])
             }
             12 => {
                 let divisor = self.pop()?;
@@ -265,7 +320,6 @@ impl Interpreter<'_> {
             }
             _ => {
                 let name = match op {
-                    6 => "seac",
                     16 => "callothersubr",
                     17 => "pop",
                     33 => "setcurrentpoint",

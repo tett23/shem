@@ -5,6 +5,10 @@ fn n(value: i64) -> Fixed {
     Fixed::from_int(value).unwrap()
 }
 
+fn outline(code: &[u8], subrs: &BTreeMap<usize, Vec<u8>>) -> Result<Vec<Segment>> {
+    Ok(decode(code, subrs, &mut 0)?.segments)
+}
+
 #[test]
 fn adr0051_i2_uses_sidebearings_and_keeps_the_current_point_when_closing() {
     let code = [
@@ -161,7 +165,7 @@ fn adr0051_i4_rejects_bad_arity_truncation_and_unsupported_charstrings() {
         vec![139, 139, 13, 12],                   // truncated escaped command
         vec![139, 139, 13, 139, 1, 14],           // wrong hint arity
         vec![139, 139, 13, 139, 12, 0, 14],       // dotsection operand
-        vec![139, 139, 13, 12, 6],                // seac
+        vec![139, 139, 13, 12, 6],                // seac without operands
         vec![139, 139, 13, 12, 16],               // callothersubr
         vec![139, 139, 13, 11],                   // return outside Subrs
         vec![139, 139, 13, 139, 6, 14],           // line before move
