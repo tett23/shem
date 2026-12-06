@@ -11,7 +11,7 @@ fn options([clear, cipher, trailer]: [usize; 3]) -> String {
     format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")
 }
 
-fn objects(encoding: &str, content: &str, standard: bool) -> Vec<Vec<u8>> {
+pub(super) fn objects(encoding: &str, content: &str, standard: bool) -> Vec<Vec<u8>> {
     let (font, lengths) = fixture::program(standard, false);
     vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

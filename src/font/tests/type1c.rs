@@ -2,7 +2,7 @@
 
 use super::{Text, draw_objects, render, stream};
 
-fn index(entries: &[&[u8]]) -> Vec<u8> {
+pub(super) fn index(entries: &[&[u8]]) -> Vec<u8> {
     let mut bytes = Vec::from((entries.len() as u16).to_be_bytes());
     let mut offset = 1;
     bytes.extend([1, offset]);
@@ -16,7 +16,7 @@ fn index(entries: &[&[u8]]) -> Vec<u8> {
     bytes
 }
 
-fn rectangle(width: i16) -> Vec<u8> {
+pub(super) fn rectangle(width: i16) -> Vec<u8> {
     let mut program = vec![139, 139, 21]; // 0 0 rmoveto
     for distance in [width, 0, 0, 1000, -width, 0] {
         program.push(28);
@@ -26,7 +26,7 @@ fn rectangle(width: i16) -> Vec<u8> {
     program
 }
 
-fn font() -> Vec<u8> {
+pub(super) fn font() -> Vec<u8> {
     let mut bytes = vec![1, 0, 4, 1];
     bytes.extend(index(&[b"X"]));
     let strings = index(&[b"Special"]);
@@ -58,7 +58,7 @@ fn font() -> Vec<u8> {
     bytes
 }
 
-fn objects(encoding: &str, missing_width: &str, content: &str) -> Vec<Vec<u8>> {
+pub(super) fn objects(encoding: &str, missing_width: &str, content: &str) -> Vec<Vec<u8>> {
     vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -172,7 +172,7 @@ fn adr0050_i4_rejects_wrong_font_stream_and_encoding_dictionary() {
     let content = "BT /F1 10 Tf 3 2 Td <20> Tj ET";
     for (options, diagnostic) in [
         ("", "FontFile3"),
-        ("/Subtype /OpenType", "FontFile3 Subtype"),
+        ("/Subtype /Unknown", "FontFile3 Subtype"),
         ("/Subtype /CIDFontType0C", "FontFile3 Subtype"),
     ] {
         let mut pdf = objects("", "", content);

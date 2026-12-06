@@ -109,6 +109,48 @@ fn outline_of(glyph: Vec<u8>) -> Vec<Segment> {
 }
 
 #[test]
+fn adr0055_i2_opentype_checks_every_directory_entry() {
+    let mut data = font_with_tables(
+        &[vec![]],
+        false,
+        1000,
+        &[(b"hhea", vec![]), (b"hmtx", vec![]), (b"zzzz", vec![1; 4])],
+    );
+    opentype_truetype(&data, false).unwrap();
+    assert!(opentype_truetype(&data, true).is_err());
+    assert!(opentype_truetype(&data[..data.len() - 1], false).is_err());
+    assert!(opentype_truetype(&data[..12 + 16 * 7 - 1], false).is_err());
+
+    let last = 12 + 16 * 6;
+    data[last..last + 4].copy_from_slice(b"hhea");
+    assert!(opentype_truetype(&data, false).is_err());
+    data[last..last + 4].copy_from_slice(b"zzzz");
+    data[last + 8..last + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(opentype_truetype(&data, false).is_err());
+}
+
+#[test]
+fn adr0055_i2_i3_opentype_cff_uses_the_exact_table_range() {
+    let cff = vec![1, 0, 4, 4, 0];
+    let mut data = font_with_tables(
+        &[vec![]],
+        false,
+        1000,
+        &[(b"CFF ", cff.clone()), (b"cmap", vec![]), (b"zzzz", vec![])],
+    );
+    data[..4].copy_from_slice(b"OTTO");
+    assert_eq!(opentype_cff(&data).unwrap(), cff);
+    assert!(opentype_truetype(&data, false).is_err());
+
+    data[12..16].copy_from_slice(b"CFF2");
+    assert!(opentype_cff(&data).is_err());
+    data[12..16].copy_from_slice(b"CFF ");
+    let last = 12 + 16 * 6;
+    data[last..last + 4].copy_from_slice(b"fvar");
+    assert!(opentype_cff(&data).is_err());
+}
+
+#[test]
 fn a_square_of_points_on_the_curve() {
     let got = outline_of(simple(&[&[
         (0, 0, true),

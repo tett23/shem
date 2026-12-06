@@ -426,6 +426,75 @@ fn truetype_page_two_objects(
 }
 
 #[test]
+fn adr0055_i3_unsupported_opentype_on_the_last_page_writes_no_images() {
+    let dir = scratch("unsupported-opentype");
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<0001>", "", b"");
+    objects[8] = b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile3 10 0 R >>".to_vec();
+    let cidfont_type2 = objects[7].clone();
+    let cidfont_type0 = String::from_utf8(cidfont_type2.clone())
+        .unwrap()
+        .replace("CIDFontType2", "CIDFontType0")
+        .into_bytes();
+    let empty_otto = b"OTTO\0\0\0\0\0\0\0\0";
+    let fvar = b"\0\x01\0\0\0\x01\0\0\0\0\0\0fvar\0\0\0\0\0\0\0\x1c\0\0\0\0";
+    let cff2 = b"OTTO\0\x02\0\0\0\0\0\0\
+        CFF2\0\0\0\0\0\0\0\x2c\0\0\0\x04\
+        cmap\0\0\0\0\0\0\0\x30\0\0\0\x04\x02\0\0\0\0\0\0\0";
+    let collection = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10";
+    for (name, program, descendant, diagnostic) in [
+        ("mismatch", &empty_otto[..], &cidfont_type2, "sfnt version"),
+        ("cff2", &cff2[..], &cidfont_type0, "CFF2"),
+        (
+            "collection",
+            &collection[..],
+            &cidfont_type2,
+            "sfnt version",
+        ),
+        ("variable", &fvar[..], &cidfont_type2, "fvar"),
+        (
+            "pdf-1.5",
+            &empty_otto[..],
+            &cidfont_type0,
+            "requires PDF 1.6 or later",
+        ),
+    ] {
+        objects[7] = descendant.clone();
+        objects[9] = [
+            format!(
+                "<< /Length {} /Subtype /OpenType >>\nstream\n",
+                program.len()
+            )
+            .as_bytes(),
+            program,
+            b"\nendstream",
+        ]
+        .concat();
+        let mut pdf = pdf_of_byte_objects(&objects);
+        if name == "pdf-1.5" {
+            pdf[b"%PDF-1.".len()] = b'5';
+        }
+        let input = write_pdf(&dir, &format!("{name}.pdf"), &pdf);
+        for (mode, options) in [
+            ("default", &[][..]),
+            ("mark", &["--on-unsupported", "mark"][..]),
+        ] {
+            let out = dir.join(format!("{name}-{mode}"));
+            let mut args = vec!["render"];
+            args.extend_from_slice(options);
+            args.extend([input.as_str(), out.to_str().unwrap()]);
+            let (status, stdout, stderr) = shem(&args);
+            assert_eq!(status, 1, "{name}/{mode}: {stderr}");
+            assert!(stdout.is_empty(), "{name}/{mode}: {stdout}");
+            assert!(
+                stderr.contains("page 2:") && stderr.contains(diagnostic),
+                "{name}/{mode}: {stderr}"
+            );
+            assert!(files(&out).is_empty(), "{name}/{mode}");
+        }
+    }
+}
+
+#[test]
 fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
     for (name, map, diagnostic) in [
         ("missing", &[0, 0][..], "CIDToGIDMap has no entry for CID 1"),
