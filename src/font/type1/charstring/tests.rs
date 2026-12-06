@@ -179,3 +179,90 @@ fn adr0051_i4_rejects_bad_arity_truncation_and_unsupported_charstrings() {
         assert!(outline(&[139, 139, 13, 139, 10, 14], &BTreeMap::from([(0, subr)])).is_err());
     }
 }
+
+fn flex_fixture(points: usize, end: [u8; 2]) -> (Vec<u8>, BTreeMap<usize, Vec<u8>>) {
+    let mut glyph = vec![139, 139, 13, 139, 139, 21, 140, 10];
+    for i in 0..points {
+        glyph.extend([140, 139 + (i % 2) as u8, 21, 141, 10]);
+    }
+    glyph.extend([189, end[0], end[1], 139, 10, 140, 140, 5, 14]);
+    (
+        glyph,
+        BTreeMap::from([
+            (0, vec![142, 139, 12, 16, 12, 17, 12, 17, 12, 33, 11]),
+            (1, vec![139, 140, 12, 16, 11]),
+            (2, vec![139, 141, 12, 16, 11]),
+        ]),
+    )
+}
+
+#[test]
+fn adr0054_i1_i2_flex_uses_six_curve_points_and_restores_the_current_point() {
+    let (glyph, subrs) = flex_fixture(7, [146, 142]);
+    assert_eq!(
+        outline(&glyph, &subrs).unwrap(),
+        [
+            Segment::Move(n(0), n(0)),
+            Segment::Curve([n(2), n(1), n(3), n(1), n(4), n(2)]),
+            Segment::Curve([n(5), n(2), n(6), n(3), n(7), n(3)]),
+            Segment::Line(n(8), n(4)),
+        ],
+    );
+}
+
+#[test]
+fn adr0054_i3_hint_replacement_returns_the_number_across_a_subroutine_return() {
+    let glyph = [139, 139, 13, 139, 22, 140, 144, 143, 10, 10, 6, 14];
+    let subrs = BTreeMap::from([
+        (4, vec![140, 142, 12, 16, 12, 17, 11]),
+        (5, vec![143, 141, 12, 12, 147, 1, 11]),
+    ]);
+    assert_eq!(
+        outline(&glyph, &subrs).unwrap(),
+        [Segment::Move(n(0), n(0)), Segment::Line(n(1), n(0))]
+    );
+}
+
+#[test]
+fn adr0054_i4_rejects_incomplete_and_out_of_order_other_subroutines() {
+    for (count, endpoint) in [(6, [145, 142]), (8, [147, 143]), (7, [146, 143])] {
+        let (glyph, subrs) = flex_fixture(count, endpoint);
+        assert!(outline(&glyph, &subrs).is_err());
+    }
+    let (glyph, original) = flex_fixture(7, [146, 142]);
+    for tail in [
+        vec![142, 139, 12, 16, 12, 17, 12, 33, 11],
+        vec![142, 139, 12, 16, 12, 0, 12, 17, 12, 17, 12, 33, 11],
+        vec![142, 139, 12, 16, 12, 17, 12, 17, 12, 17, 12, 33, 11],
+    ] {
+        let mut subrs = original.clone();
+        subrs.insert(0, tail);
+        assert!(outline(&glyph, &subrs).is_err());
+    }
+    let bad_hint = [139, 139, 13, 139, 22, 144, 140, 142, 12, 16, 12, 17, 10, 14];
+    for subrs in [
+        BTreeMap::new(),
+        BTreeMap::from([(5, vec![140, 6, 11])]),
+        BTreeMap::from([(5, vec![140, 11])]),
+    ] {
+        assert!(outline(&bad_hint, &subrs).is_err());
+    }
+}
+
+#[test]
+fn adr0054_i4_flex_counts_operators_in_the_existing_shared_budget() {
+    let (glyph, subrs) = flex_fixture(7, [146, 142]);
+    let mut steps = 0;
+    assert!(decode(&glyph, &subrs, &mut steps).is_ok());
+    let mut exact = MAX_STEPS - steps;
+    assert!(decode(&glyph, &subrs, &mut exact).is_ok());
+    assert_eq!(exact, MAX_STEPS);
+    let mut over = MAX_STEPS - steps + 1;
+    assert!(
+        decode(&glyph, &subrs, &mut over)
+            .err()
+            .unwrap()
+            .message()
+            .contains("65536")
+    );
+}

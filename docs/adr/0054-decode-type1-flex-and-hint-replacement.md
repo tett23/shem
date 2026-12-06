@@ -1,6 +1,6 @@
 # ADR 0054: Type 1 の Flex とヒント置換を読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

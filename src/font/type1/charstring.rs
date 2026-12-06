@@ -1,4 +1,4 @@
-//! Type 1 glyph outlines and local subroutines (ADRs 0051 and 0052).
+//! Type 1 glyph outlines and local subroutines (ADRs 0051, 0052 and 0054).
 //! See Adobe Type 1 Font Format, sections 6.2–6.4 and chapter 8.
 
 use std::collections::BTreeMap;
@@ -44,9 +44,11 @@ pub(super) fn decode(
         y: ZERO,
         metrics: None,
         contour_open: false,
+        flex: None,
+        resume: Resume::Normal,
         steps,
     };
-    let seac = interpreter.run(code, 0)?;
+    let seac = interpreter.run(code, 0, false)?;
     Ok(Glyph {
         metrics: interpreter.metrics()?,
         segments: interpreter.segments,
@@ -62,7 +64,26 @@ struct Interpreter<'a> {
     y: Fixed,
     metrics: Option<Metrics>,
     contour_open: bool,
+    flex: Option<Flex>,
+    resume: Resume,
     steps: &'a mut usize,
+}
+
+#[derive(Default)]
+struct Flex {
+    points: [[Fixed; 2]; 7],
+    len: usize,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    Normal,
+    FlexX,
+    FlexY,
+    FlexPoint,
+    HintPop(Fixed),
+    HintCall,
 }
 
 fn malformed(reason: &str) -> Error {
@@ -90,7 +111,7 @@ fn number(first: u8, code: &mut &[u8]) -> Result<Fixed> {
 }
 
 impl Interpreter<'_> {
-    fn run(&mut self, mut code: &[u8], depth: usize) -> Result<Option<Seac>> {
+    fn run(&mut self, mut code: &[u8], depth: usize, hints_only: bool) -> Result<Option<Seac>> {
         while let Some((&first, rest)) = code.split_first() {
             *self.steps += 1;
             if *self.steps > MAX_STEPS {
@@ -99,6 +120,17 @@ impl Interpreter<'_> {
                 )));
             }
             code = rest;
+            if first == 11 && depth != 0 && code.is_empty() {
+                // Returning from a wrapper does not consume a pending result.
+                return Ok(None);
+            }
+            let escape = if first == 12 {
+                let [op] = read(&mut code)?;
+                Some(op)
+            } else {
+                None
+            };
+            self.check_sequence(first, escape, hints_only)?;
             match first {
                 32..=255 => {
                     if self.stack.len() == MAX_STACK {
@@ -107,7 +139,7 @@ impl Interpreter<'_> {
                     self.stack.push(number(first, &mut code)?);
                 }
                 12 => {
-                    let [op] = read(&mut code)?;
+                    let op = escape.expect("escaped operator was read above");
                     if op == 6 {
                         if depth != 0 || !code.is_empty() {
                             return Err(malformed("seac must be terminal in a glyph"));
@@ -120,7 +152,6 @@ impl Interpreter<'_> {
                     let [sbx, wx] = self.arguments()?;
                     self.set_metrics([sbx, ZERO], [wx, ZERO])?;
                 }
-                11 if depth != 0 && code.is_empty() => return Ok(None),
                 14 if depth == 0 && code.is_empty() => {
                     self.metrics()?;
                     return self.arguments::<0>().map(|[]| None);
@@ -137,6 +168,39 @@ impl Interpreter<'_> {
         } else {
             "missing subroutine return"
         }))
+    }
+
+    fn check_sequence(&self, op: u8, escape: Option<u8>, hints_only: bool) -> Result<()> {
+        if hints_only
+            && !matches!(
+                (op, escape),
+                (1 | 3 | 32..=255, None) | (12, Some(0..=2 | 12))
+            )
+        {
+            return Err(malformed(
+                "unexpected operator in hint replacement subroutine",
+            ));
+        }
+        let expected = match self.resume {
+            Resume::FlexX | Resume::FlexY | Resume::HintPop(_) => escape == Some(17),
+            Resume::FlexPoint => escape == Some(33),
+            Resume::HintCall => op == 10,
+            Resume::Normal => {
+                if self.flex.is_some()
+                    && !matches!(
+                        (op, escape),
+                        (4 | 10 | 21 | 22 | 32..=255, None) | (12, Some(12 | 16))
+                    )
+                {
+                    return Err(malformed("unexpected operator in Flex"));
+                }
+                true
+            }
+        };
+        if !expected {
+            return Err(malformed("unexpected operator after callothersubr"));
+        }
+        Ok(())
     }
 
     fn arguments<const N: usize>(&mut self) -> Result<[Fixed; N]> {
@@ -200,6 +264,13 @@ impl Interpreter<'_> {
 
     fn move_to(&mut self, dx: Fixed, dy: Fixed) -> Result<()> {
         let (x, y) = self.advance(dx, dy)?;
+        if let Some(flex) = &mut self.flex {
+            if flex.moved || flex.len == flex.points.len() {
+                return Err(malformed("unexpected relative move in Flex"));
+            }
+            flex.moved = true;
+            return Ok(());
+        }
         self.segments.push(Segment::Move(x, y));
         self.contour_open = true;
         Ok(())
@@ -241,7 +312,128 @@ impl Interpreter<'_> {
             .and_then(|index| self.subrs.get(&index))
             .map(Vec::as_slice)
             .ok_or_else(|| malformed("invalid or missing subroutine"))?;
-        self.run(subr, depth + 1).map(|_| ())
+        if self.resume != Resume::HintCall {
+            return self.run(subr, depth + 1, false).map(|_| ());
+        }
+        self.resume = Resume::Normal;
+        let mut saved = [ZERO; MAX_STACK];
+        let saved = &mut saved[..self.stack.len()];
+        saved.copy_from_slice(&self.stack);
+        self.stack.clear();
+        self.run(subr, depth + 1, true)?;
+        if !self.stack.is_empty() {
+            return Err(malformed("unused operands in hint replacement subroutine"));
+        }
+        self.stack.extend_from_slice(saved);
+        Ok(())
+    }
+
+    fn other_arguments<const N: usize>(&mut self, count: Fixed) -> Result<[Fixed; N]> {
+        if count.raw() != (N as i64) << 32 {
+            return Err(malformed("wrong number of callothersubr operands"));
+        }
+        let start = self
+            .stack
+            .len()
+            .checked_sub(N)
+            .ok_or_else(|| malformed("operand stack underflow"))?;
+        let args = self.stack[start..]
+            .try_into()
+            .expect("checked operand count");
+        self.stack.truncate(start);
+        Ok(args)
+    }
+
+    fn call_other_subr(&mut self) -> Result<()> {
+        self.metrics()?;
+        let subr = self.pop()?;
+        let count = self.pop()?;
+        if subr.raw() & 0xffff_ffff != 0 {
+            return Err(malformed("callothersubr number must be an integer"));
+        }
+        match subr.floor() {
+            0 => {
+                let [_, x, y] = self.other_arguments(count)?;
+                self.finish_flex([x, y])
+            }
+            1 => {
+                let [] = self.other_arguments(count)?;
+                if self.flex.is_some() {
+                    return Err(malformed("nested Flex"));
+                }
+                if !self.contour_open {
+                    self.move_to(ZERO, ZERO)?;
+                }
+                self.flex = Some(Flex::default());
+                Ok(())
+            }
+            2 => {
+                let [] = self.other_arguments(count)?;
+                let flex = self
+                    .flex
+                    .as_mut()
+                    .ok_or_else(|| malformed("missing Flex start"))?;
+                if !flex.moved || flex.len == flex.points.len() {
+                    return Err(malformed("unexpected Flex point"));
+                }
+                flex.points[flex.len] = [self.x, self.y];
+                flex.len += 1;
+                flex.moved = false;
+                Ok(())
+            }
+            3 => {
+                let [index] = self.other_arguments(count)?;
+                if self.flex.is_some() {
+                    return Err(malformed("hint replacement inside Flex"));
+                }
+                self.resume = Resume::HintPop(index);
+                Ok(())
+            }
+            _ => Err(Error::new(format!(
+                "unsupported Type 1 charstring callothersubr number {subr}"
+            ))),
+        }
+    }
+
+    fn finish_flex(&mut self, endpoint: [Fixed; 2]) -> Result<()> {
+        let flex = self
+            .flex
+            .take()
+            .ok_or_else(|| malformed("missing Flex start"))?;
+        if flex.moved || flex.len != flex.points.len() {
+            return Err(malformed("Flex requires seven points"));
+        }
+        let [
+            _,
+            [x1, y1],
+            [x2, y2],
+            [x3, y3],
+            [x4, y4],
+            [x5, y5],
+            [x6, y6],
+        ] = flex.points;
+        if endpoint != [x6, y6] {
+            return Err(malformed("Flex endpoint does not match the last point"));
+        }
+        self.segments.push(Segment::Curve([x1, y1, x2, y2, x3, y3]));
+        self.segments.push(Segment::Curve([x4, y4, x5, y5, x6, y6]));
+        self.resume = Resume::FlexX;
+        Ok(())
+    }
+
+    fn pop_other_result(&mut self) -> Result<()> {
+        let (value, next) = match self.resume {
+            Resume::FlexX => (self.x, Resume::FlexY),
+            Resume::FlexY => (self.y, Resume::FlexPoint),
+            Resume::HintPop(index) => (index, Resume::HintCall),
+            _ => return Err(malformed("pop without an OtherSubrs result")),
+        };
+        if self.stack.len() == MAX_STACK {
+            return Err(malformed("operand stack exceeds 24 entries"));
+        }
+        self.stack.push(value);
+        self.resume = next;
+        Ok(())
     }
 
     fn command(&mut self, op: u8, depth: usize) -> Result<()> {
@@ -318,21 +510,17 @@ impl Interpreter<'_> {
                 self.stack.push(dividend.checked_div(divisor)?);
                 Ok(())
             }
-            _ => {
-                let name = match op {
-                    16 => "callothersubr",
-                    17 => "pop",
-                    33 => "setcurrentpoint",
-                    _ => {
-                        return Err(Error::new(format!(
-                            "unsupported Type 1 charstring operator 12 {op}"
-                        )));
-                    }
-                };
-                Err(Error::new(format!(
-                    "unsupported Type 1 charstring operator {name}"
-                )))
+            16 => self.call_other_subr(),
+            17 => self.pop_other_result(),
+            33 if self.resume == Resume::FlexPoint => {
+                [self.x, self.y] = self.arguments()?;
+                self.resume = Resume::Normal;
+                Ok(())
             }
+            33 => Err(malformed("setcurrentpoint outside Flex")),
+            _ => Err(Error::new(format!(
+                "unsupported Type 1 charstring operator 12 {op}"
+            ))),
         }
     }
 }

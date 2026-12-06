@@ -1,6 +1,6 @@
 # ADR 0051: 単純 Type 1 の FontFile を描く
 
-Status: superseded [{"by":["docs/adr/0052-compose-type1-seac-glyphs.md"],"part":"seac による合成"}]
+Status: superseded [{"by":["docs/adr/0052-compose-type1-seac-glyphs.md"],"part":"seac による合成"},{"by":["docs/adr/0054-decode-type1-flex-and-hint-replacement.md"],"part":"OtherSubrs の Flex とヒント置換"}]
 
 ## 文脈
 

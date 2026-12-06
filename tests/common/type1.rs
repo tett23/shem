@@ -56,7 +56,7 @@ pub fn program(standard: bool, unsupported_a: bool) -> (Vec<u8>, [usize; 3]) {
         number(800, &mut glyph);
         glyph.push(13); // hsbw
         if name == "A" && unsupported_a {
-            glyph.extend([139, 142, 12, 16, 14]); // 0 3 callothersubr; endchar
+            glyph.extend([139, 143, 12, 16, 14]); // 0 4 callothersubr; endchar
         } else {
             glyph.extend(rectangle_path(width, 1000));
             glyph.push(14); // endchar
@@ -101,6 +101,92 @@ pub fn seac_program(composite: Option<&[u8]>) -> (Vec<u8>, [usize; 3]) {
             ("Aacute", composite),
         ],
     )
+}
+
+#[derive(Clone, Copy)]
+pub enum FlexFixture {
+    ExplicitCurves,
+    Flex,
+    HintReplacement,
+    WrongEndpoint,
+}
+
+/// Two congruent shapes, with A drawn horizontally and B drawn vertically.
+pub fn flex_program(kind: FlexFixture) -> (Vec<u8>, [usize; 3]) {
+    let glyph = |vertical| {
+        let point = |x, y| if vertical { (y, x) } else { (x, y) };
+        let mut glyph = vec![139];
+        number(800, &mut glyph);
+        glyph.push(13); // hsbw
+        flex_command(&mut glyph, &[100, 100], &[21]); // rmoveto
+        if matches!(kind, FlexFixture::ExplicitCurves) {
+            for curve in [[(20, 0), (40, 60), (40, 0)], [(40, 0), (40, -60), (20, 0)]] {
+                for (x, y) in curve {
+                    let (x, y) = point(x, y);
+                    number(x, &mut glyph);
+                    number(y, &mut glyph);
+                }
+                glyph.push(8); // rrcurveto
+            }
+        } else {
+            flex_command(&mut glyph, &[1], &[10]); // begin Flex
+            // The first move reaches the reference point. The next move
+            // reaches the first control point, 20 units from the start.
+            for (x, y) in [
+                (100, 0),
+                (-80, 0),
+                (40, 60),
+                (40, 0),
+                (40, 0),
+                (40, -60),
+                (20, 0),
+            ] {
+                let (x, y) = point(x, y);
+                flex_command(&mut glyph, &[x, y], &[21]);
+                flex_command(&mut glyph, &[2], &[10]); // record current point
+            }
+            let endpoint = if vertical && matches!(kind, FlexFixture::WrongEndpoint) {
+                301
+            } else {
+                300
+            };
+            let (x, y) = point(endpoint, 100);
+            flex_command(&mut glyph, &[50, x, y, 0], &[10]); // end Flex
+        }
+        if matches!(kind, FlexFixture::HintReplacement) {
+            // Change to the hints in Subrs[4] midway through the contour.
+            flex_command(&mut glyph, &[4, 1, 3], &[12, 16, 12, 17, 10]);
+        }
+        for (x, y) in [(0, 250), (-200, 0)] {
+            let (x, y) = point(x, y);
+            flex_command(&mut glyph, &[x, y], &[5]); // rlineto
+        }
+        glyph.extend([9, 14]); // closepath; endchar
+        glyph
+    };
+    let subrs = [
+        vec![142, 139, 12, 16, 12, 17, 12, 17, 12, 33, 11], // end Flex and set current point
+        vec![139, 140, 12, 16, 11],                         // begin Flex
+        vec![139, 141, 12, 16, 11],                         // record a Flex point
+        vec![11],
+        vec![149, 159, 1, 109, 151, 3, 11], // 10 20 hstem; -30 12 vstem
+    ];
+    font(
+        b"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 32 /A put\ndup 33 /B put\ndup 34 /A put\nreadonly def\n",
+        &subrs,
+        &[
+            (".notdef", vec![139, 139, 13, 14]),
+            ("A", glyph(false)),
+            ("B", glyph(true)),
+        ],
+    )
+}
+
+fn flex_command(glyph: &mut Vec<u8>, operands: &[i16], operators: &[u8]) {
+    for &operand in operands {
+        number(operand, glyph);
+    }
+    glyph.extend_from_slice(operators);
 }
 
 fn font(encoding: &[u8], subrs: &[Vec<u8>], glyphs: &[(&str, Vec<u8>)]) -> (Vec<u8>, [usize; 3]) {

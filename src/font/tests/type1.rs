@@ -5,6 +5,8 @@ use super::{Text, draw_objects, render, stream};
 #[path = "../../../tests/common/type1.rs"]
 mod fixture;
 
+use fixture::FlexFixture;
+
 fn options([clear, cipher, trailer]: [usize; 3]) -> String {
     format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")
 }
@@ -148,4 +150,40 @@ fn adr0052_i1_i2_i3_a1_draws_seac_in_a_page_and_form_with_pdf_advances() {
         ));
         assert_eq!(draw_objects(&pdf).unwrap(), expected);
     }
+}
+
+fn flex_objects(kind: FlexFixture, content: &str) -> Vec<Vec<u8>> {
+    let (font, lengths) = fixture::flex_program(kind);
+    let mut pdf = objects("", content, false);
+    pdf[6] = stream(&options(lengths), &font);
+    pdf
+}
+
+#[test]
+fn adr0054_i1_i2_a1_horizontal_and_vertical_flex_match_explicit_curves_in_page_and_form() {
+    let content = "BT /F1 20 Tf 2 Tw 3 2 Td <2021> Tj ET";
+    let expected = draw_objects(&flex_objects(FlexFixture::ExplicitCurves, content)).unwrap();
+    assert!(expected.pixels.iter().any(|&sample| sample != 255));
+    let mut pdf = flex_objects(FlexFixture::Flex, content);
+    assert_eq!(draw_objects(&pdf).unwrap(), expected);
+
+    pdf[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Fm 8 0 R >> >> /Contents 4 0 R >>".to_vec();
+    pdf[3] = stream("", b"/Fm Do");
+    pdf.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >>",
+        content.as_bytes(),
+    ));
+    assert_eq!(draw_objects(&pdf).unwrap(), expected);
+}
+
+#[test]
+fn adr0054_i3_hint_replacement_keeps_outlines_pdf_widths_and_word_spacing() {
+    let content = "BT /F1 20 Tf 2 Tw 3 2 Td <202122> Tj ET";
+    let explicit = "BT /F1 20 Tf 3 2 Td <20> Tj 10 0 Td <21> Tj 18 0 Td <22> Tj ET";
+    // The first code advances by 8 points plus Tw. The second advances by 18.
+    let expected = draw_objects(&flex_objects(FlexFixture::ExplicitCurves, explicit)).unwrap();
+    let flex = draw_objects(&flex_objects(FlexFixture::Flex, content)).unwrap();
+    let hint = draw_objects(&flex_objects(FlexFixture::HintReplacement, content)).unwrap();
+    assert_eq!(flex, expected);
+    assert_eq!(hint, expected);
 }
