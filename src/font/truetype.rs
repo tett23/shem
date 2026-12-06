@@ -4,6 +4,7 @@
 use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round};
+use std::collections::BTreeSet;
 
 mod simple_encoding;
 mod simple_map;
@@ -167,6 +168,7 @@ fn transform(segments: Vec<Segment>, m: &Matrix) -> Result<Vec<Segment>> {
 struct Tables<'a> {
     data: &'a [u8],
     entries: &'a [u8],
+    malformed: fn(&str) -> Error,
 }
 
 impl<'a> Tables<'a> {
@@ -177,11 +179,57 @@ impl<'a> Tables<'a> {
             Some(b"ttcf") => return Err(Error::new("unsupported TrueType collection")),
             _ => return Err(bad("sfnt version")),
         }
-        let end = 12 + usize::from(u16_at(data, 4)?) * 16;
+        Self::read_directory(data, bad)
+    }
+
+    fn read_directory(data: &'a [u8], malformed: fn(&str) -> Error) -> Result<Self> {
+        let count = u16_at(data, 4).map_err(|_| malformed("unexpected end"))?;
+        let end = 12 + usize::from(count) * 16;
         let entries = data
             .get(12..end)
-            .ok_or_else(|| bad("table directory past the end"))?;
-        Ok(Self { data, entries })
+            .ok_or_else(|| malformed("table directory past the end"))?;
+        Ok(Self {
+            data,
+            entries,
+            malformed,
+        })
+    }
+
+    fn read_opentype(data: &'a [u8], version: &[u8; 4]) -> Result<Self> {
+        fn malformed(what: &str) -> Error {
+            Error::new(format!("malformed OpenType font: {what}"))
+        }
+        if data.first_chunk() != Some(version) {
+            return Err(malformed("sfnt version"));
+        }
+        let tables = Self::read_directory(data, malformed)?;
+        let mut tags = BTreeSet::new();
+        for entry in tables.entries.as_chunks::<16>().0 {
+            let tag = &entry[..4];
+            if !tags.insert(tag) {
+                return Err(malformed(&format!(
+                    "duplicate {:?} table",
+                    String::from_utf8_lossy(tag)
+                )));
+            }
+            tables.entry_data(entry)?;
+        }
+        if tags.contains(b"fvar".as_slice()) {
+            return Err(Error::new("unsupported variable OpenType font (fvar)"));
+        }
+        if tags.contains(b"CFF2".as_slice()) {
+            return Err(Error::new("unsupported CFF2 in OpenType font"));
+        }
+        Ok(tables)
+    }
+
+    fn entry_data(&self, entry: &[u8; 16]) -> Result<&'a [u8]> {
+        let offset = u32_at(entry, 8)? as usize;
+        let length = u32_at(entry, 12)? as usize;
+        self.data
+            .get(offset..)
+            .and_then(|tail| tail.get(..length))
+            .ok_or_else(|| (self.malformed)("table past the end"))
     }
 
     fn get(&self, tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
@@ -190,21 +238,31 @@ impl<'a> Tables<'a> {
             .0
             .iter()
             .find(|entry| &entry[..4] == tag)
-            .map(|entry| {
-                let offset = u32_at(entry, 8)? as usize;
-                let length = u32_at(entry, 12)? as usize;
-                self.data
-                    .get(offset..)
-                    .and_then(|tail| tail.get(..length))
-                    .ok_or_else(|| bad("table past the end"))
-            })
+            .map(|entry| self.entry_data(entry))
             .transpose()
     }
 
     fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
         self.get(tag)?
-            .ok_or_else(|| bad(&format!("no {} table", String::from_utf8_lossy(tag))))
+            .ok_or_else(|| (self.malformed)(&format!("no {} table", String::from_utf8_lossy(tag))))
     }
+}
+
+pub(super) fn opentype_truetype(data: &[u8], simple: bool) -> Result<()> {
+    let tables = Tables::read_opentype(data, b"\0\x01\0\0")?;
+    for tag in [b"head", b"hhea", b"hmtx", b"maxp", b"loca", b"glyf"] {
+        tables.required(tag)?;
+    }
+    if simple {
+        tables.required(b"cmap")?;
+    }
+    Ok(())
+}
+
+pub(super) fn opentype_cff(data: &[u8]) -> Result<&[u8]> {
+    let tables = Tables::read_opentype(data, b"OTTO")?;
+    tables.required(b"cmap")?;
+    tables.required(b"CFF ")
 }
 
 impl TrueType {

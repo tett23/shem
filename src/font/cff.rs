@@ -774,12 +774,21 @@ impl Cff {
         Self::parse_inner(data, false).map(|(cff, _)| cff)
     }
 
+    pub(super) fn check_opentype_header(data: &[u8]) -> Result<()> {
+        Self::check_cff1_header(data, usize::from(u8_at(data, 2)?), "OpenType")
+    }
+
+    fn check_cff1_header(data: &[u8], header_size: usize, format: &str) -> Result<()> {
+        if u8_at(data, 0)? != 1 || header_size < 4 || !(1..=4).contains(&u8_at(data, 3)?) {
+            return Err(bad(&format!("{format} requires a CFF 1 header")));
+        }
+        Ok(())
+    }
+
     fn parse_inner(data: &[u8], type1c: bool) -> Result<(Self, Option<Type1cEncoding>)> {
         let header_size = usize::from(u8_at(data, 2)?);
-        if type1c
-            && (u8_at(data, 0)? != 1 || header_size < 4 || !(1..=4).contains(&u8_at(data, 3)?))
-        {
-            return Err(bad("Type1C requires a CFF 1 header"));
+        if type1c {
+            Self::check_cff1_header(data, header_size, "Type1C")?;
         }
         let (names, at) = parse_index(data, header_size)?;
         if names.len() != 1 {

@@ -40,7 +40,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **埋め込み OpenType（未実装）**：`FontFile3` の OpenType から TrueType と CFF 1 の輪郭を読み、既存の文字描画に接続する（[ADR 0055](adr/0055-render-embedded-opentype-fonts.md)）。
 - **追加のフォント資源**：`MMType1`、標準 14 フォントの代替、埋め込みアウトラインの残りを扱う。
 - 内容のストリーム：インライン画像、Type 3 のフォントの `d0` と `d1`、`gs`
 - Type 3 フォント：グリフの内容ストリームを描画する。

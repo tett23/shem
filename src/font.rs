@@ -16,7 +16,7 @@ use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
-use truetype::{SimpleEncoding, TrueType};
+use truetype::{SimpleEncoding, TrueType, opentype_cff, opentype_truetype};
 use type1::Type1;
 
 /// A segment of a glyph's outline, in glyph units.
@@ -198,6 +198,11 @@ enum SimpleFontKind {
     Type1,
 }
 
+enum FontFile3Kind {
+    Cff,
+    OpenType,
+}
+
 struct SimpleFont {
     gids: [u16; 256],
     first_char: u8,
@@ -224,6 +229,10 @@ pub struct Font {
 
 fn unsupported(key: &str, value: &Object) -> Error {
     Error::new(format!("unsupported {key} {}", value.describe()))
+}
+
+fn opentype_error(error: Error) -> Error {
+    Error::new(format!("FontFile3 Subtype OpenType: {error}"))
 }
 
 fn dict_of(doc: &Document, obj: &Object, what: &str) -> Result<Dict> {
@@ -280,11 +289,12 @@ impl Font {
             .as_ref()
             .and_then(Object::as_name)
         {
-            Some(b"CIDFontType0") => Program::Cff(Cff::parse(&Self::cff_data(
+            Some(b"CIDFontType0") => Program::Cff(Self::load_cff(
                 doc,
                 &descriptor,
                 b"CIDFontType0C",
-            )?)?),
+                Cff::parse,
+            )?),
             Some(b"CIDFontType2") => {
                 let cid_to_gid = match doc.get(&descendant, "CIDToGIDMap")? {
                     None => None,
@@ -307,7 +317,7 @@ impl Font {
                     Some(other) => return Err(unsupported("CIDToGIDMap", &other)),
                 };
                 Program::TrueType {
-                    font: TrueType::parse(&Self::truetype_data(doc, &descriptor)?)?,
+                    font: TrueType::parse(&Self::truetype_data(doc, &descriptor, false)?)?,
                     cid_to_gid,
                 }
             }
@@ -337,21 +347,65 @@ impl Font {
         })
     }
 
-    fn truetype_data(doc: &Document, descriptor: &Dict) -> Result<Vec<u8>> {
-        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile2")? else {
-            return Err(Error::new("font program not embedded: no FontFile2"));
-        };
-        doc.stream_data(&file)
+    fn truetype_data(doc: &Document, descriptor: &Dict, simple: bool) -> Result<Vec<u8>> {
+        match doc.get(descriptor, "FontFile2")? {
+            Some(Object::Stream(file)) => doc.stream_data(&file),
+            Some(_) => Err(Error::new("font program not embedded: no FontFile2")),
+            None => {
+                let (data, _) = Self::fontfile3_data(doc, descriptor, None)?;
+                opentype_truetype(&data, simple).map_err(opentype_error)?;
+                Ok(data)
+            }
+        }
     }
 
-    fn cff_data(doc: &Document, descriptor: &Dict, subtype: &[u8]) -> Result<Vec<u8>> {
-        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile3")? else {
-            return Err(Error::new("font program not embedded: no FontFile3"));
+    fn fontfile3_data(
+        doc: &Document,
+        descriptor: &Dict,
+        legacy_cff_subtype: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, FontFile3Kind)> {
+        let missing = || {
+            Error::new(if legacy_cff_subtype.is_some() {
+                "font program not embedded: no FontFile3"
+            } else {
+                "font program not embedded: no FontFile2"
+            })
         };
-        match doc.get(&file.dict, "Subtype")? {
-            Some(Object::Name(name)) if name == subtype => doc.stream_data(&file),
-            Some(other) => Err(unsupported("FontFile3 Subtype", &other)),
-            None => Err(Error::new("unsupported FontFile3 without a Subtype")),
+        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile3")? else {
+            return Err(missing());
+        };
+        let kind = match doc.get(&file.dict, "Subtype")? {
+            Some(Object::Name(name)) if name == b"OpenType" => {
+                if doc.version() < (1, 6) {
+                    return Err(opentype_error(Error::new("requires PDF 1.6 or later")));
+                }
+                FontFile3Kind::OpenType
+            }
+            Some(Object::Name(name)) if Some(name.as_slice()) == legacy_cff_subtype => {
+                FontFile3Kind::Cff
+            }
+            _ if legacy_cff_subtype.is_none() => return Err(missing()),
+            Some(other) => return Err(unsupported("FontFile3 Subtype", &other)),
+            None => return Err(Error::new("unsupported FontFile3 without a Subtype")),
+        };
+        Ok((doc.stream_data(&file)?, kind))
+    }
+
+    fn load_cff<T>(
+        doc: &Document,
+        descriptor: &Dict,
+        legacy_subtype: &[u8],
+        parse: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        let (data, kind) = Self::fontfile3_data(doc, descriptor, Some(legacy_subtype))?;
+        match kind {
+            FontFile3Kind::Cff => parse(&data),
+            FontFile3Kind::OpenType => opentype_cff(&data)
+                .and_then(|cff| {
+                    Cff::check_opentype_header(cff)?;
+                    parse(cff)
+                })
+                .map_err(opentype_error),
         }
     }
 
@@ -379,7 +433,7 @@ impl Font {
             });
             Ok((Program::Type1(Box::new(font)), gids))
         } else {
-            let (font, names) = Cff::parse_type1c(&Self::cff_data(doc, descriptor, b"Type1C")?)?;
+            let (font, names) = Self::load_cff(doc, descriptor, b"Type1C", Cff::parse_type1c)?;
             let gids = PdfSimpleEncoding::named_glyphs(encoding, names.builtin_gids(), |name| {
                 names.gid_by_name(name)
             });
@@ -451,7 +505,7 @@ impl Font {
         };
         let (program, gids) = match kind {
             SimpleFontKind::TrueType => {
-                let data = Self::truetype_data(doc, &descriptor)?;
+                let data = Self::truetype_data(doc, &descriptor, true)?;
                 let (font, gids) = match encoding {
                     Some(PdfSimpleEncoding::Named(encoding)) => {
                         TrueType::parse_simple(&data, encoding)?

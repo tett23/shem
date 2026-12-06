@@ -319,6 +319,25 @@ Type 1 の `callothersubr` は Flex の 0〜2 番とヒント置換の 3 番を�
 
 ヒント置換は 3 番の引数で指定した局所サブルーチンの番号を `pop` でスタックに戻し、`callsubr` でその中のステムヒントを検査する。ヒント置換は輪郭や字送りを変えない。未対応の番号、呼び出し順や引数の誤り、Flex の点数の過不足は出力前にエラーにする。Flex やヒント置換で処理した数と演算子も、グリフ当たりの処理数に含める（[ADR 0054](adr/0054-decode-type1-flex-and-hint-replacement.md)）。
 
+### 埋め込み OpenType
+
+有効な PDF の版が 1.6 以上の場合は、フォント記述子の `FontFile3` のうち、ストリーム辞書で `/Subtype /OpenType` を指定したフォントを扱う。
+`TrueType` と `CIDFontType2` の辞書には `glyf` の輪郭を使い、`Type1` と `CIDFontType0` の辞書には `CFF ` の CFF 1 の輪郭を使う。
+テーブルのタグは 4 バイトで、`CFF ` の最後の 1 バイトは空白である。
+単純フォントは既存のエンコーディングの規則でグリフを選び、CIDFont は既存の CID からグリフ ID への変換を使う。
+字送りと縦書きの位置は PDF の幅と縦書き用メトリクスで決まる。
+
+ストリーム復号後にテーブルの範囲とタグの重複を検査する。
+TrueType の輪郭では `head`、`hhea`、`hmtx`、`maxp`、`loca`、`glyf` を必要とする。
+`cmap` は単純 TrueType と CFF 1 で必要とし、単純 TrueType の場合にグリフ選択に使う。
+OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
+カラーやビットマップのテーブルを併せ持つフォントも、対応するモノクロの輪郭を描く。
+`Type1` では `FontFile`、`TrueType` と `CIDFontType2` では `FontFile2` が解決でき、値が `null` 以外なら、そのキーを優先する。
+キーの解決または選んだ値の型やデータに誤りがあれば、そのエラーを返す。
+
+必須テーブルが欠けている場合や復号済みストリームの外を参照する場合、CFF2、フォントコレクション、`fvar` のある可変フォントでは事前検査でエラーを返す。
+事前検査でフォントのエラーが出た場合は、`--on-unsupported mark` を指定しても画像は出力しない（[ADR 0055](adr/0055-render-embedded-opentype-fonts.md)）。
+
 ## 画像と図版
 
 画像と図版（Form XObject）は、中身を復号し、解釈して描く（[ADR 0027](adr/0027-images-and-figures.md)）。
