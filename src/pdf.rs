@@ -5,6 +5,7 @@
 
 pub(crate) mod filter;
 pub mod lexer;
+pub(crate) mod mark;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};

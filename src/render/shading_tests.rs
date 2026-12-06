@@ -1,6 +1,81 @@
 use super::tests::{page_pdf, render_pdf};
 use super::*;
 
+#[test]
+fn adr0053_i4_mesh_fallback_checks_required_fields_function_and_stream_filters() {
+    use super::shading::mesh_fallback;
+    use crate::error::UnsupportedFeature;
+    let fields = "/ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8";
+    let check = |metadata: &str, bytes: &str, extras: &[&str]| {
+        let mesh = format!(
+            "<< {fields} {metadata} /Length {} >>\nstream\n{bytes}\nendstream",
+            bytes.len()
+        );
+        let objects = [&[mesh.as_str()][..], extras].concat();
+        let data = page_pdf(
+            "0 0 10 10",
+            "/Shading << /Mesh 5 0 R >>",
+            "/Mesh sh",
+            &objects,
+        );
+        let doc = Document::parse(&data).unwrap();
+        let resources = doc.pages().unwrap().remove(0).resources;
+        mesh_fallback(&doc, &resources, b"Mesh")
+    };
+    let triangle = "/Decode [0 10 0 10 0 1 0 1 0 1]";
+    for (kind, setup) in [
+        (4, "/BitsPerFlag 2"),
+        (5, "/VerticesPerRow 2"),
+        (6, "/BitsPerFlag 4"),
+        (7, "/BitsPerFlag 8"),
+    ] {
+        let metadata = format!("/ShadingType {kind} {setup} {triangle} /BBox [1 2 3 4]");
+        let fallback = check(&metadata, "x", &[]).unwrap().unwrap();
+        assert_eq!(fallback.feature, UnsupportedFeature::Mesh(kind));
+        assert_eq!(fallback.object, Some(5));
+        assert_eq!(
+            fallback.bounds,
+            Some([1, 2, 3, 4].map(|i| Fixed::from_int(i).unwrap()))
+        );
+    }
+    let empty = check(
+        &format!("/ShadingType 4 /BitsPerFlag 2 {triangle}"),
+        "",
+        &[],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(empty.bounds, Some([Fixed::ZERO; 4]));
+    let huge = check(
+        &format!("/ShadingType 5 /VerticesPerRow 999999999 {triangle}"),
+        "x",
+        &[],
+    )
+    .unwrap_err();
+    assert!(huge.message().contains("decoded data larger than"));
+    for (extra, body) in [
+        ("/BitsPerFlag 2", "x"),
+        ("/BitsPerFlag 3 /Decode [0 10 0 10 0 1 0 1 0 1]", "x"),
+        (
+            "/BitsPerFlag 2 /Decode [0 10 0 10 0 1] /Function 99 0 R",
+            "x",
+        ),
+        (
+            "/BitsPerFlag 2 /Decode [0 10 0 10 0 1 0 1 0 1] /BBox 99 0 R",
+            "x",
+        ),
+        (
+            "/BitsPerFlag 2 /Decode [0 10 0 10 0 1 0 1 0 1] /Filter /ASCIIHexDecode",
+            "g>",
+        ),
+    ] {
+        assert!(
+            check(&format!("/ShadingType 4 {extra}"), body, &[]).is_err(),
+            "{extra}"
+        );
+    }
+}
+
 const CMYK_RAMP: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 1] /C1 [0 0 0 0] /N 1 >>";
 
 fn axial(function: &str) -> String {

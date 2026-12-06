@@ -19,7 +19,11 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+mod fallback;
 mod shading;
+
+pub(crate) use fallback::FallbackNotice;
+use fallback::{Marking, Plan};
 
 /// The largest number of pixels of a page (docs/adr/0007).
 const MAX_PIXELS: u128 = 1 << 28;
@@ -354,6 +358,10 @@ struct Renderer<'a> {
     pending_clip: Option<FillRule>,
     // The parallelogram of an image or the BBox of a form (docs/adr/0027).
     quad: Path,
+    marking: Marking,
+    op_number: usize,
+    op_offset: usize,
+    form_bounds: Option<([Point; 4], Option<u32>)>,
 }
 
 fn thousandth(value: Fixed) -> Result<Fixed> {
@@ -446,7 +454,7 @@ impl Renderer<'_> {
         if self.state.clips > MAX_CLIPS {
             return Err(Error::new(format!("clips nested deeper than {MAX_CLIPS}")));
         }
-        if !self.paint {
+        if !self.paint && !self.marking.collecting() {
             return Ok(());
         }
         let keep = self
@@ -1013,6 +1021,12 @@ impl Renderer<'_> {
             .and_then(Object::as_name)
         {
             Some(b"Image") => {
+                if self.marking.collecting()
+                    && let Some((feature, width, height)) =
+                        picture::image_fallback(self.doc, &stream, &self.resources)?
+                {
+                    return self.mark_image(feature, num, width, height);
+                }
                 let doc = self.doc;
                 let picture = match num {
                     Some(n) => self.pictures.get(n, || picture::load(doc, &stream))?,
@@ -1020,7 +1034,7 @@ impl Renderer<'_> {
                 };
                 self.place(&picture)
             }
-            Some(b"Form") => self.form(&stream),
+            Some(b"Form") => self.form(&stream, num),
             Some(b"PS") => Ok(()),
             _ => {
                 let subtype = self
@@ -1144,7 +1158,7 @@ impl Renderer<'_> {
     /// Draws a form: `q`, its `Matrix` on the CTM, the clip of its `BBox`,
     /// its content with its `Resources`, `Q` (ISO 32000-1 8.10.1,
     /// docs/adr/0027).
-    fn form(&mut self, stream: &Stream) -> Result<()> {
+    fn form(&mut self, stream: &Stream, number: Option<u32>) -> Result<()> {
         let dict = &stream.dict;
         ["Group", "Ref", "OC"]
             .iter()
@@ -1207,15 +1221,18 @@ impl Renderer<'_> {
         let result = (|| {
             self.state.ctm = matrix.concat(&self.state.ctm)?;
             self.clip_rectangle(rect)?;
+            let bounds = self.form_bounds;
+            if self.marking.collecting() {
+                self.form_bounds = Some((self.quad_of(rect)?, number));
+            }
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = ops
-                .iter()
-                .try_for_each(|op| self.op(&op.operator).map_err(|e| e.at_offset(op.offset)));
+            let drawn = ops.iter().try_for_each(|op| self.dispatch(op));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
+            self.form_bounds = bounds;
             drawn
         })();
         // Q, whatever the content left on the stack
@@ -1511,7 +1528,15 @@ impl Renderer<'_> {
                 self.show_text(s)?;
             }
             Operator::Do(name) => self.xobject(name)?,
-            Operator::Shade(name) => self.shade(name)?,
+            Operator::Shade(name) => {
+                if self.marking.collecting()
+                    && let Some(mesh) = shading::mesh_fallback(self.doc, &self.resources, name)?
+                {
+                    self.mark_mesh(mesh.feature, mesh.object, mesh.bounds)?;
+                } else {
+                    self.shade(name)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1599,8 +1624,16 @@ fn interpret(
 ) -> Result<()> {
     let at_page = |e: Error| e.at_page(page.index + 1);
     let mut ops: Vec<Op> = recycle(std::mem::take(&mut ws.ops));
-    let result =
-        interpret_ops((doc, dpi, caches), page, paint, ws, &mut ops, true).map_err(at_page);
+    let result = interpret_ops(
+        (doc, dpi, caches),
+        page,
+        paint,
+        ws,
+        &mut ops,
+        true,
+        &mut Marking::Strict,
+    )
+    .map_err(at_page);
     ws.ops = recycle(ops);
     result
 }
@@ -1619,6 +1652,7 @@ fn interpret_ops<'c>(
     ws: &mut Workspace,
     ops: &mut Vec<Op<'c>>,
     parse: bool,
+    marking: &mut Marking,
 ) -> Result<()> {
     // Operators parsed by the check of the page are given as they are.
     if parse {
@@ -1632,6 +1666,9 @@ fn interpret_ops<'c>(
         (width, height)
     };
     let ctm = page_matrix(page.rendering_box, dpi, page.user_unit, page.rotate)?;
+    if let Marking::WholePage = marking {
+        return fallback::paint_whole_page(&mut ws.canvas, &mut ws.scratch, width, height);
+    }
     let mut canvas = std::mem::take(&mut ws.canvas);
     if paint {
         canvas.reset(width, height);
@@ -1642,6 +1679,10 @@ fn interpret_ops<'c>(
         pictures,
         resources: Cow::Borrowed(&page.resources),
         page_resources: &page.resources,
+        marking: std::mem::take(marking),
+        op_number: 0,
+        op_offset: 0,
+        form_bounds: None,
         canvas,
         width,
         height,
@@ -1702,12 +1743,9 @@ fn interpret_ops<'c>(
         if page.rendering_box != page.media_box {
             renderer.clip_rectangle(page.rendering_box)?;
         }
-        ops.iter().try_for_each(|op| {
-            renderer
-                .op(&op.operator)
-                .map_err(|e| e.at_offset(op.offset))
-        })?;
-        renderer.draw_dynamic_annotations(page, ctm)
+        ops.iter().try_for_each(|op| renderer.dispatch(op))?;
+        renderer.draw_dynamic_annotations(page, ctm)?;
+        renderer.marking.finish(width, height)
     })();
     ws.canvas = renderer.canvas;
     ws.glyph = renderer.glyph;
@@ -1724,6 +1762,7 @@ fn interpret_ops<'c>(
     ws.user_strokes = renderer.user_strokes;
     ws.clips = renderer.clips;
     ws.quad = renderer.quad;
+    *marking = renderer.marking;
     result
 }
 
@@ -1742,7 +1781,12 @@ pub struct Session<'a> {
     /// The operators of each page that the check parsed, until the page is
     /// rendered; only for pages borrowed by [`Session::from_pages`], whose
     /// contents outlive the session (docs/adr/0015).
-    parsed: Vec<Mutex<Option<Vec<Op<'a>>>>>,
+    parsed: Vec<Mutex<Option<PreparedPage<'a>>>>,
+}
+
+struct PreparedPage<'a> {
+    ops: Vec<Op<'a>>,
+    plan: Option<Plan>,
 }
 
 /// The pages of a session: its own, or borrowed.
@@ -1864,11 +1908,12 @@ impl<'a> Session<'a> {
             ws,
             &mut ops,
             true,
+            &mut Marking::Strict,
         )
         .map_err(|e| e.at_page(p.index + 1))?;
         let mut slot = self.parsed[page].lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            *slot = Some(ops);
+            *slot = Some(PreparedPage { ops, plan: None });
         }
         Ok(())
     }
@@ -1882,7 +1927,7 @@ impl<'a> Session<'a> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
-            if let Some(mut ops) = taken {
+            if let Some(PreparedPage { mut ops, plan }) = taken {
                 interpret_ops(
                     (self.doc, self.dpi, (&self.fonts, &self.pictures)),
                     p,
@@ -1890,6 +1935,7 @@ impl<'a> Session<'a> {
                     ws,
                     &mut ops,
                     false,
+                    &mut plan.map_or(Marking::Strict, Plan::replay),
                 )
                 .map_err(|e| e.at_page(p.index + 1))?;
                 return Ok(&ws.canvas);
@@ -1915,6 +1961,51 @@ impl<'a> Session<'a> {
             self.check_with(ws, pages[k])
         })
         .map_err(|(_, e)| e)
+    }
+
+    /// Preflights the borrowed pages for the CLI's explicit mark mode.
+    pub(crate) fn check_pages_mark(
+        &self,
+        pages: &[usize],
+        jobs: NonZeroUsize,
+    ) -> Result<Vec<FallbackNotice>> {
+        let Pages::Borrowed(source) = self.pages else {
+            return Err(Error::new("mark mode needs borrowed pages"));
+        };
+        pages.iter().try_for_each(|&p| self.page(p).map(|_| ()))?;
+        crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
+            let index = pages[k];
+            let page = &source[index];
+            let mut ops = Vec::new();
+            let mut marking = Marking::Collect(Plan::default());
+            interpret_ops(
+                (self.doc, self.dpi, (&self.fonts, &self.pictures)),
+                page,
+                false,
+                ws,
+                &mut ops,
+                true,
+                &mut marking,
+            )
+            .map_err(|e| e.at_page(page.index + 1))?;
+            let Marking::Collect(plan) = marking else {
+                unreachable!("preflight returns its collection")
+            };
+            *self.parsed[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedPage {
+                ops,
+                plan: Some(plan),
+            });
+            Ok(())
+        })
+        .map_err(|(_, e)| e)?;
+        let mut notices = Vec::new();
+        for &index in pages {
+            let slot = self.parsed[index].lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(plan) = slot.as_ref().and_then(|prepared| prepared.plan.as_ref()) {
+                notices.extend(plan.notices(source[index].index + 1));
+            }
+        }
+        Ok(notices)
     }
 
     /// Renders the pages on at most `jobs` threads and gives each image to
@@ -1978,3 +2069,6 @@ mod text_tests;
 
 #[cfg(test)]
 mod dynamic_annotation_tests;
+
+#[cfg(test)]
+mod fallback_tests;

@@ -19,7 +19,7 @@ Its first user is [Golem](https://github.com/tett23/golem), a typesetting system
 These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
-- **Strict about page content**: unsupported page drawing operators and malformed drawing data stop rendering with an error.
+- **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
 - **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
@@ -100,7 +100,8 @@ This writes `out/page-0001.png`, `out/page-0002.png` and so on.
 `--pages 2-5` renders only some pages.
 In builds from the current source, `--box crop` renders the PDF's viewing area. The default is `--box media`, which renders the full page. The renderer applies the page rotation and scale specified by the PDF.
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
-If any page to render is outside the subset that shem reads, shem writes no file, prints the place to standard error and exits with 1.
+By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
+With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:

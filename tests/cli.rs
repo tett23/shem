@@ -881,6 +881,370 @@ fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+const MARK_IMAGE: &str = "/Width 8 /Height 8 /ColorSpace /DeviceGray";
+const MARK_MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+                         /BitsPerComponent 8 /BitsPerFlag 2";
+const MARK_DECODE: &str = "/Decode [0 20 0 20 0 1 0 1 0 1]";
+const JPX: &str = "/BitsPerComponent 8 /Filter /JPXDecode";
+const RED_PAGE: &str = "1 0 0 rg 0 0 20 20 re f";
+
+fn marker_pdf(pages: &[(&str, &str)], image: &str, mesh: &str) -> Vec<u8> {
+    let kids: Vec<_> = (0..pages.len())
+        .map(|i| format!("{} 0 R", 3 + 2 * i))
+        .collect();
+    let resources = 3 + 2 * pages.len();
+    let stream = |dict: &str, data: &str| {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    };
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
+    ];
+    for (i, (options, data)) in pages.iter().enumerate() {
+        let contents = 4 + 2 * i;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] {options} \
+             /Resources {resources} 0 R /Contents {contents} 0 R >>"
+        ));
+        objects.push(stream("", data));
+    }
+    let (image_object, mesh_object, form_object) = (resources + 1, resources + 2, resources + 3);
+    objects.extend([
+        format!(
+            "<< /XObject << /Image {image_object} 0 R /Form {form_object} 0 R >> \
+             /Shading << /Mesh {mesh_object} 0 R >> >>"
+        ),
+        stream(&format!("/Type /XObject /Subtype /Image {image}"), "ff>"),
+        stream(mesh, "bytes"),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 4 4] \
+                 /Resources << /Shading << /Mesh {mesh_object} 0 R >> >>"
+            ),
+            "1 0 0 1 100 100 cm /Mesh sh",
+        ),
+    ]);
+    pdf_of_objects(&objects)
+}
+
+fn marker_page(input: &str, out: &Path) -> (shem::raster::Canvas, String) {
+    let (status, stdout, stderr) = shem(&[
+        "render",
+        "--on-unsupported",
+        "mark",
+        "--dpi",
+        "72",
+        "--format",
+        "ppm",
+        input,
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stdout.is_empty());
+    let ppm = std::fs::read(out.join("page-0001.ppm")).unwrap();
+    (shem::image::decode(&ppm).unwrap(), stderr)
+}
+
+#[test]
+fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reasons() {
+    let dir = scratch("fallback-page");
+    let input = write_pdf(
+        &dir,
+        "fallback.pdf",
+        &marker_pdf(
+            &[
+                ("", RED_PAGE),
+                (
+                    "/CropBox [0 0 20 16] /Rotate 90",
+                    "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh",
+                ),
+                ("", "0 0 1 rg 0 0 5 5 re f"),
+            ],
+            &format!("{MARK_IMAGE} {JPX}"),
+            &format!("{MARK_MESH} {MARK_DECODE}"),
+        ),
+    );
+    let strict = dir.join("strict");
+    let args = ["render", "--dpi", "72", "--box", "crop", "--format", "ppm"];
+    let run = |options: &[&str], output: &Path| {
+        let mut command = args.to_vec();
+        command.extend_from_slice(options);
+        command.extend_from_slice(&[input.as_str(), output.to_str().unwrap()]);
+        shem(&command)
+    };
+    let (status, stdout, stderr) = run(&[], &strict);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.contains("page 2:") && stderr.contains("JPXDecode"),
+        "{stderr}"
+    );
+    assert!(!strict.exists());
+    assert_eq!(
+        run(&["--pages", "1,3"], &strict),
+        (0, String::new(), String::new())
+    );
+
+    let one = dir.join("one");
+    let many = dir.join("many");
+    let (status, stdout, stderr) = run(&["--on-unsupported", "mark", "--jobs", "1"], &one);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stdout.is_empty());
+    assert_eq!(
+        run(&["--on-unsupported", "mark", "--jobs", "3"], &many),
+        (status, stdout, stderr.clone())
+    );
+    let notices: Vec<_> = stderr.lines().collect();
+    assert_eq!(notices.len(), 2, "{stderr}");
+    for (notice, (object, feature)) in notices
+        .iter()
+        .zip([(10, "JPXDecode"), (11, "ShadingType 4")])
+    {
+        assert!(notice.contains("page 2:"), "{notice}");
+        assert!(notice.contains(&format!("object {object}:")), "{notice}");
+        assert!(notice.contains("offset "), "{notice}");
+        assert!(notice.contains(feature), "{notice}");
+        assert!(notice.contains("page substituted"), "{notice}");
+    }
+    assert_eq!(contents(&one), contents(&many));
+    assert_eq!(
+        files(&one),
+        ["page-0001.ppm", "page-0002.ppm", "page-0003.ppm"]
+    );
+    for name in files(&strict) {
+        assert_eq!(
+            std::fs::read(strict.join(&name)).unwrap(),
+            std::fs::read(one.join(&name)).unwrap()
+        );
+    }
+    let ppm = std::fs::read(one.join("page-0002.ppm")).unwrap();
+    let canvas = shem::image::decode(&ppm).unwrap();
+    assert_eq!((canvas.width, canvas.height), (16, 20));
+    assert_eq!(canvas.pixel(1, 10), [224; 3]);
+    assert!(canvas.pixel(7, 9)[0] < 224);
+}
+
+#[test]
+fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
+    let dir = scratch("fallback-images");
+    for (codec, image) in [
+        (
+            "JPXDecode",
+            "/BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode]",
+        ),
+        ("JBIG2Decode", "/BitsPerComponent 1 /Filter /JBIG2Decode"),
+        (
+            "CCITTFaxDecode",
+            "/BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 8 /Rows 8 >>",
+        ),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{codec}.pdf"),
+            &marker_pdf(
+                &[(
+                    "",
+                    &format!("{RED_PAGE} q 0 5 7 10 re W n 0 12 -12 3 8 4 cm /Image Do Q"),
+                )],
+                &format!("{MARK_IMAGE} {image}"),
+                "",
+            ),
+        );
+        let (canvas, stderr) = marker_page(&input, &dir.join(codec));
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(codec) && stderr.contains("region substituted"),
+            "{stderr}"
+        );
+        assert_eq!((canvas.width, canvas.height), (20, 20));
+        assert_eq!(canvas.pixel(3, 12), [224; 3]);
+        assert!(canvas.pixel(2, 9)[0] < 224);
+        for y in 0..20 {
+            for x in 0..20 {
+                if x >= 7 || !(5..15).contains(&y) {
+                    assert_eq!(canvas.pixel(x, y), [255, 0, 0], "{codec}: {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0053_i2_a1_mesh_markers_use_the_shading_box_or_the_form_entry_box() {
+    let dir = scratch("fallback-mesh");
+    for (label, operation, bbox, inside, outside) in [
+        ("bbox", "/Mesh sh", "/BBox [4 4 16 16]", (7, 10), (3, 10)),
+        ("form", "/Form Do", "", (5, 11), (12, 12)),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{label}.pdf"),
+            &marker_pdf(
+                &[("", &format!("{RED_PAGE} {operation}"))],
+                "",
+                &format!("{MARK_MESH} {MARK_DECODE} {bbox}"),
+            ),
+        );
+        let (canvas, stderr) = marker_page(&input, &dir.join(label));
+        assert!(
+            stderr.contains("ShadingType 4") && stderr.contains("region substituted"),
+            "{stderr}"
+        );
+        assert_eq!(canvas.pixel(inside.0, inside.1), [224; 3]);
+        assert_eq!(canvas.pixel(outside.0, outside.1), [255, 0, 0]);
+    }
+}
+
+#[test]
+fn adr0053_i2_an_empty_shading_box_has_no_marker_or_warning() {
+    let dir = scratch("fallback-empty-mesh");
+    let input = write_pdf(
+        &dir,
+        "empty.pdf",
+        &marker_pdf(
+            &[("", &format!("{RED_PAGE} /Mesh sh"))],
+            "",
+            &format!("{MARK_MESH} {MARK_DECODE} /BBox [4 4 4 16]"),
+        ),
+    );
+    let (canvas, stderr) = marker_page(&input, &dir.join("out"));
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(canvas.pixel(10, 10), [255, 0, 0]);
+}
+
+#[test]
+fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
+    let dir = scratch("fallback-fatal");
+    let default_image = format!("{MARK_IMAGE} {JPX}");
+    let broken_prefix =
+        format!("{MARK_IMAGE} /BitsPerComponent 8 /Filter [/FlateDecode /JPXDecode]");
+    for (name, second, third, image, mesh, needle) in [
+        (
+            "same-page",
+            "/Image Do /Missing Do",
+            "",
+            default_image.as_str(),
+            MARK_DECODE,
+            "Missing",
+        ),
+        (
+            "later-page",
+            "/Image Do",
+            "1 2 ]",
+            default_image.as_str(),
+            MARK_DECODE,
+            "page 3:",
+        ),
+        (
+            "required-key",
+            "/Image Do /Mesh sh",
+            "",
+            default_image.as_str(),
+            "",
+            "Decode",
+        ),
+        (
+            "after-whole-page",
+            "/Mesh sh 100000000 0 1 1 re f",
+            "",
+            default_image.as_str(),
+            MARK_DECODE,
+            "arithmetic overflow",
+        ),
+        (
+            "broken-prefix",
+            "/Image Do",
+            "",
+            broken_prefix.as_str(),
+            MARK_DECODE,
+            "corrupt Flate data",
+        ),
+        (
+            "sample-limit",
+            "/Image Do",
+            "",
+            "/Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode",
+            MARK_DECODE,
+            "image larger than",
+        ),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{name}.pdf"),
+            &marker_pdf(
+                &[("", RED_PAGE), ("", second), ("", third)],
+                image,
+                &format!("{MARK_MESH} {mesh}"),
+            ),
+        );
+        let out = dir.join(name);
+        for jobs in ["1", "3"] {
+            let (status, stdout, stderr) = shem(&[
+                "render",
+                "--on-unsupported",
+                "mark",
+                "--jobs",
+                jobs,
+                &input,
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!(status, 1, "{name}: {stderr}");
+            assert!(stdout.is_empty());
+            assert!(stderr.contains(needle), "{name}: {stderr}");
+            assert!(!stderr.contains("substituted"), "{name}: {stderr}");
+            assert!(!out.exists(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn adr0053_i1_a2_mark_mode_leaves_supported_fixtures_byte_identical() {
+    let dir = scratch("fallback-supported");
+    for (name, format) in [("sample", "ppm"), ("sample-marks", "png")] {
+        let check = |options: &[&str], output: &str| {
+            let input = fixture(name);
+            let out = dir.join(output);
+            let mut args = vec!["render", "--dpi", "50", "--format", format];
+            args.extend_from_slice(options);
+            args.extend_from_slice(&[input.as_str(), out.to_str().unwrap()]);
+            assert_eq!(shem(&args), (0, String::new(), String::new()));
+            contents(&out)
+        };
+        let normal = check(&[], "normal");
+        assert!(!normal.is_empty());
+        assert_eq!(normal, check(&["--on-unsupported", "mark"], "mark"));
+    }
+}
+
+#[test]
+fn adr0053_i1_on_unsupported_option_requires_mark_once() {
+    for (options, needle) in [
+        (&["--on-unsupported"][..], "--on-unsupported needs a value"),
+        (
+            &["--on-unsupported", "omit"][..],
+            "--on-unsupported must be mark",
+        ),
+        (
+            &["--on-unsupported", "mark", "--on-unsupported", "mark"][..],
+            "--on-unsupported is given twice",
+        ),
+    ] {
+        let mut args = vec!["render"];
+        args.extend_from_slice(options);
+        let (status, _, stderr) = shem(&args);
+        assert_eq!(status, 64, "{stderr}");
+        assert!(stderr.contains(needle), "{stderr}");
+    }
+    assert!(shem(&["--help"]).1.contains("--on-unsupported mark"));
+}
+
 #[test]
 fn the_output_does_not_depend_on_jobs() {
     let dir = scratch("jobs-same");

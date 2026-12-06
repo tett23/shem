@@ -1,8 +1,8 @@
 //! Byte filters shared by PDF streams, image data and the xref reader.
 
 use super::lexer::is_whitespace;
-use super::{Dict, MAX_STREAM_BYTES, Object, Stream};
-use crate::error::{Error, Result};
+use super::{Dict, Document, MAX_STREAM_BYTES, Object, Stream, mark};
+use crate::error::{Error, Result, UnsupportedFeature};
 use crate::flate;
 use crate::png::paeth;
 use std::borrow::Cow;
@@ -176,6 +176,116 @@ pub(super) fn decode_with(
     Filters::from_dict(dict, resolve, false)?
         .decode_bytes(data, limit, MAX_STREAM_BYTES)
         .map(Cow::into_owned)
+}
+
+/// Finds an eligible terminal image codec and checks its supported prefix.
+/// Only the supported byte filters are applied to the stream data.
+pub(crate) fn image_fallback(
+    doc: &Document,
+    stream: &Stream,
+) -> Result<Option<UnsupportedFeature>> {
+    let dict = &stream.dict;
+    let filter = match mark::get(doc, dict, "Filter")? {
+        Some(Object::Name(name)) => vec![Object::Name(name)],
+        Some(Object::Array(filters)) => filters,
+        _ => return Ok(None),
+    };
+    let Some((last, prefix)) = filter.split_last() else {
+        return Ok(None);
+    };
+    let feature = match mark::value(doc, last)?.as_name() {
+        Some(b"CCITTFaxDecode") => UnsupportedFeature::CcittFax,
+        Some(b"JBIG2Decode") => UnsupportedFeature::Jbig2,
+        Some(b"JPXDecode") => UnsupportedFeature::Jpx,
+        _ => return Ok(None),
+    };
+    let params = match mark::get(doc, dict, "DecodeParms")? {
+        None => Vec::new(),
+        Some(Object::Dict(d)) if prefix.is_empty() => vec![Object::Dict(d)],
+        Some(Object::Array(a)) if a.len() == filter.len() => a,
+        _ => return Err(mark::invalid("DecodeParms")),
+    };
+    let mut prefix_dict = Dict::new();
+    if let Some(external) = mark::get(doc, dict, "F")? {
+        return Err(unsupported("F", &external));
+    }
+    prefix_dict.insert(b"Filter".to_vec(), Object::Array(prefix.to_vec()));
+    if let Some((last, params)) = params.split_last() {
+        prefix_dict.insert(b"DecodeParms".to_vec(), Object::Array(params.to_vec()));
+        match mark::value(doc, last)? {
+            Object::Null => {}
+            Object::Dict(params) => fallback_parameters(doc, feature, &params)?,
+            _ => return Err(mark::invalid("DecodeParms")),
+        }
+    }
+    let bytes = Filters::from_dict(&prefix_dict, |v| mark::value(doc, v), false)?.bytes(
+        stream,
+        MAX_STREAM_BYTES,
+        MAX_STREAM_BYTES,
+    )?;
+    if bytes.len() > MAX_STREAM_BYTES {
+        return Err(flate::too_large(MAX_STREAM_BYTES));
+    }
+    if bytes.is_empty() {
+        return Err(mark::invalid("empty image data"));
+    }
+    Ok(Some(feature))
+}
+
+fn fallback_parameters(
+    doc: &Document,
+    feature: UnsupportedFeature,
+    parameters: &Dict,
+) -> Result<()> {
+    let mut fax_size = [1_728, 0];
+    for (key, parameter) in parameters {
+        let parameter = mark::value(doc, parameter)?;
+        if parameter == Object::Null {
+            continue;
+        }
+        let valid = match (feature, key.as_slice()) {
+            (UnsupportedFeature::CcittFax, b"K") => parameter.as_int().is_some(),
+            (UnsupportedFeature::CcittFax, b"Columns" | b"Rows") => {
+                let minimum = i64::from(key == b"Columns");
+                let Some(value) = parameter.as_int().filter(|v| *v >= minimum) else {
+                    return Err(mark::invalid(&String::from_utf8_lossy(key)));
+                };
+                fax_size[usize::from(key == b"Rows")] = value as u64;
+                true
+            }
+            (UnsupportedFeature::CcittFax, b"DamagedRowsBeforeError") => {
+                parameter.as_int().is_some_and(|value| value >= 0)
+            }
+            (
+                UnsupportedFeature::CcittFax,
+                b"EndOfLine" | b"EncodedByteAlign" | b"EndOfBlock" | b"BlackIs1",
+            ) => matches!(parameter, Object::Bool(_)),
+            (UnsupportedFeature::Jbig2, b"JBIG2Globals") => {
+                let Object::Stream(globals) = parameter else {
+                    return Err(mark::invalid("JBIG2Globals"));
+                };
+                mark::data(doc, &globals)?;
+                true
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(mark::invalid(&format!(
+                "DecodeParms {}",
+                String::from_utf8_lossy(key)
+            )));
+        }
+    }
+    if feature == UnsupportedFeature::CcittFax {
+        let [columns, rows] = fax_size;
+        if columns
+            .checked_mul(rows.max(1))
+            .is_none_or(|samples| samples > MAX_STREAM_BYTES as u64)
+        {
+            return Err(flate::too_large(MAX_STREAM_BYTES));
+        }
+    }
+    Ok(())
 }
 
 impl Filters {

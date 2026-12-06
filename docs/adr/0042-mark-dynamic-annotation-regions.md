@@ -1,6 +1,6 @@
 # ADR 0042: 動的な注釈の表示領域に代替表示を描く
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0053-mark-unrenderable-static-content.md"],"part":"ページ全体を代替表示にした場合の注釈"}]
 
 ## 文脈
 
