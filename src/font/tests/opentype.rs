@@ -31,7 +31,9 @@ fn sfnt(version: &[u8; 4], tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
 fn truetype_tables(program: &[u8]) -> Vec<(&[u8; 4], &[u8])> {
     let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
     program[12..12 + 16 * count]
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .map(|entry| {
             let offset = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
             let length = u32::from_be_bytes(entry[12..16].try_into().unwrap()) as usize;
