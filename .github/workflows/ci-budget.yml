@@ -16,7 +16,7 @@ jobs:
       contents: read
     steps:
       # workflow_run uses the default branch. Never check out the triggering PR.
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Collect first-attempt timings
@@ -37,10 +37,10 @@ jobs:
     outputs:
       ready: ${{ steps.measure.outputs.ready }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
           ref: 9b9e3f3e339ab69e0baf942d7d4a73359d11c3ea
@@ -77,7 +77,7 @@ jobs:
     concurrency:
       group: ci-latency-budget-report
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
           ref: 9b9e3f3e339ab69e0baf942d7d4a73359d11c3ea
