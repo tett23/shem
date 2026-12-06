@@ -1,6 +1,6 @@
 # ADR 0056: CI の待ち時間を 300 秒に抑える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
