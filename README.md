@@ -168,6 +168,8 @@ git config core.hooksPath .githooks
 ```
 
 Run the tests with `cargo test`.
+Documentation-only pull requests use the document checks workflow and start no builds or tests. The [CI time budget](docs/budgets.md) includes time spent waiting for runners.
+
 To test `shem.wasm`, build it with the Rust of `rust-toolchain.toml` and run the tests of Deno:
 
 ```sh

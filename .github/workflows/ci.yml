@@ -9,26 +9,103 @@ permissions:
   contents: read
 
 # A new push to a pull request cancels its running checks; every commit of
-# main keeps a run of its own
+# main keeps a run of its own.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The output is promised to be identical on x86-64 and aarch64, Linux and
-  # macOS, so the tests run on each of them
-  rust:
-    name: rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+  classify:
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+      budget_changed: ${{ steps.paths.outputs.budget_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      # The version of rust-toolchain.toml (docs/adr/0024)
+      - name: Classify the checked-out diff
+        id: paths
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.event.after }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            bash scripts/ci/classify-changes.sh 'HEAD^1' HEAD >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/ci/classify-changes.sh "$PUSH_BASE" "$PUSH_HEAD" >> "$GITHUB_OUTPUT"
+          fi
+
+  docs:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'true'
+    uses: ./.github/workflows/ci-documents.yml
+    with:
+      budget_changed: ${{ needs.classify.outputs.budget_changed == 'true' }}
+
+  # Keep the existing required check and propagate failures that would
+  # otherwise skip all of its dependent jobs.
+  adr:
+    needs: [classify, docs]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful classification and document checks
+        env:
+          CLASSIFY: ${{ needs.classify.result }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+          DOCS: ${{ needs.docs.result }}
+        run: |
+          if [ "$CLASSIFY" != success ]; then
+            echo 'Change classification failed.' >&2
+            exit 1
+          fi
+          case "$DOCS_ONLY" in
+            true)
+              if [ "$DOCS" != success ]; then
+                echo 'Document checks did not succeed.' >&2
+                exit 1
+              fi
+              ;;
+            false) ;;
+            *) echo 'Change classification returned an unexpected result.' >&2; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.classify.outputs.docs_only == 'false'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: tett23/adr-guard@ab55769152ed0f8a3465ee3435a2df43ab9d067f # v0.13.1
+        if: needs.classify.outputs.docs_only == 'false'
+        with:
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          allow-status: true
+          allow-links: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.classify.outputs.docs_only == 'false' && needs.classify.outputs.budget_changed == 'true'
+        with:
+          repository: tett23/dotfiles
+          ref: 9b9e3f3e339ab69e0baf942d7d4a73359d11c3ea
+          path: .budget-tools
+          persist-credentials: false
+      - name: Check the budget definition
+        if: needs.classify.outputs.docs_only == 'false' && needs.classify.outputs.budget_changed == 'true'
+        run: sh scripts/ci/validate-ci-budget.sh .budget-tools/bin/budget-check
+
+  # Preserve deterministic output on all three environments (docs/adr/0001).
+  rust-linux:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
+    name: rust (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    env:
+      RUNNER_LABEL: ubuntu-24.04
+    steps: &rust-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -37,73 +114,46 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
-      # src/ has no floating-point types (docs/adr/0001)
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-native-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-native-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-
       - run: sh scripts/ci/check-no-float.sh
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Test the change classifier
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: sh scripts/ci/test-classify-changes.sh
+      - name: Test CI latency measurement
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: sh scripts/ci/test-ci-latency.sh
 
-  # The module for the browser (docs/adr/0018): built for
-  # wasm32-unknown-unknown and loaded by Deno with no imports, it renders
-  # kanikosen at 144 dpi to the pixels of the native shem
-  wasm:
+  rust-linux-arm:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
+    name: rust (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    env:
+      RUNNER_LABEL: ubuntu-24.04-arm
+    steps: *rust-steps
+
+  rust-macos:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
+    name: rust (macos-15)
+    runs-on: macos-15
+    env:
+      RUNNER_LABEL: macos-15
+    steps: *rust-steps
+
+  # Retain the existing check names. The reusable workflow runs the
+  # document checks on Linux without starting either translation test job.
+  translations-linux:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
+    name: translations (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-unknown-unknown
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-${{ runner.arch }}-wasm-cargo-${{ hashFiles('Cargo.lock') }}
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
-        with:
-          deno-version: v2.9.7
-      - run: sh scripts/ci/build-wasm.sh "$RUNNER_TEMP/shem.wasm"
-      - name: Render kanikosen natively
-        run: |
-          cargo build --release --locked
-          target/release/shem render --dpi 144 --format ppm tests/fixtures/golem/kanikosen.pdf "$RUNNER_TEMP/ppm"
-      - run: deno fmt --check wasm/
-      - run: deno lint wasm/
-      - run: deno check wasm/test.ts
-      - name: Test the module
-        run: SHEM_WASM="$RUNNER_TEMP/shem.wasm" SHEM_PPM="$RUNNER_TEMP/ppm" deno test --allow-read --allow-env wasm/test.ts
-
-  # Committed ADRs change only in their status lines and links
-  adr:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: tett23/adr-guard@ab55769152ed0f8a3465ee3435a2df43ab9d067f # v0.13.1
-        with:
-          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          allow-status: true
-          allow-links: true
-
-  # A commit that changes README.md or CONTRIBUTING.md also changes its
-  # Japanese translation (docs/adr/0008). The script runs with the BSD tools
-  # of macOS and the GNU tools of Linux.
-  translations:
-    name: translations (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    steps:
+    steps: &translation-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -116,18 +166,21 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: sh scripts/check-translations.sh range "$BASE_SHA" "$HEAD_SHA"
 
-  # The PNGs of shem are checked with pngcheck and decoded by ImageMagick
-  # to the same pixels as shem's PPMs (docs/adr/0007)
-  png:
+  translations-macos:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
+    name: translations (macos-15)
+    runs-on: macos-15
+    steps: *translation-steps
+
+  native-release:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'false'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pngcheck and ImageMagick
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pngcheck imagemagick
       - name: Install Rust
         run: rustup toolchain install
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -136,6 +189,82 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-native-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-native-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-
       - run: cargo build --release --locked
-      - run: sh scripts/ci/check-png.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-release
+          path: target/release/shem
+          if-no-files-found: error
+          overwrite: true
+
+  # Compare the browser module with the native render (docs/adr/0018).
+  wasm:
+    needs: [classify, native-release]
+    if: always() && !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'false'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the native build
+        env:
+          NATIVE_RELEASE: ${{ needs.native-release.result }}
+        run: test "$NATIVE_RELEASE" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-release
+          path: ${{ runner.temp }}/native-release
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-wasm32-unknown-unknown-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml', 'scripts/ci/build-wasm.sh') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-wasm32-unknown-unknown-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml', 'scripts/ci/build-wasm.sh') }}-
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.7
+      - run: sh scripts/ci/build-wasm.sh "$RUNNER_TEMP/shem.wasm"
+      - name: Render kanikosen natively
+        run: |
+          chmod +x "$RUNNER_TEMP/native-release/shem"
+          "$RUNNER_TEMP/native-release/shem" render --dpi 144 --format ppm tests/fixtures/golem/kanikosen.pdf "$RUNNER_TEMP/ppm"
+      - run: deno fmt --check wasm/
+      - run: deno lint wasm/
+      - run: deno check wasm/test.ts
+      - name: Test the module
+        run: SHEM_WASM="$RUNNER_TEMP/shem.wasm" SHEM_PPM="$RUNNER_TEMP/ppm" deno test --allow-read --allow-env wasm/test.ts
+
+  # Check PNG structure and compare its decoded pixels with PPM (docs/adr/0007).
+  png:
+    needs: [classify, native-release]
+    if: always() && !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'false'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the native build
+        env:
+          NATIVE_RELEASE: ${{ needs.native-release.result }}
+        run: test "$NATIVE_RELEASE" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-release
+          path: ${{ runner.temp }}/native-release
+      - name: Install pngcheck and ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pngcheck imagemagick
+      - run: |
+          chmod +x "$RUNNER_TEMP/native-release/shem"
+          sh scripts/ci/check-png.sh "$RUNNER_TEMP/native-release/shem"
