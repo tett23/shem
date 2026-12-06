@@ -11,10 +11,11 @@
 
 use crate::clip::{Clip, mul_alpha};
 use crate::color::Device;
-use crate::error::{Error, Result};
-use crate::fixed::Matrix;
+use crate::error::{Error, Result, UnsupportedFeature};
+use crate::fixed::{Fixed, Matrix};
 use crate::jpeg;
-use crate::pdf::{Dict, Document, Object, Stream};
+use crate::pdf::filter::Filters;
+use crate::pdf::{Dict, Document, Object, Stream, mark};
 use crate::raster::{Canvas, FillRule, Path, Scratch, composite, visit_rows};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -109,36 +110,6 @@ impl Space {
             ));
         }
         Ok(Space::Indexed { base, hival, table })
-    }
-}
-
-/// The filter of an image: none, `FlateDecode` or `DCTDecode`
-/// (docs/adr/0027).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    None,
-    Flate,
-    Dct,
-}
-
-fn filter(doc: &Document, dict: &Dict) -> Result<Filter> {
-    if let Some(parms) = doc.get(dict, "DecodeParms")? {
-        return Err(unsupported("DecodeParms", &parms));
-    }
-    let filters = match doc.get(dict, "Filter")? {
-        None => vec![],
-        Some(Object::Array(a)) => a
-            .iter()
-            .map(|f| doc.resolve(f))
-            .collect::<Result<Vec<_>>>()?,
-        Some(f) => vec![f],
-    };
-    match filters.as_slice() {
-        [] => Ok(Filter::None),
-        [f] if f.as_name() == Some(b"FlateDecode") => Ok(Filter::Flate),
-        [f] if f.as_name() == Some(b"DCTDecode") => Ok(Filter::Dct),
-        [f] => Err(unsupported("Filter", f)),
-        many => Err(unsupported("Filter", &Object::Array(many.to_vec()))),
     }
 }
 
@@ -239,53 +210,57 @@ enum Samples {
 /// Reads the samples of `stream`, which has `width × height` pixels of
 /// `components` components (docs/adr/0027).
 fn samples(
-    doc: &Document,
+    filters: &Filters,
     stream: &Stream,
     width: usize,
     height: usize,
     components: usize,
     bits: u32,
 ) -> Result<Samples> {
-    match filter(doc, &stream.dict)? {
-        Filter::Dct => {
-            let image = jpeg::decode(&stream.data)?;
-            let check = |key: &str, dict: usize, frame: usize| {
-                if dict != frame {
-                    return Err(Error::new(format!(
-                        "{key} {dict} of the image does not match the JPEG frame ({frame})"
-                    )));
-                }
-                Ok(())
-            };
-            check("Width", width, image.width as usize)?;
-            check("Height", height, image.height as usize)?;
-            check(
-                "BitsPerComponent",
-                bits as usize,
-                usize::from(image.precision),
-            )?;
-            if components != usize::from(image.components) {
+    let row = (width * components * bits as usize).div_ceil(8);
+    let expected = row * height;
+    let wrong_size = || Error::new("the image data does not have the size of the image");
+    let bytes = filters
+        .bytes(stream, expected, expected.max(1 << 26))
+        .map_err(|error| {
+            if error == crate::flate::too_large(expected) {
+                wrong_size()
+            } else {
+                error
+            }
+        })?;
+    if filters.is_jpeg() {
+        let image = jpeg::decode(&bytes)?;
+        let check = |key: &str, dict: usize, frame: usize| {
+            if dict != frame {
                 return Err(Error::new(format!(
-                    "the color space of the image has {components} components but the JPEG frame {}",
-                    image.components
+                    "{key} {dict} of the image does not match the JPEG frame ({frame})"
                 )));
             }
-            Ok(Samples::Jpeg(image.samples))
+            Ok(())
+        };
+        check("Width", width, image.width as usize)?;
+        check("Height", height, image.height as usize)?;
+        check(
+            "BitsPerComponent",
+            bits as usize,
+            usize::from(image.precision),
+        )?;
+        if components != usize::from(image.components) {
+            return Err(Error::new(format!(
+                "the color space of the image has {components} components but the JPEG frame {}",
+                image.components
+            )));
         }
-        f => {
-            let row = (width * components * bits as usize).div_ceil(8);
-            let expected = row * height;
-            let data = match f {
-                Filter::None => stream.data.clone(),
-                _ => crate::flate::inflate_zlib(&stream.data, expected + 1)?,
-            };
-            if data.len() != expected {
-                return Err(Error::new(
-                    "the image data does not have the size of the image",
-                ));
-            }
-            Ok(Samples::Packed { data, bits })
+        Ok(Samples::Jpeg(image.samples))
+    } else {
+        if bytes.len() != expected {
+            return Err(wrong_size());
         }
+        Ok(Samples::Packed {
+            data: bytes.into_owned(),
+            bits,
+        })
     }
 }
 
@@ -344,7 +319,8 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let space = Space::load(doc, &space)?;
     let n = space.components();
     let (width, height) = dimensions(doc, dict, n)?;
-    let dct = filter(doc, dict)? == Filter::Dct;
+    let filters = Filters::from_dict(dict, |o| doc.resolve(o), true)?;
+    let dct = filters.is_jpeg();
     let allowed: &[i64] = match (&space, dct) {
         (_, true) => &[8, 12],
         (Space::Indexed { .. }, false) => &[1, 2, 4, 8],
@@ -352,7 +328,7 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     };
     let bits = bits_per_component(doc, dict, allowed)?;
     let invert = inverted(doc, dict, &space)?;
-    let samples = samples(doc, stream, width, height, n, bits)?;
+    let samples = samples(&filters, stream, width, height, n, bits)?;
     let mut rgb = vec![0u8; width * height * 3];
     let mut comps = [0u8; 4];
     let convert = |comps: &mut [u8; 4], out: &mut [u8]| -> Result<()> {
@@ -431,9 +407,17 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     })
 }
 
-/// Reads an `SMask`: a DeviceGray image of 8 bits with no filter or
-/// `FlateDecode`, which may have its own size (docs/adr/0027).
+/// Reads an 8-bit DeviceGray `SMask` using the byte filters.
+/// The mask may have its own size (docs/adr/0027).
 fn load_mask(doc: &Document, stream: &Stream) -> Result<Mask> {
+    load_mask_with(doc, stream, |v| doc.resolve(v))
+}
+
+fn load_mask_with(
+    doc: &Document,
+    stream: &Stream,
+    resolve_filter: impl FnMut(&Object) -> Result<Object>,
+) -> Result<Mask> {
     let dict = &stream.dict;
     check_keys(dict, SMASK)?;
     if let Some(sub) = doc.get(dict, "Subtype")?
@@ -455,10 +439,11 @@ fn load_mask(doc: &Document, stream: &Stream) -> Result<Mask> {
     if inverted(doc, dict, &Space::Device(Device::Gray))? {
         return Err(Error::new("unsupported Decode [1 0] of an SMask"));
     }
-    if filter(doc, dict)? == Filter::Dct {
+    let filters = Filters::from_dict(dict, resolve_filter, true)?;
+    if filters.is_jpeg() {
         return Err(Error::new("unsupported Filter DCTDecode of an SMask"));
     }
-    let alpha = match samples(doc, stream, width, height, 1, bits)? {
+    let alpha = match samples(&filters, stream, width, height, 1, bits)? {
         Samples::Packed { data, .. } => data,
         Samples::Jpeg(_) => unreachable!("the filter is not DCTDecode"),
     };
@@ -826,6 +811,193 @@ pub fn draw(
             });
         },
     );
+}
+
+/// Checks image dictionary entries independently of the terminal codec.
+pub(crate) fn image_fallback(
+    doc: &Document,
+    stream: &Stream,
+    resources: &Dict,
+) -> Result<Option<(UnsupportedFeature, usize, usize)>> {
+    let Some(feature) = crate::pdf::filter::image_fallback(doc, stream)? else {
+        return Ok(None);
+    };
+    let dict = &stream.dict;
+    let jpx = feature == UnsupportedFeature::Jpx;
+    let stencil = image_boolean(doc, dict, "ImageMask")?;
+    let space = match mark::get(doc, dict, "ColorSpace")? {
+        None if jpx || stencil => None,
+        Some(space) if !stencil => Some(mark::color(doc, resources, &space)?),
+        _ => return Err(mark::invalid("image ColorSpace")),
+    };
+    let bits = match mark::get(doc, dict, "BitsPerComponent")? {
+        None if jpx && !stencil => None,
+        None if stencil => Some(1),
+        Some(object) => match object.as_int() {
+            Some(bits @ (1 | 2 | 4 | 8 | 16)) if jpx && !stencil => Some(bits),
+            Some(1) => Some(1),
+            _ => return Err(mark::invalid("image BitsPerComponent")),
+        },
+        _ => return Err(mark::invalid("image BitsPerComponent")),
+    };
+    if !jpx && space.as_ref().is_some_and(|space| space.components != 1) {
+        return Err(mark::invalid("monochrome image ColorSpace"));
+    }
+    if let (Some(space), Some(bits)) = (&space, bits)
+        && space.indexed
+        && bits > 8
+    {
+        return Err(mark::invalid("Indexed image BitsPerComponent"));
+    }
+    for (key, expected) in [("Type", b"XObject".as_slice()), ("Subtype", b"Image")] {
+        if let Some(name) = mark::get(doc, dict, key)?
+            && name.as_name() != Some(expected)
+        {
+            return Err(mark::invalid(key));
+        }
+    }
+    if let Some(intent) = mark::get(doc, dict, "Intent")?
+        && !matches!(
+            intent.as_name(),
+            Some(b"AbsoluteColorimetric" | b"RelativeColorimetric" | b"Saturation" | b"Perceptual")
+        )
+    {
+        return Err(mark::invalid("Intent"));
+    }
+    image_boolean(doc, dict, "Interpolate")?;
+    let components = if stencil {
+        Some(1)
+    } else {
+        space.map(|space| space.components)
+    };
+    if let Some(decode) = mark::get(doc, dict, "Decode")? {
+        let values = mark::numbers(doc, &decode, "Decode")?;
+        if stencil {
+            if !matches!(
+                values.as_slice(),
+                [Fixed::ZERO, Fixed::ONE] | [Fixed::ONE, Fixed::ZERO]
+            ) {
+                return Err(mark::invalid("image mask Decode"));
+            }
+        } else if !jpx && components.is_some_and(|n| values.len() != n * 2) {
+            return Err(mark::invalid("Decode"));
+        }
+    }
+    let embedded_alpha = match mark::get(doc, dict, "SMaskInData")? {
+        None => false,
+        Some(Object::Int(n @ 0..=2)) if jpx && !stencil => n != 0,
+        _ => return Err(mark::invalid("SMaskInData")),
+    };
+    let (width, height) = dimensions(
+        doc,
+        dict,
+        components.unwrap_or(4) + usize::from(embedded_alpha),
+    )?;
+    if let Some(mask) = mark::get(doc, dict, "SMask")? {
+        let Object::Stream(mask) = mask else {
+            return Err(mark::invalid("SMask"));
+        };
+        if stencil || embedded_alpha {
+            return Err(mark::invalid("SMask"));
+        }
+        mark::get(doc, &mask.dict, "Subtype")?;
+        mark::get(doc, &mask.dict, "Decode")?;
+        load_mask_with(doc, &mask, |v| mark::value(doc, v))?;
+    }
+    if let Some(mask) = mark::get(doc, dict, "Mask")? {
+        if stencil {
+            return Err(mark::invalid("Mask on an image mask"));
+        }
+        check_fallback_mask(doc, mask, components, bits)?;
+    }
+    for (key, object) in dict {
+        if KEYS.iter().any(|(k, _)| *k == key)
+            || matches!(
+                key.as_slice(),
+                b"ImageMask" | b"Interpolate" | b"Mask" | b"SMaskInData"
+            )
+        {
+            continue;
+        }
+        let metadata = mark::value(doc, object)?;
+        match (key.as_slice(), metadata) {
+            (b"Metadata", Object::Stream(metadata)) => {
+                mark::data(doc, &metadata)?;
+            }
+            (b"Name", Object::Name(_))
+            | (b"ID", Object::String(_))
+            | (b"StructParent", Object::Int(0..)) => {}
+            _ => return Err(unsupported(&String::from_utf8_lossy(key), object)),
+        }
+    }
+    Ok(Some((feature, width, height)))
+}
+
+fn image_boolean(doc: &Document, dict: &Dict, key: &str) -> Result<bool> {
+    match mark::get(doc, dict, key)? {
+        None | Some(Object::Bool(false)) => Ok(false),
+        Some(Object::Bool(true)) => Ok(true),
+        _ => Err(mark::invalid(key)),
+    }
+}
+
+fn check_fallback_mask(
+    doc: &Document,
+    mask: Object,
+    components: Option<usize>,
+    bits: Option<i64>,
+) -> Result<()> {
+    match mask {
+        Object::Array(values) => {
+            let (pairs, rest) = values.as_chunks::<2>();
+            if !rest.is_empty() || components.is_some_and(|n| pairs.len() != n) || pairs.is_empty()
+            {
+                return Err(mark::invalid("Mask"));
+            }
+            for [low, high] in pairs {
+                let lo = mark::value(doc, low)?.as_int();
+                let hi = mark::value(doc, high)?.as_int();
+                if !matches!((lo, hi), (Some(a), Some(b)) if 0 <= a && a <= b && bits.is_none_or(|bits| b < 1 << bits))
+                {
+                    return Err(mark::invalid("Mask range"));
+                }
+            }
+            Ok(())
+        }
+        Object::Stream(mask) => {
+            let dict = &mask.dict;
+            if mark::required(doc, dict, "Subtype")?.as_name() != Some(b"Image")
+                || !image_boolean(doc, dict, "ImageMask")?
+            {
+                return Err(mark::invalid("Mask stream"));
+            }
+            let (width, height) = dimensions(doc, dict, 1)?;
+            if let Some(bits) = mark::get(doc, dict, "BitsPerComponent")?
+                && bits.as_int() != Some(1)
+            {
+                return Err(mark::invalid("Mask BitsPerComponent"));
+            }
+            for key in ["ColorSpace", "SMask", "Mask", "SMaskInData"] {
+                if mark::get(doc, dict, key)?.is_some() {
+                    return Err(mark::invalid(key));
+                }
+            }
+            if let Some(decode) = mark::get(doc, dict, "Decode")?
+                && !matches!(
+                    mark::numbers(doc, &decode, "Mask Decode")?.as_slice(),
+                    [Fixed::ZERO, Fixed::ONE] | [Fixed::ONE, Fixed::ZERO]
+                )
+            {
+                return Err(mark::invalid("Mask Decode"));
+            }
+            if crate::pdf::filter::image_fallback(doc, &mask)?.is_none() {
+                let filters = Filters::from_dict(dict, |v| mark::value(doc, v), false)?;
+                samples(&filters, &mask, width, height, 1, 1)?;
+            }
+            Ok(())
+        }
+        _ => Err(mark::invalid("Mask")),
+    }
 }
 
 #[cfg(test)]

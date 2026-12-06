@@ -19,7 +19,7 @@ Its first user is [Golem](https://github.com/tett23/golem), a typesetting system
 These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
-- **Strict about what it reads**: shem stops with an error at what it does not read, instead of drawing something else silently.
+- **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
 - **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
@@ -29,8 +29,15 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators. With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
+
+The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
+
+For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
+Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
+Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.
+Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -91,8 +98,10 @@ shem render --dpi 150 input.pdf out
 This writes `out/page-0001.png`, `out/page-0002.png` and so on.
 `--format ppm` writes PPM files instead, whose bytes depend only on the pixels.
 `--pages 2-5` renders only some pages.
+In builds from the current source, `--box crop` renders the PDF's viewing area. The default is `--box media`, which renders the full page. The renderer applies the page rotation and scale specified by the PDF.
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
-If any page to render is outside the subset that shem reads, shem writes no file, prints the place to standard error and exits with 1.
+By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
+With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:
@@ -173,3 +182,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made.
 
 [MIT](LICENSE).
 The JPEG decoder computes with the integer formulas of the Independent JPEG Group's libjpeg, written again here; see [NOTICE](NOTICE).
+The bundled CJK CMaps are distributed under the [Adobe CMap Resources license](LICENSE-Adobe-CMaps.md).
+The bundled glyph-name mappings are distributed under the [Adobe Glyph List license](LICENSE-Adobe-AGL.md).

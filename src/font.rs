@@ -1,8 +1,10 @@
-//! Fonts: the Type 0 fonts and CIDFonts of PDF, and the outlines of their
-//! glyphs (docs/adr/0004).
+//! Type 0, simple TrueType and Type 1 fonts, and their glyph outlines.
 
 pub mod cff;
+mod cmap;
+mod encoding;
 pub mod truetype;
+mod type1;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,9 +12,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
-use crate::pdf::{Dict, Document, Object};
+use crate::pdf::{Dict, Document, Object, Ref};
 use cff::Cff;
-use truetype::TrueType;
+use cmap::{CMap, Code};
+use encoding::{EncodingDictionary, named_gids};
+use truetype::{SimpleEncoding, TrueType};
+use type1::Type1;
 
 /// A segment of a glyph's outline, in glyph units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +30,26 @@ pub enum Segment {
 
 enum Program {
     Cff(Cff),
-    TrueType(TrueType),
+    Type1(Box<Type1>),
+    TrueType {
+        font: TrueType,
+        /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
+        cid_to_gid: Option<Vec<u8>>,
+    },
 }
+
+impl Program {
+    fn glyph_count(&self) -> usize {
+        match self {
+            Self::Cff(font) => font.glyph_count(),
+            Self::Type1(font) => font.glyph_count(),
+            Self::TrueType { font, .. } => font.glyph_count(),
+        }
+    }
+}
+
+/// Two bytes per CID, for the full range of 16-bit CIDs (docs/adr/0043).
+const MAX_CID_MAP_BYTES: usize = 2 * (u16::MAX as usize + 1);
 
 /// Metrics of CIDs: ranges of CIDs and their values (W or W2, ISO 32000-1 9.7.4.3).
 struct Metrics {
@@ -131,7 +154,57 @@ impl Metrics {
 /// An outline in the cache, and its [`extent`].
 type OutlineAndExtent = (Arc<[Segment]>, (u64, u64));
 
-/// A Type 0 font with one CIDFont, as Golem embeds it.
+enum Encoding {
+    Identity,
+    CMap(CMap),
+    Simple(Box<SimpleFont>),
+}
+
+enum PdfSimpleEncoding {
+    Named(SimpleEncoding),
+    Dictionary(EncodingDictionary),
+}
+
+impl PdfSimpleEncoding {
+    fn load(doc: &Document, font: &Dict) -> Result<Option<Self>> {
+        let Some(value) = doc.get(font, "Encoding")? else {
+            return Ok(None);
+        };
+        match &value {
+            Object::Name(name) => SimpleEncoding::from_name(name)
+                .map(Self::Named)
+                .ok_or_else(|| unsupported("Encoding", &value)),
+            Object::Dict(dict) => Ok(Self::Dictionary(EncodingDictionary::load(doc, dict)?)),
+            _ => Err(unsupported("Encoding", &value)),
+        }
+        .map(Some)
+    }
+
+    fn named_glyphs(
+        encoding: Option<Self>,
+        builtin: &[u16; 256],
+        gid_by_name: impl Fn(&[u8]) -> u16,
+    ) -> [u16; 256] {
+        match encoding {
+            Some(Self::Named(base)) => named_gids(base, gid_by_name),
+            Some(Self::Dictionary(dictionary)) => dictionary.named_gids(builtin, gid_by_name),
+            None => *builtin,
+        }
+    }
+}
+
+enum SimpleFontKind {
+    TrueType,
+    Type1,
+}
+
+struct SimpleFont {
+    gids: [u16; 256],
+    first_char: u8,
+    widths: Vec<Fixed>,
+}
+
+/// An embedded Type 0, simple TrueType or Type 1 font.
 pub struct Font {
     program: Program,
     /// The outline of each glyph ID, interpreted at its first use (docs/adr/0011).
@@ -140,6 +213,7 @@ pub struct Font {
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
+    encoding: Encoding,
     glyph_matrix: Result<Matrix>,
     widths: Metrics,
     default_width: Fixed,
@@ -164,19 +238,40 @@ impl Font {
         let font = dict_of(doc, obj, "the font")?;
         match doc.get(&font, "Subtype")? {
             Some(Object::Name(n)) if n == b"Type0" => {}
+            Some(Object::Name(n)) if n == b"TrueType" => {
+                return Self::load_simple(doc, &font, SimpleFontKind::TrueType);
+            }
+            Some(Object::Name(n)) if n == b"Type1" => {
+                return Self::load_simple(doc, &font, SimpleFontKind::Type1);
+            }
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
-        let vertical = match doc.get(&font, "Encoding")? {
-            Some(Object::Name(n)) if n == b"Identity-H" => false,
-            Some(Object::Name(n)) if n == b"Identity-V" => true,
-            Some(other) => return Err(unsupported("Encoding", &other)),
-            None => return Err(Error::new("a Type 0 font without an Encoding")),
+        let encoding = font
+            .get(b"Encoding".as_slice())
+            .map(|object| doc.resolve_with_ref(object))
+            .transpose()?;
+        let (vertical, cmap_source) = match encoding {
+            Some((Object::Name(n), _)) if n == b"Identity-H" => (false, None),
+            Some((Object::Name(n), _)) if n == b"Identity-V" => (true, None),
+            Some(source @ (Object::Name(_) | Object::Stream(_), _)) => (false, Some(source)),
+            None | Some((Object::Null, _)) => {
+                return Err(Error::new("a Type 0 font without an Encoding"));
+            }
+            Some((other, _)) => return Err(unsupported("Encoding", &other)),
         };
         let descendant = match doc.get(&font, "DescendantFonts")? {
             Some(Object::Array(a)) if a.len() == 1 => dict_of(doc, &a[0], "the CIDFont")?,
             _ => return Err(Error::new("DescendantFonts is not an array of one CIDFont")),
         };
+        let cmap = cmap_source
+            .as_ref()
+            .map(|(object, reference)| match object {
+                Object::Name(name) => CMap::load_predefined(doc, name, &descendant),
+                Object::Stream(stream) => CMap::load(doc, stream, &descendant, *reference),
+                _ => unreachable!("Encoding was checked above"),
+            })
+            .transpose()?;
         let descriptor = doc
             .get_dict(&descendant, "FontDescriptor")?
             .ok_or_else(|| Error::new("a CIDFont without a FontDescriptor"))?;
@@ -185,29 +280,36 @@ impl Font {
             .as_ref()
             .and_then(Object::as_name)
         {
-            Some(b"CIDFontType0") => {
-                let file = match doc.get(&descriptor, "FontFile3")? {
-                    Some(Object::Stream(s)) => s,
-                    _ => return Err(Error::new("font program not embedded: no FontFile3")),
-                };
-                match doc.get(&file.dict, "Subtype")? {
-                    Some(Object::Name(n)) if n == b"CIDFontType0C" => {}
-                    Some(other) => return Err(unsupported("FontFile3 Subtype", &other)),
-                    None => return Err(Error::new("unsupported FontFile3 without a Subtype")),
-                }
-                Program::Cff(Cff::parse(&doc.stream_data(&file)?)?)
-            }
+            Some(b"CIDFontType0") => Program::Cff(Cff::parse(&Self::cff_data(
+                doc,
+                &descriptor,
+                b"CIDFontType0C",
+            )?)?),
             Some(b"CIDFontType2") => {
-                match doc.get(&descendant, "CIDToGIDMap")? {
-                    None => {}
-                    Some(Object::Name(n)) if n == b"Identity" => {}
+                let cid_to_gid = match doc.get(&descendant, "CIDToGIDMap")? {
+                    None => None,
+                    Some(Object::Name(n)) if n == b"Identity" => None,
+                    Some(Object::Stream(stream)) => {
+                        let bytes = doc
+                            .stream_data_with_limit(&stream, MAX_CID_MAP_BYTES)
+                            .map_err(|e| Error::new(format!("CIDToGIDMap: {e}")))?;
+                        if bytes.is_empty()
+                            || bytes.len() > MAX_CID_MAP_BYTES
+                            || !bytes.len().is_multiple_of(2)
+                        {
+                            return Err(Error::new(format!(
+                                "CIDToGIDMap has invalid length {}: expected a nonzero even length of at most {MAX_CID_MAP_BYTES} bytes",
+                                bytes.len()
+                            )));
+                        }
+                        Some(bytes)
+                    }
                     Some(other) => return Err(unsupported("CIDToGIDMap", &other)),
-                }
-                let file = match doc.get(&descriptor, "FontFile2")? {
-                    Some(Object::Stream(s)) => s,
-                    _ => return Err(Error::new("font program not embedded: no FontFile2")),
                 };
-                Program::TrueType(TrueType::parse(&doc.stream_data(&file)?)?)
+                Program::TrueType {
+                    font: TrueType::parse(&Self::truetype_data(doc, &descriptor)?)?,
+                    cid_to_gid,
+                }
             }
             _ => return Err(Error::new("unsupported CIDFont Subtype")),
         };
@@ -220,16 +322,14 @@ impl Font {
             Some(other) => return Err(unsupported("DW2", &other)),
             None => (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
         };
-        let glyphs = match &program {
-            Program::Cff(c) => c.glyph_count(),
-            Program::TrueType(t) => t.glyph_count(),
-        };
+        let glyphs = program.glyph_count();
         Ok(Font {
             glyph_matrix: Font::compute_glyph_matrix(&program),
             program,
             outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
             interpretations: AtomicUsize::new(0),
-            vertical,
+            vertical: cmap.as_ref().map_or(vertical, CMap::is_vertical),
+            encoding: cmap.map_or(Encoding::Identity, Encoding::CMap),
             widths: Metrics::load(doc, doc.get(&descendant, "W")?, 1)?,
             default_width,
             vertical_metrics: Metrics::load(doc, doc.get(&descendant, "W2")?, 3)?,
@@ -237,12 +337,228 @@ impl Font {
         })
     }
 
+    fn truetype_data(doc: &Document, descriptor: &Dict) -> Result<Vec<u8>> {
+        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile2")? else {
+            return Err(Error::new("font program not embedded: no FontFile2"));
+        };
+        doc.stream_data(&file)
+    }
+
+    fn cff_data(doc: &Document, descriptor: &Dict, subtype: &[u8]) -> Result<Vec<u8>> {
+        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile3")? else {
+            return Err(Error::new("font program not embedded: no FontFile3"));
+        };
+        match doc.get(&file.dict, "Subtype")? {
+            Some(Object::Name(name)) if name == subtype => doc.stream_data(&file),
+            Some(other) => Err(unsupported("FontFile3 Subtype", &other)),
+            None => Err(Error::new("unsupported FontFile3 without a Subtype")),
+        }
+    }
+
+    fn load_type1(
+        doc: &Document,
+        descriptor: &Dict,
+        encoding: Option<PdfSimpleEncoding>,
+    ) -> Result<(Program, [u16; 256])> {
+        if let Some(file) = doc.get(descriptor, "FontFile")? {
+            let Object::Stream(file) = file else {
+                return Err(unsupported("FontFile", &file));
+            };
+            let length = |key| {
+                doc.get(&file.dict, key)?
+                    .and_then(|value| value.as_int())
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(|| {
+                        Error::new(format!("FontFile {key} must be a non-negative integer"))
+                    })
+            };
+            let lengths = [length("Length1")?, length("Length2")?, length("Length3")?];
+            let font = Type1::parse(&doc.stream_data(&file)?, lengths)?;
+            let gids = PdfSimpleEncoding::named_glyphs(encoding, font.builtin_gids(), |name| {
+                font.gid_by_name(name)
+            });
+            Ok((Program::Type1(Box::new(font)), gids))
+        } else {
+            let (font, names) = Cff::parse_type1c(&Self::cff_data(doc, descriptor, b"Type1C")?)?;
+            let gids = PdfSimpleEncoding::named_glyphs(encoding, names.builtin_gids(), |name| {
+                names.gid_by_name(name)
+            });
+            Ok((Program::Cff(font), gids))
+        }
+    }
+
+    fn truetype_encoding(
+        doc: &Document,
+        font: &Dict,
+        descriptor: &Dict,
+    ) -> Result<Option<PdfSimpleEncoding>> {
+        let flags = doc
+            .get(descriptor, "Flags")?
+            .as_ref()
+            .and_then(Object::as_int)
+            .and_then(|flags| u32::try_from(flags).ok());
+        let Some(flags) = flags else {
+            return Err(Error::new("invalid Flags in a TrueType FontDescriptor"));
+        };
+        const SYMBOLIC: u32 = 1 << 2;
+        const NONSYMBOLIC: u32 = 1 << 5;
+        match flags & (SYMBOLIC | NONSYMBOLIC) {
+            SYMBOLIC => Ok(None),
+            NONSYMBOLIC => PdfSimpleEncoding::load(doc, font),
+            _ => Err(Error::new(
+                "Flags must specify exactly one of Symbolic and Nonsymbolic",
+            )),
+        }
+    }
+
+    fn load_simple(doc: &Document, font: &Dict, kind: SimpleFontKind) -> Result<Self> {
+        let descriptor = doc.get_dict(font, "FontDescriptor")?.ok_or_else(|| {
+            Error::new(match kind {
+                SimpleFontKind::TrueType => "a simple TrueType font without a FontDescriptor",
+                SimpleFontKind::Type1 => "a simple Type 1 font without a FontDescriptor",
+            })
+        })?;
+        let encoding = match kind {
+            SimpleFontKind::TrueType => Self::truetype_encoding(doc, font, &descriptor)?,
+            SimpleFontKind::Type1 => PdfSimpleEncoding::load(doc, font)?,
+        };
+        let code = |key: &str| match doc.get(font, key)? {
+            Some(Object::Int(n)) => {
+                u8::try_from(n).map_err(|_| Error::new(format!("{key} is not a byte code")))
+            }
+            _ => Err(Error::new(format!("{key} is not a byte code"))),
+        };
+        let first_char = code("FirstChar")?;
+        let last_char = code("LastChar")?;
+        if first_char > last_char {
+            return Err(Error::new("FirstChar is greater than LastChar"));
+        }
+        let expected = usize::from(last_char - first_char) + 1;
+        let widths = match doc.get(font, "Widths")? {
+            Some(Object::Array(values)) if values.len() == expected => values
+                .iter()
+                .map(|value| doc.number(value))
+                .collect::<Result<Vec<_>>>()?,
+            _ => {
+                return Err(Error::new(format!(
+                    "Widths must contain {expected} numbers"
+                )));
+            }
+        };
+        let default_width = match doc.get(&descriptor, "MissingWidth")? {
+            Some(value) => doc.number(&value)?,
+            None => Fixed::ZERO,
+        };
+        let (program, gids) = match kind {
+            SimpleFontKind::TrueType => {
+                let data = Self::truetype_data(doc, &descriptor)?;
+                let (font, gids) = match encoding {
+                    Some(PdfSimpleEncoding::Named(encoding)) => {
+                        TrueType::parse_simple(&data, encoding)?
+                    }
+                    Some(PdfSimpleEncoding::Dictionary(encoding)) => {
+                        TrueType::parse_simple_with_names(&data, &encoding.glyph_names())?
+                    }
+                    None => TrueType::parse_simple_direct(&data)?,
+                };
+                (
+                    Program::TrueType {
+                        font,
+                        cid_to_gid: None,
+                    },
+                    gids,
+                )
+            }
+            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding)?,
+        };
+        let glyphs = program.glyph_count();
+        Ok(Self {
+            glyph_matrix: Self::compute_glyph_matrix(&program),
+            program,
+            outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
+            interpretations: AtomicUsize::new(0),
+            vertical: false,
+            encoding: Encoding::Simple(Box::new(SimpleFont {
+                gids,
+                first_char,
+                widths,
+            })),
+            widths: Metrics::new(Vec::new()),
+            default_width,
+            vertical_metrics: Metrics::new(Vec::new()),
+            default_vertical: (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
+        })
+    }
+
     pub fn is_vertical(&self) -> bool {
         self.vertical
     }
 
-    /// The matrix from glyph space to text space: the FontMatrix of a CFF
-    /// (always 1/1000 in v0.1), 1/unitsPerEm for TrueType.
+    /// Shows each complete character code from one PDF string.
+    pub(crate) fn for_each_character(
+        &self,
+        mut bytes: impl Iterator<Item = u8> + Clone,
+        mut show: impl FnMut(u16, bool) -> Result<()>,
+    ) -> Result<()> {
+        match &self.encoding {
+            Encoding::CMap(cmap) => {
+                while let Some(code) = cmap.decode_next(&mut bytes)? {
+                    show(self.embedded_cid(&code)?, code.word_space)?;
+                }
+                return Ok(());
+            }
+            Encoding::Simple(_) => {
+                return bytes.try_for_each(|code| show(u16::from(code), code == 32));
+            }
+            Encoding::Identity => {}
+        }
+        if !bytes.clone().count().is_multiple_of(2) {
+            return Err(Error::new("a string of odd length for a two-byte encoding"));
+        }
+        std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
+            .try_for_each(|cid| show(cid, false))
+    }
+
+    fn embedded_cid(&self, code: &Code) -> Result<u16> {
+        for cid in [code.cid, code.notdef, Some(0)].into_iter().flatten() {
+            if self.has_glyph_for_embedded_cid(cid)? {
+                return Ok(cid);
+            }
+        }
+        Err(Error::new("embedded CMap has no glyph for CID 0"))
+    }
+
+    fn has_glyph_for_embedded_cid(&self, cid: u16) -> Result<bool> {
+        match &self.program {
+            Program::Cff(cff) => Ok(cff
+                .mapped_gid(cid)
+                .is_some_and(|gid| usize::from(gid) < cff.glyph_count())),
+            Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
+            Program::TrueType {
+                font,
+                cid_to_gid: None,
+            } => Ok(usize::from(cid) < font.glyph_count()),
+            Program::TrueType {
+                font,
+                cid_to_gid: Some(map),
+            } => match Self::mapped_gid(map, cid) {
+                Some(gid) if usize::from(gid) >= font.glyph_count() => {
+                    Err(Error::new(format!("glyph {gid} is not in the font")))
+                }
+                Some(_) => Ok(true),
+                None => Ok(false),
+            },
+        }
+    }
+
+    fn mapped_gid(map: &[u8], cid: u16) -> Option<u16> {
+        let offset = 2 * usize::from(cid);
+        let pair = map.get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([pair[0], pair[1]]))
+    }
+
+    /// The matrix from glyph space to text space: 1/1000 for CFF and Type 1,
+    /// 1/unitsPerEm for TrueType.
     pub fn glyph_matrix(&self) -> Result<Matrix> {
         self.glyph_matrix.clone()
     }
@@ -251,9 +567,9 @@ impl Font {
     /// (docs/adr/0015).
     fn compute_glyph_matrix(program: &Program) -> Result<Matrix> {
         let s = match program {
-            Program::Cff(_) => Fixed::parse(b"0.001")?,
-            Program::TrueType(t) => {
-                Fixed::ONE.checked_div(Fixed::from_int(i64::from(t.units_per_em()))?)?
+            Program::Cff(_) | Program::Type1(_) => Fixed::parse(b"0.001")?,
+            Program::TrueType { font, .. } => {
+                Fixed::ONE.checked_div(Fixed::from_int(i64::from(font.units_per_em()))?)?
             }
         };
         Ok(Matrix::new([
@@ -266,11 +582,26 @@ impl Font {
         ]))
     }
 
-    /// The glyph ID of a CID (ISO 32000-1 9.7.4.2).
+    /// The glyph ID of a CID or of a simple-font character code.
     fn gid(&self, cid: u16) -> Result<u16> {
+        if let Encoding::Simple(simple) = &self.encoding {
+            return simple
+                .gids
+                .get(usize::from(cid))
+                .copied()
+                .ok_or_else(|| Error::new("simple font character code is not a byte"));
+        }
         match &self.program {
             Program::Cff(c) => c.gid(cid),
-            Program::TrueType(_) => Ok(cid),
+            Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
+            Program::TrueType {
+                cid_to_gid: None, ..
+            } => Ok(cid),
+            Program::TrueType {
+                cid_to_gid: Some(map),
+                ..
+            } => Self::mapped_gid(map, cid)
+                .ok_or_else(|| Error::new(format!("CIDToGIDMap has no entry for CID {cid}"))),
         }
     }
 
@@ -298,7 +629,7 @@ impl Font {
         match self.outlines.get(usize::from(gid)) {
             Some(cell) => cell
                 .get_or_init(|| {
-                    self.interpret_outline_into(cid, buffer)
+                    self.interpret_glyph_into(gid, buffer)
                         .map(|()| (Arc::from(buffer.as_slice()), extent(buffer)))
                 })
                 .clone(),
@@ -309,21 +640,21 @@ impl Font {
     /// The outline of the glyph of a CID, interpreted now, without the cache.
     pub fn interpret_outline(&self, cid: u16) -> Result<Vec<Segment>> {
         let mut out = Vec::new();
-        self.interpret_outline_into(cid, &mut out)?;
+        self.interpret_glyph_into(self.gid(cid)?, &mut out)?;
         Ok(out)
     }
 
-    /// [`Font::interpret_outline`] into `out`, which is cleared first.
-    fn interpret_outline_into(&self, cid: u16, out: &mut Vec<Segment>) -> Result<()> {
+    /// Interprets a glyph by GID into `out`, which is cleared first.
+    fn interpret_glyph_into(&self, gid: u16, out: &mut Vec<Segment>) -> Result<()> {
         self.interpretations.fetch_add(1, Ordering::Relaxed);
-        match &self.program {
-            Program::Cff(c) => c.outline_into(c.gid(cid)?, out),
-            Program::TrueType(t) => {
-                out.clear();
-                out.extend(t.outline(cid)?);
-                Ok(())
-            }
-        }
+        out.clear();
+        let segments = match &self.program {
+            Program::Cff(c) => return c.outline_into(gid, out),
+            Program::Type1(font) => font.outline(gid)?,
+            Program::TrueType { font, .. } => font.outline(gid)?,
+        };
+        out.extend(segments);
+        Ok(())
     }
 
     /// How many outlines were interpreted.
@@ -331,8 +662,15 @@ impl Font {
         self.interpretations.load(Ordering::Relaxed)
     }
 
-    /// The horizontal displacement w0 of a CID, in 1/1000 em.
+    /// The horizontal displacement of a CID or character code, in 1/1000 em.
     pub fn width(&self, cid: u16) -> Fixed {
+        if let Encoding::Simple(simple) = &self.encoding {
+            return cid
+                .checked_sub(u16::from(simple.first_char))
+                .and_then(|offset| simple.widths.get(usize::from(offset)))
+                .copied()
+                .unwrap_or(self.default_width);
+        }
         self.widths
             .get(u32::from(cid))
             .map_or(self.default_width, |v| v[0])
@@ -374,11 +712,11 @@ type FontCell = Arc<OnceLock<Result<Arc<Font>>>>;
 
 /// The fonts of one document, read once each and shared by the pages, the
 /// check and the rendering, and the threads (docs/adr/0011). A font is keyed
-/// by the object number of its Type 0 font dictionary; a font given directly
+/// by the reference to its Type 0 font dictionary; a font given directly
 /// in a resource dictionary is not kept.
 #[derive(Default)]
 pub struct FontCache {
-    table: Mutex<BTreeMap<u32, FontCell>>,
+    table: Mutex<BTreeMap<Ref, FontCell>>,
     loads: AtomicUsize,
 }
 
@@ -397,7 +735,7 @@ impl FontCache {
             .table
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .entry(r.num)
+            .entry(*r)
             .or_default()
             .clone();
         cell.get_or_init(|| {

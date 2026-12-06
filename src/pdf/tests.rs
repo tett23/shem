@@ -168,7 +168,7 @@ fn reads_a_minimal_page() {
 }
 
 #[test]
-fn rejects_what_v0_1_does_not_read() {
+fn rejects_invalid_references_and_encryption() {
     let cases: Vec<(Vec<u8>, &str)> = vec![
         (
             build_pdf(
@@ -178,7 +178,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "/Prev 100",
             ),
-            "unsupported Prev",
+            "no xref section",
         ),
         (
             build_pdf(
@@ -198,7 +198,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "/XRefStm 100",
             ),
-            "unsupported XRefStm",
+            "does not point at the object",
         ),
         (
             build_pdf(
@@ -208,7 +208,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "",
             ),
-            "generation",
+            "page tree node is not a dictionary",
         ),
         (
             build_pdf(
@@ -218,7 +218,7 @@ fn rejects_what_v0_1_does_not_read() {
                 ],
                 "",
             ),
-            "unsupported Type ObjStm",
+            "a page tree node is neither Pages nor Page",
         ),
     ];
     cases.iter().for_each(|(data, want)| {
@@ -228,14 +228,14 @@ fn rejects_what_v0_1_does_not_read() {
 }
 
 #[test]
-fn rejects_an_xref_stream() {
+fn rejects_a_truncated_xref_stream() {
     let mut data = b"%PDF-1.6\n".to_vec();
     let at = data.len();
     data.extend(
         b"1 0 obj\n<< /Type /XRef /Size 2 /W [1 1 1] /Length 0 >>\nstream\n\nendstream\nendobj\n",
     );
     data.extend(format!("startxref\n{at}\n%%EOF\n").into_bytes());
-    assert!(err_of(&data).contains("unsupported xref stream"));
+    assert!(err_of(&data).contains("truncated xref stream"));
 }
 
 #[test]
@@ -287,14 +287,165 @@ fn a_cycle_in_the_page_tree_is_an_error() {
 
 #[test]
 fn rotate_and_user_unit() {
-    assert!(err_of(&one_page("/Rotate 90", "")).contains("unsupported Rotate 90"));
-    assert!(err_of(&one_page("/UserUnit 2", "")).contains("unsupported UserUnit"));
     assert!(
-        Document::parse(&one_page("/Rotate 0", ""))
-            .unwrap()
-            .pages()
+        Document::parse(&one_page("/Rotate -90 /UserUnit 2.5", ""))
+            .and_then(|document| document.pages())
             .is_ok()
     );
+    assert!(err_of(&one_page("/Rotate 45", "")).contains("Rotate"));
+    assert!(err_of(&one_page("/Rotate 90.0", "")).contains("Rotate"));
+    assert!(err_of(&one_page("/UserUnit 0", "")).contains("UserUnit"));
+    assert!(err_of(&one_page("/UserUnit -1", "")).contains("UserUnit"));
+}
+
+#[test]
+fn adr0039_i1_reads_only_the_selected_page_box_and_its_fallbacks() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 100] /CropBox [150 90 -10 10] /TrimBox /Invalid /Rotate -90 /UserUnit 9 >>",
+            "<< /Type /Page /Parent 2 0 R /BleedBox [10 20 40 80] /ArtBox /Invalid /UserUnit 2.5 >>",
+            "<< /Type /Page /Parent 2 0 R /CropBox 5 0 R /ArtBox [10 20 40 80] /Rotate 450 >>",
+            "null",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    let media = [n("0"), n("0"), n("200"), n("100")];
+    let crop = [n("0"), n("10"), n("150"), n("90")];
+    let bleed = [n("10"), n("20"), n("40"), n("80")];
+    let pages = document.pages().unwrap();
+    assert_eq!(pages[0].media_box, media);
+    assert_eq!(pages[0].rendering_box, media);
+    assert_eq!(pages[0].rotate, 270);
+    assert_eq!(pages[0].user_unit, n("2.5"));
+    assert_eq!(pages[1].rotate, 90);
+    assert_eq!(pages[1].user_unit, Fixed::ONE);
+
+    let jobs = std::num::NonZeroUsize::MIN;
+    for selected in [PageBox::Crop, PageBox::Trim] {
+        let pages = document.pages_with_box(jobs, selected).unwrap();
+        assert!(pages.iter().all(|page| page.rendering_box == crop));
+        assert!(pages.iter().all(|page| page.media_box == media));
+    }
+    let pages = document.pages_with_box(jobs, PageBox::Bleed).unwrap();
+    assert_eq!(pages[0].rendering_box, bleed);
+    assert_eq!(pages[1].rendering_box, crop);
+    assert!(document.pages_with_box(jobs, PageBox::Art).is_err());
+
+    let data = one_page("/CropBox /Invalid /ArtBox [10 20 40 80]", "");
+    let document = Document::parse(&data).unwrap();
+    let pages = document.pages_with_box(jobs, PageBox::Art).unwrap();
+    assert_eq!(pages[0].rendering_box, bleed);
+    assert!(document.pages_with_box(jobs, PageBox::Trim).is_err());
+}
+
+#[test]
+fn adr0039_i1_rejects_an_empty_page_box_intersection() {
+    let data = one_page("/CropBox [200 10 201 20]", "");
+    let document = Document::parse(&data).unwrap();
+    let error = document
+        .pages_with_box(std::num::NonZeroUsize::MIN, PageBox::Crop)
+        .unwrap_err();
+    assert!(error.to_string().contains("page 1"));
+    assert!(error.to_string().contains("empty intersection"));
+}
+
+#[test]
+fn adr0042_i1_selects_dynamic_annotation_rectangles_without_loading_payloads() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /MediaBox [0 0 20 20] /Annots 4 0 R >>",
+            concat!(
+                "[ << /Subtype /RichMedia /Rect [8 9 1 2] /RichMediaContent 9 0 R /AP 9 0 R /A 9 0 R >>",
+                " 5 0 R << /Subtype /Screen /Rect 6 0 R >>",
+                " << /Subtype /Movie /Rect [5 6 11 12] /F (Invalid) >>",
+                " << /Subtype /Sound /Rect [6 7 12 13] /F 2.0 /Sound 9 0 R >>",
+                " << /Subtype /Text /Rect [0 0 10 10] >> 9 0 R 99 0 R null 2 [1 2] ]",
+            ),
+            "<< /Subtype 7 0 R /Rect [13 4 19 10] >>",
+            "[8 0 R 5 10 11]",
+            "/3D",
+            "4",
+            "<< /Broken ] >>",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    assert!(document.load(9).is_err());
+    let page = document.pages().unwrap().remove(0);
+    assert_eq!(
+        page.dynamic_annotations,
+        [
+            ["1", "2", "8", "9"].map(n),
+            ["13", "4", "19", "10"].map(n),
+            ["4", "5", "10", "11"].map(n),
+            ["5", "6", "11", "12"].map(n),
+            ["6", "7", "12", "13"].map(n),
+        ]
+    );
+}
+
+#[test]
+fn adr0042_i1_ignores_hidden_and_malformed_dynamic_annotations() {
+    let data = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            concat!(
+                "<< /Type /Page /MediaBox [0 0 20 20] /Annots [",
+                " << /Subtype /Movie /Rect [1 1 5 5] /F 4 0 R >>",
+                " << /Subtype /Sound /Rect [2 2 6 6] /F 5 0 R >>",
+                " << /Subtype /Screen /Rect [1 2 1 5] >>",
+                " << /Subtype /Screen /Rect [1 2 5] >>",
+                " << /Subtype /RichMedia /Rect [1 /Invalid 5 6] >>",
+                " << /Subtype /Screen /Rect [1 2 5 6 7] >>",
+                " << /Subtype /3D >> << /Subtype /Movie /Rect [3 3 7 7] /F 4 >> ] >>",
+            ),
+            "2",
+            "32",
+        ],
+        "",
+    );
+    let document = Document::parse(&data).unwrap();
+    let page = document.pages().unwrap().remove(0);
+    assert_eq!(page.dynamic_annotations, [["3", "3", "7", "7"].map(n)]);
+}
+
+#[test]
+fn adr0042_i4_treats_missing_or_nonarray_annots_as_empty() {
+    for extra in ["", "/Annots null", "/Annots /Malformed", "/Annots 99 0 R"] {
+        let doc = Document::parse(&one_page(extra, "")).unwrap();
+        assert!(doc.pages().unwrap()[0].dynamic_annotations.is_empty());
+    }
+}
+
+#[test]
+fn adr0039_i2_reads_the_effective_pdf_version() {
+    let build = |header, catalog| {
+        let data = build_pdf(&[&format!("<< /Type /Catalog {catalog} >>")], "");
+        replace_bytes(&data, "%PDF-1.6", header)
+    };
+    for (header, catalog, expected) in [
+        ("%PDF-1.1", "", (1, 1)),
+        ("%PDF-1.7", "/Version /2.0", (2, 0)),
+        ("%PDF-2.0", "/Version /1.7", (2, 0)),
+    ] {
+        assert_eq!(
+            Document::parse(&build(header, catalog)).unwrap().version(),
+            expected
+        );
+    }
+    for (header, catalog) in [
+        ("%PDF-1.a", ""),
+        ("%PDF-1.1", "/Version (1.2)"),
+        ("%PDF-1.1", "/Version /1.a"),
+    ] {
+        let error = Document::parse(&build(header, catalog)).err().unwrap();
+        assert!(error.message().contains("version"));
+    }
 }
 
 #[test]
@@ -344,13 +495,13 @@ fn flate_contents_and_unsupported_filters() {
         "<< /Length 0 >>",
         "<< /Length 0 /Filter /LZWDecode >>",
     );
-    assert!(err_of(&rebuild_xref(&lzw)).contains("unsupported Filter LZWDecode"));
+    assert!(err_of(&rebuild_xref(&lzw)).contains("LZWDecode: corrupt PDF filter data"));
     let parms = replace_bytes(
         &one_page("", ""),
         "<< /Length 0 >>",
         "<< /Length 0 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>",
     );
-    assert!(err_of(&rebuild_xref(&parms)).contains("unsupported DecodeParms"));
+    assert!(err_of(&rebuild_xref(&parms)).contains("FlateDecode: corrupt Flate data"));
 }
 
 /// The file with its xref table rebuilt from the "n 0 obj" lines and the

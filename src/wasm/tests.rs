@@ -175,8 +175,8 @@ fn the_errors_of_a_content_are_those_of_the_command() {
             "page 1: offset 2: integer out of range: 9223372036854775808",
         ),
         ("BT 2.0 Tr ET", "page 1: offset 7: wrong operands of Tr"),
-        ("BT 1 Tr ET", "page 1: offset 5: unsupported Tr 1"),
-        ("q (x) TJ Q", "page 1: offset 6: unsupported operator TJ"),
+        ("BT 8 Tr ET", "page 1: offset 5: unsupported Tr 8"),
+        ("q (x) TJ Q", "page 1: offset 6: wrong operands of TJ"),
         (
             "q /F1 1 Tf Q",
             "page 1: offset 8: no font F1 in the resources",

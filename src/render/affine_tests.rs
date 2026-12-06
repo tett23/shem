@@ -135,19 +135,10 @@ fn dashes_under_a_stretch_are_measured_in_user_space() {
 }
 
 #[test]
-fn a_zero_width_line_under_a_general_ctm_is_an_error() {
+fn adr0038_i4_a_zero_width_line_under_a_general_ctm_passes_preflight() {
     let content = "2 0 0 1 0 0 cm 0 w 0 5 m 5 5 l S";
-    assert_eq!(
-        error("0 0 10 10", content),
-        (
-            "zero-width stroke with a CTM that does not keep angles".to_string(),
-            at_s(content)
-        )
-    );
-    // The check finds it without drawing.
     let doc = Document::parse(&page_pdf("0 0 10 10", "", content, &[])).unwrap();
-    let e = check_page(&doc, &doc.pages().unwrap()[0], 72).unwrap_err();
-    assert_eq!(e.offset(), at_s(content));
+    check_page(&doc, &doc.pages().unwrap()[0], 72).unwrap();
     // A zero-width line under a CTM that keeps angles is one pixel.
     render("0 0 10 10", "2 0 0 2 0 0 cm 0 w 0 2 m 5 2 l S");
 }
@@ -270,4 +261,62 @@ fn b_strokes_under_a_general_ctm() {
     assert_eq!(canvas.pixel(10, 10), [0, 255, 255]);
     assert_eq!(canvas.pixel(20, 5), [0, 255, 255]);
     assert_eq!(canvas.pixel(2, 10), [255, 255, 255]);
+}
+
+#[test]
+fn adr0038_i1_shortened_path_operations_match_explicit_operations() {
+    let a = "5 5 m 5 10 10 10 v 15 10 15 5 y 10 3 l b*";
+    let b = "5 5 m 5 5 5 10 10 10 c 15 10 15 5 15 5 c 10 3 l h B*";
+    assert_eq!(render("0 0 20 20", a), render("0 0 20 20", b));
+    let clip = render("0 0 20 20", "5 5 m 15 5 l 15 15 l W s 0 0 20 20 re F");
+    assert_eq!(clip.pixel(13, 13), [0; 3]);
+    assert_eq!(clip.pixel(1, 1), [255; 3]);
+}
+
+#[test]
+fn adr0038_i2_device_colors_and_restore() {
+    let canvas = render(
+        "0 0 20 20",
+        "1 0 0 rg q /DeviceRGB cs 0 0 1 sc 0 0 5 5 re f Q 5 0 5 5 re f .5 g 10 0 5 5 re f",
+    );
+    assert_eq!(canvas.pixel(2, 17), [0, 0, 255]);
+    assert_eq!(canvas.pixel(7, 17), [255, 0, 0]);
+    assert_eq!(canvas.pixel(12, 17), [128; 3]);
+    let canvas = render(
+        "0 0 20 20",
+        "1 0 0 rg /DeviceCMYK cs 0 0 5 5 re f 0 0 1 RG 2 w 8 0 m 8 5 l S",
+    );
+    assert_eq!(canvas.pixel(2, 17), [0; 3]);
+    assert_eq!(canvas.pixel(7, 17), [0, 0, 255]);
+}
+
+#[test]
+fn adr0038_i3_flatness_zero_and_restored_are_default() {
+    let curve = "5 5 m 5 30 20 10 20 5 c f";
+    let default = render("0 0 30 40", curve);
+    assert_eq!(
+        default,
+        render("0 0 30 40", &format!("q .01 i Q 0 i {curve}"))
+    );
+    assert_ne!(default, render("0 0 30 40", &format!(".01 i {curve}")));
+}
+
+#[test]
+fn adr0038_i4_affine_hairline_matches_device_space_stroke() {
+    for (line, reference) in [
+        (
+            "2 0 0 1 0 0 cm 0 w 2 4.5 m 12 4.5 l S",
+            "0 w 4 4.5 m 24 4.5 l S",
+        ),
+        (
+            "1 .5 0 1 0 0 cm 0 w 2 4.5 m 12 4.5 l S",
+            "0 w 2 5.5 m 12 10.5 l S",
+        ),
+        (
+            "2 0 0 1 0 0 cm 0 w [3 2] 1 d 2 4.5 m 12 4.5 l S",
+            "0 w 4 4.5 m 8 4.5 l 12 4.5 m 18 4.5 l 22 4.5 m 24 4.5 l S",
+        ),
+    ] {
+        assert_eq!(render("0 0 30 20", line), render("0 0 30 20", reference));
+    }
 }

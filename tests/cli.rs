@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "common/type1.rs"]
+mod type1;
+
 fn shem(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_shem"))
         .args(args)
@@ -28,6 +31,49 @@ fn fixture(name: &str) -> String {
         "{}/tests/fixtures/golem/{name}.pdf",
         env!("CARGO_MANIFEST_DIR")
     )
+}
+
+#[test]
+fn render_selects_a_page_box_with_rotation_and_user_unit() {
+    let dir = scratch("page-box");
+    let pdf = pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] ",
+            "/CropBox [2 1 9 5] /Rotate 90 /UserUnit 2 /Resources << >> >>"
+        )
+        .into(),
+    ]);
+    let input = write_pdf(&dir, "boxes.pdf", &pdf);
+    for (options, width, height) in [(&["--box", "crop"][..], 8, 14), (&[][..], 20, 40)] {
+        let mut args = vec!["render", "--dpi", "72"];
+        args.extend_from_slice(options);
+        args.extend([&input, dir.to_str().unwrap()]);
+        let (status, _, err) = shem(&args);
+        assert_eq!(status, 0, "{err}");
+        let png = std::fs::read(dir.join("page-0001.png")).unwrap();
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), width);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), height);
+    }
+}
+
+#[test]
+fn render_rejects_incorrect_page_box_options() {
+    for (options, diagnostic) in [
+        (&["--box"][..], "--box needs a value"),
+        (&["--box", "unknown"][..], "--box must be"),
+        (
+            &["--box", "media", "--box", "crop"][..],
+            "--box is given twice",
+        ),
+    ] {
+        let mut args = vec!["render"];
+        args.extend_from_slice(options);
+        let (status, _, err) = shem(&args);
+        assert_eq!(status, 64, "{err}");
+        assert!(err.contains(diagnostic), "{err}");
+    }
 }
 
 fn files(dir: &Path) -> Vec<String> {
@@ -296,7 +342,7 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["0 0 1 1 re f", "", "q (x) TJ Q"], "0 0 10 10"),
+        &pdf(&["0 0 1 1 re f", "", "q /GS gs Q"], "0 0 10 10"),
     );
     let out = dir.join("out");
     let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
@@ -304,9 +350,314 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        format!("shem: {input}: page 3: offset 6: unsupported operator TJ\n")
+        format!("shem: {input}: page 3: offset 6: unsupported operator gs\n")
     );
     assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0040_i3_leaving_a_text_clip_mode_stops_before_writing() {
+    let dir = scratch("invalid-text-clip");
+    let input = write_pdf(
+        &dir,
+        "bad.pdf",
+        &pdf(&["0 0 1 1 re f", "BT 7 Tr 0 Tr ET"], "0 0 10 10"),
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("page 2: offset 10:"), "{stderr}");
+    assert!(stderr.contains("clipping text rendering mode"), "{stderr}");
+    assert!(files(&out).is_empty());
+}
+
+fn pdf_with_truetype_on_page_two(
+    encoding: &str,
+    cid_map: &str,
+    text: &str,
+    extra_stream_options: &str,
+    extra_stream_data: &[u8],
+) -> Vec<u8> {
+    pdf_of_byte_objects(&truetype_page_two_objects(
+        encoding,
+        cid_map,
+        text,
+        extra_stream_options,
+        extra_stream_data,
+    ))
+}
+
+fn truetype_page_two_objects(
+    encoding: &str,
+    cid_map: &str,
+    text: &str,
+    extra_stream_options: &str,
+    extra_stream_data: &[u8],
+) -> Vec<Vec<u8>> {
+    use shem::pdf::{Document, Object};
+
+    let sample = std::fs::read(fixture("truetype")).unwrap();
+    let source = Document::parse(&sample).unwrap();
+    // Object 10 in this fixture holds the embedded Source Serif TrueType.
+    let Object::Stream(program) = source.load(10).unwrap() else {
+        panic!("missing TrueType program in the fixture");
+    };
+    let program = source.stream_data(&program).unwrap();
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(format!("BT /F1 10 Tf 1 0 0 1 5 5 Tm {text} Tj ET").as_bytes(), ""),
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} /DescendantFonts [8 0 R] >>").into_bytes(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 9 0 R /CIDToGIDMap {cid_map} >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 10 0 R >>".to_vec(),
+        stream(&program, ""),
+        stream(extra_stream_data, extra_stream_options),
+    ]
+}
+
+#[test]
+fn adr0043_i3_invalid_used_mappings_on_page_two_prevent_all_output() {
+    for (name, map, diagnostic) in [
+        ("missing", &[0, 0][..], "CIDToGIDMap has no entry for CID 1"),
+        (
+            "out-of-range",
+            &[0, 0, 0xff, 0xff][..],
+            "glyph 65535 is not in the font",
+        ),
+    ] {
+        let pdf = pdf_with_truetype_on_page_two("/Identity-H", "11 0 R", "<0001>", "", map);
+        let dir = scratch(name);
+        let pathname = write_pdf(&dir, "map.pdf", &pdf);
+        let (code, _, error) = shem(&["render", "--dpi", "72", &pathname, dir.to_str().unwrap()]);
+        assert_eq!(code, 1);
+        assert!(
+            error.contains("page 2:") && error.contains(diagnostic),
+            "{error}"
+        );
+        assert_eq!(files(&dir), ["map.pdf"]);
+    }
+}
+
+#[test]
+fn adr0044_i4_a_malformed_cmap_on_page_two_prevents_all_output() {
+    let data = pdf_with_truetype_on_page_two(
+        "11 0 R",
+        "/Identity",
+        "<41>",
+        "/Type /CMap /CMapName /Example /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+        b"begincmap /CMapName /Example def \
+          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
+          1 begincodespacerange <00> <7f> endcodespacerange \
+          2 begincidchar <41> 1 endcidchar endcmap",
+    );
+    let dir = scratch("malformed-embedded-cmap");
+    let path = write_pdf(&dir, "cmap.pdf", &data);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("CMap") && error.contains("endcidchar"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0045_i4_a_cmap_cycle_on_page_two_prevents_all_output() {
+    let data = pdf_with_truetype_on_page_two(
+        "11 0 R",
+        "/Identity",
+        "<0001>",
+        "/Type /CMap /CMapName /Example /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /UseCMap 11 0 R",
+        b"begincmap /CMapName /Example def \
+          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
+          /Example usecmap endcmap",
+    );
+    let dir = scratch("cyclic-embedded-cmap");
+    let path = write_pdf(&dir, "cmap.pdf", &data);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("cycle in CMap UseCMap chain"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0047_i3_bad_simple_font_widths_on_page_two_prevent_all_output() {
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<41>", "", b"");
+    objects[6] = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FontDescriptor 9 0 R /FirstChar 65 /LastChar 66 /Widths [500] >>".to_vec();
+    objects[8] = b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 10 0 R >>".to_vec();
+    let dir = scratch("bad-simple-font");
+    let path = write_pdf(&dir, "font.pdf", &pdf_of_byte_objects(&objects));
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("Widths"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0048_i3_a_broken_symbol_font_on_page_two_prevents_all_output() {
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<41>", "", b"");
+    objects[6] = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FontDescriptor 9 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec();
+    objects[9] = b"<< /Length 4 >>\nstream\nXXXX\nendstream".to_vec();
+    let dir = scratch("bad-symbol-font");
+    let path = write_pdf(&dir, "font.pdf", &pdf_of_byte_objects(&objects));
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("malformed TrueType font: sfnt version"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0049_i3_overlapping_differences_on_page_two_prevent_all_output() {
+    let mut objects = truetype_page_two_objects("/Identity-H", "/Identity", "<41>", "", b"");
+    objects[6] = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding << /Differences [65 /A 65 /B] >> /FontDescriptor 9 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec();
+    objects[8] = b"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontFile2 10 0 R >>".to_vec();
+    let dir = scratch("overlapping-differences");
+    let path = write_pdf(&dir, "font.pdf", &pdf_of_byte_objects(&objects));
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("Differences") && error.contains("overlap"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0050_i4_a_type1c_missing_a_charset_string_on_page_two_writes_no_png() {
+    let program = [
+        &[1, 0, 4, 1][..],                  // header
+        &[0, 1, 1, 1, 2, b'X'],             // Name INDEX
+        &[0, 1, 1, 1, 5, 162, 15, 165, 17], // Top DICT INDEX
+        &[0, 0, 0, 0],                      // empty String and Global Subr INDEXes
+        &[0, 1, 135],                       // charset format 0, missing SID 391
+        &[0, 2, 1, 1, 2, 3, 14, 14],        // CharStrings INDEX
+    ]
+    .concat();
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    let pdf = pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(b"BT /F1 10 Tf <41> Tj ET", ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 8 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile3 9 0 R >>".to_vec(),
+        stream(&program, "/Subtype /Type1C"),
+    ]);
+    let dir = scratch("missing-charset-string");
+    let path = write_pdf(&dir, "font.pdf", &pdf);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("SID"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0051_i4_an_unsupported_type1_glyph_on_page_two_writes_no_png() {
+    let (program, [clear, cipher, trailer]) = type1::program(true, true);
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    let pdf = pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(b"BT /F1 10 Tf <41> Tj ET", ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 8 0 R /FirstChar 65 /LastChar 65 /Widths [500] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 9 0 R >>".to_vec(),
+        stream(&program, &format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")),
+    ]);
+    let dir = scratch("type1-unsupported-charstring");
+    let path = write_pdf(&dir, "font.pdf", &pdf);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &path, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:")
+            && error.contains("unsupported")
+            && error.contains("callothersubr"),
+        "{error}"
+    );
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0054_i4_mismatched_flex_endpoint_on_page_two_writes_no_png() {
+    let (font, [clear, cipher, trailer]) = type1::flex_program(type1::FlexFixture::WrongEndpoint);
+    let stream = |data: &[u8], options: &str| {
+        let mut bytes = format!("<< /Length {} {options} >>\nstream\n", data.len()).into_bytes();
+        bytes.extend_from_slice(data);
+        bytes.extend(b"\nendstream");
+        bytes
+    };
+    let pdf = pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>".to_vec(),
+        stream(b"0 0 10 10 re f", ""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        stream(b"BT /F1 10 Tf <21> Tj ET", ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 8 0 R /FirstChar 33 /LastChar 33 /Widths [500] >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 9 0 R >>".to_vec(),
+        stream(&font, &format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}")),
+    ]);
+    let dir = scratch("type1-flex-endpoint");
+    let input = write_pdf(&dir, "font.pdf", &pdf);
+    let out = dir.join("out");
+    let (code, stdout, error) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        error.contains("page 2:") && error.contains("Flex") && error.contains("end"),
+        "{error}"
+    );
+    assert!(!out.exists());
 }
 
 #[test]
@@ -345,13 +696,13 @@ fn the_messages_of_broken_contents_are_unchanged() {
             "page 1: offset 2: number out of range: 2147483647.9999999999",
         ),
         ("BT 2.0 Tr ET", "page 1: offset 7: wrong operands of Tr"),
-        ("BT 1 Tr ET", "page 1: offset 5: unsupported Tr 1"),
+        ("BT 8 Tr ET", "page 1: offset 5: unsupported Tr 8"),
         ("q 1 2 Q", "page 1: offset 6: wrong operands of Q"),
         (
             "1 2",
             "page 1: offset 3: operands without an operator at the end of the content",
         ),
-        ("q (x) TJ Q", "page 1: offset 6: unsupported operator TJ"),
+        ("q (x) TJ Q", "page 1: offset 6: wrong operands of TJ"),
         (
             "q /F1 1 Tf Q",
             "page 1: offset 8: no font F1 in the resources",
@@ -563,6 +914,370 @@ fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+const MARK_IMAGE: &str = "/Width 8 /Height 8 /ColorSpace /DeviceGray";
+const MARK_MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+                         /BitsPerComponent 8 /BitsPerFlag 2";
+const MARK_DECODE: &str = "/Decode [0 20 0 20 0 1 0 1 0 1]";
+const JPX: &str = "/BitsPerComponent 8 /Filter /JPXDecode";
+const RED_PAGE: &str = "1 0 0 rg 0 0 20 20 re f";
+
+fn marker_pdf(pages: &[(&str, &str)], image: &str, mesh: &str) -> Vec<u8> {
+    let kids: Vec<_> = (0..pages.len())
+        .map(|i| format!("{} 0 R", 3 + 2 * i))
+        .collect();
+    let resources = 3 + 2 * pages.len();
+    let stream = |dict: &str, data: &str| {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    };
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
+    ];
+    for (i, (options, data)) in pages.iter().enumerate() {
+        let contents = 4 + 2 * i;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] {options} \
+             /Resources {resources} 0 R /Contents {contents} 0 R >>"
+        ));
+        objects.push(stream("", data));
+    }
+    let (image_object, mesh_object, form_object) = (resources + 1, resources + 2, resources + 3);
+    objects.extend([
+        format!(
+            "<< /XObject << /Image {image_object} 0 R /Form {form_object} 0 R >> \
+             /Shading << /Mesh {mesh_object} 0 R >> >>"
+        ),
+        stream(&format!("/Type /XObject /Subtype /Image {image}"), "ff>"),
+        stream(mesh, "bytes"),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 4 4] \
+                 /Resources << /Shading << /Mesh {mesh_object} 0 R >> >>"
+            ),
+            "1 0 0 1 100 100 cm /Mesh sh",
+        ),
+    ]);
+    pdf_of_objects(&objects)
+}
+
+fn marker_page(input: &str, out: &Path) -> (shem::raster::Canvas, String) {
+    let (status, stdout, stderr) = shem(&[
+        "render",
+        "--on-unsupported",
+        "mark",
+        "--dpi",
+        "72",
+        "--format",
+        "ppm",
+        input,
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stdout.is_empty());
+    let ppm = std::fs::read(out.join("page-0001.ppm")).unwrap();
+    (shem::image::decode(&ppm).unwrap(), stderr)
+}
+
+#[test]
+fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reasons() {
+    let dir = scratch("fallback-page");
+    let input = write_pdf(
+        &dir,
+        "fallback.pdf",
+        &marker_pdf(
+            &[
+                ("", RED_PAGE),
+                (
+                    "/CropBox [0 0 20 16] /Rotate 90",
+                    "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh",
+                ),
+                ("", "0 0 1 rg 0 0 5 5 re f"),
+            ],
+            &format!("{MARK_IMAGE} {JPX}"),
+            &format!("{MARK_MESH} {MARK_DECODE}"),
+        ),
+    );
+    let strict = dir.join("strict");
+    let args = ["render", "--dpi", "72", "--box", "crop", "--format", "ppm"];
+    let run = |options: &[&str], output: &Path| {
+        let mut command = args.to_vec();
+        command.extend_from_slice(options);
+        command.extend_from_slice(&[input.as_str(), output.to_str().unwrap()]);
+        shem(&command)
+    };
+    let (status, stdout, stderr) = run(&[], &strict);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.contains("page 2:") && stderr.contains("JPXDecode"),
+        "{stderr}"
+    );
+    assert!(!strict.exists());
+    assert_eq!(
+        run(&["--pages", "1,3"], &strict),
+        (0, String::new(), String::new())
+    );
+
+    let one = dir.join("one");
+    let many = dir.join("many");
+    let (status, stdout, stderr) = run(&["--on-unsupported", "mark", "--jobs", "1"], &one);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stdout.is_empty());
+    assert_eq!(
+        run(&["--on-unsupported", "mark", "--jobs", "3"], &many),
+        (status, stdout, stderr.clone())
+    );
+    let notices: Vec<_> = stderr.lines().collect();
+    assert_eq!(notices.len(), 2, "{stderr}");
+    for (notice, (object, feature)) in notices
+        .iter()
+        .zip([(10, "JPXDecode"), (11, "ShadingType 4")])
+    {
+        assert!(notice.contains("page 2:"), "{notice}");
+        assert!(notice.contains(&format!("object {object}:")), "{notice}");
+        assert!(notice.contains("offset "), "{notice}");
+        assert!(notice.contains(feature), "{notice}");
+        assert!(notice.contains("page substituted"), "{notice}");
+    }
+    assert_eq!(contents(&one), contents(&many));
+    assert_eq!(
+        files(&one),
+        ["page-0001.ppm", "page-0002.ppm", "page-0003.ppm"]
+    );
+    for name in files(&strict) {
+        assert_eq!(
+            std::fs::read(strict.join(&name)).unwrap(),
+            std::fs::read(one.join(&name)).unwrap()
+        );
+    }
+    let ppm = std::fs::read(one.join("page-0002.ppm")).unwrap();
+    let canvas = shem::image::decode(&ppm).unwrap();
+    assert_eq!((canvas.width, canvas.height), (16, 20));
+    assert_eq!(canvas.pixel(1, 10), [224; 3]);
+    assert!(canvas.pixel(7, 9)[0] < 224);
+}
+
+#[test]
+fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
+    let dir = scratch("fallback-images");
+    for (codec, image) in [
+        (
+            "JPXDecode",
+            "/BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode]",
+        ),
+        ("JBIG2Decode", "/BitsPerComponent 1 /Filter /JBIG2Decode"),
+        (
+            "CCITTFaxDecode",
+            "/BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 8 /Rows 8 >>",
+        ),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{codec}.pdf"),
+            &marker_pdf(
+                &[(
+                    "",
+                    &format!("{RED_PAGE} q 0 5 7 10 re W n 0 12 -12 3 8 4 cm /Image Do Q"),
+                )],
+                &format!("{MARK_IMAGE} {image}"),
+                "",
+            ),
+        );
+        let (canvas, stderr) = marker_page(&input, &dir.join(codec));
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(codec) && stderr.contains("region substituted"),
+            "{stderr}"
+        );
+        assert_eq!((canvas.width, canvas.height), (20, 20));
+        assert_eq!(canvas.pixel(3, 12), [224; 3]);
+        assert!(canvas.pixel(2, 9)[0] < 224);
+        for y in 0..20 {
+            for x in 0..20 {
+                if x >= 7 || !(5..15).contains(&y) {
+                    assert_eq!(canvas.pixel(x, y), [255, 0, 0], "{codec}: {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0053_i2_a1_mesh_markers_use_the_shading_box_or_the_form_entry_box() {
+    let dir = scratch("fallback-mesh");
+    for (label, operation, bbox, inside, outside) in [
+        ("bbox", "/Mesh sh", "/BBox [4 4 16 16]", (7, 10), (3, 10)),
+        ("form", "/Form Do", "", (5, 11), (12, 12)),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{label}.pdf"),
+            &marker_pdf(
+                &[("", &format!("{RED_PAGE} {operation}"))],
+                "",
+                &format!("{MARK_MESH} {MARK_DECODE} {bbox}"),
+            ),
+        );
+        let (canvas, stderr) = marker_page(&input, &dir.join(label));
+        assert!(
+            stderr.contains("ShadingType 4") && stderr.contains("region substituted"),
+            "{stderr}"
+        );
+        assert_eq!(canvas.pixel(inside.0, inside.1), [224; 3]);
+        assert_eq!(canvas.pixel(outside.0, outside.1), [255, 0, 0]);
+    }
+}
+
+#[test]
+fn adr0053_i2_an_empty_shading_box_has_no_marker_or_warning() {
+    let dir = scratch("fallback-empty-mesh");
+    let input = write_pdf(
+        &dir,
+        "empty.pdf",
+        &marker_pdf(
+            &[("", &format!("{RED_PAGE} /Mesh sh"))],
+            "",
+            &format!("{MARK_MESH} {MARK_DECODE} /BBox [4 4 4 16]"),
+        ),
+    );
+    let (canvas, stderr) = marker_page(&input, &dir.join("out"));
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(canvas.pixel(10, 10), [255, 0, 0]);
+}
+
+#[test]
+fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
+    let dir = scratch("fallback-fatal");
+    let default_image = format!("{MARK_IMAGE} {JPX}");
+    let broken_prefix =
+        format!("{MARK_IMAGE} /BitsPerComponent 8 /Filter [/FlateDecode /JPXDecode]");
+    for (name, second, third, image, mesh, needle) in [
+        (
+            "same-page",
+            "/Image Do /Missing Do",
+            "",
+            default_image.as_str(),
+            MARK_DECODE,
+            "Missing",
+        ),
+        (
+            "later-page",
+            "/Image Do",
+            "1 2 ]",
+            default_image.as_str(),
+            MARK_DECODE,
+            "page 3:",
+        ),
+        (
+            "required-key",
+            "/Image Do /Mesh sh",
+            "",
+            default_image.as_str(),
+            "",
+            "Decode",
+        ),
+        (
+            "after-whole-page",
+            "/Mesh sh 100000000 0 1 1 re f",
+            "",
+            default_image.as_str(),
+            MARK_DECODE,
+            "arithmetic overflow",
+        ),
+        (
+            "broken-prefix",
+            "/Image Do",
+            "",
+            broken_prefix.as_str(),
+            MARK_DECODE,
+            "corrupt Flate data",
+        ),
+        (
+            "sample-limit",
+            "/Image Do",
+            "",
+            "/Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode",
+            MARK_DECODE,
+            "image larger than",
+        ),
+    ] {
+        let input = write_pdf(
+            &dir,
+            &format!("{name}.pdf"),
+            &marker_pdf(
+                &[("", RED_PAGE), ("", second), ("", third)],
+                image,
+                &format!("{MARK_MESH} {mesh}"),
+            ),
+        );
+        let out = dir.join(name);
+        for jobs in ["1", "3"] {
+            let (status, stdout, stderr) = shem(&[
+                "render",
+                "--on-unsupported",
+                "mark",
+                "--jobs",
+                jobs,
+                &input,
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!(status, 1, "{name}: {stderr}");
+            assert!(stdout.is_empty());
+            assert!(stderr.contains(needle), "{name}: {stderr}");
+            assert!(!stderr.contains("substituted"), "{name}: {stderr}");
+            assert!(!out.exists(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn adr0053_i1_a2_mark_mode_leaves_supported_fixtures_byte_identical() {
+    let dir = scratch("fallback-supported");
+    for (name, format) in [("sample", "ppm"), ("sample-marks", "png")] {
+        let check = |options: &[&str], output: &str| {
+            let input = fixture(name);
+            let out = dir.join(output);
+            let mut args = vec!["render", "--dpi", "50", "--format", format];
+            args.extend_from_slice(options);
+            args.extend_from_slice(&[input.as_str(), out.to_str().unwrap()]);
+            assert_eq!(shem(&args), (0, String::new(), String::new()));
+            contents(&out)
+        };
+        let normal = check(&[], "normal");
+        assert!(!normal.is_empty());
+        assert_eq!(normal, check(&["--on-unsupported", "mark"], "mark"));
+    }
+}
+
+#[test]
+fn adr0053_i1_on_unsupported_option_requires_mark_once() {
+    for (options, needle) in [
+        (&["--on-unsupported"][..], "--on-unsupported needs a value"),
+        (
+            &["--on-unsupported", "omit"][..],
+            "--on-unsupported must be mark",
+        ),
+        (
+            &["--on-unsupported", "mark", "--on-unsupported", "mark"][..],
+            "--on-unsupported is given twice",
+        ),
+    ] {
+        let mut args = vec!["render"];
+        args.extend_from_slice(options);
+        let (status, _, stderr) = shem(&args);
+        assert_eq!(status, 64, "{stderr}");
+        assert!(stderr.contains(needle), "{stderr}");
+    }
+    assert!(shem(&["--help"]).1.contains("--on-unsupported mark"));
+}
+
 #[test]
 fn the_output_does_not_depend_on_jobs() {
     let dir = scratch("jobs-same");
@@ -642,7 +1357,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["", "q (x) TJ Q", "", "q (y) Td Q", ""], "0 0 10 10"),
+        &pdf(&["", "q /GS gs Q", "", "q /RI ri Q", ""], "0 0 10 10"),
     );
     let out = dir.join("out");
     for jobs in ["1", "8"] {
@@ -653,7 +1368,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
             assert_eq!(stdout, "");
             assert_eq!(
                 stderr,
-                format!("shem: {input}: page 2: offset 6: unsupported operator TJ\n")
+                format!("shem: {input}: page 2: offset 6: unsupported operator gs\n")
             );
             assert!(files(&out).is_empty());
         }

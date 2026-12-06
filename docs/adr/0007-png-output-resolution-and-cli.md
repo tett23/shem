@@ -1,6 +1,6 @@
 # ADR 0007: PNG の書き出し、解像度、CLI の形
 
-Status: superseded [{"by":["docs/adr/0009-render-pages-in-parallel.md"],"part":"並列の描画"},{"by":["docs/adr/0010-diff-images.md"],"part":"差分の画像"}]
+Status: superseded [{"by":["docs/adr/0009-render-pages-in-parallel.md"],"part":"並列の描画"},{"by":["docs/adr/0010-diff-images.md"],"part":"差分の画像"},{"by":["docs/adr/0039-render-page-boxes-and-resolve-form-resources.md"],"part":"ページの描画範囲と寸法"}]
 
 ## 文脈
 

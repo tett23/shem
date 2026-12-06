@@ -1,6 +1,6 @@
 # ADR 0025: ページのパスの線（`l`、`S`）と、丸い線端（`J`）と破線（`d`）
 
-Status: superseded [{"by":["docs/adr/0026-corrections-to-round-caps-and-dashes.md"],"part":"円板の作り方、終点の点、奇数の配列の周期、テストの許容幅"}]
+Status: superseded [{"by":["docs/adr/0026-corrections-to-round-caps-and-dashes.md"],"part":"円板の作り方、終点の点、奇数の配列の周期、テストの許容幅"},{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"文字の輪郭に適用する線端、継ぎ目と破線"}]
 
 ## 文脈
 

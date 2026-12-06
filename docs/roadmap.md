@@ -24,22 +24,25 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 ## v0.x：Golem に追従し、v1 に向けて広げる
 
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、Form の中の文字、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode`、`CCITTFaxDecode` である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode`、`CCITTFaxDecode` である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
 
 v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF のラスタライザを目指す。
-決定性（どの機械でも同じバイト列）、依存を増やさない方針、範囲の外の入力でエラーで止まる原則は、v1 でも保つ。
+決定性（どの機械でも同じバイト列）、依存を増やさない方針、範囲の外の入力でエラーを返す既定の動作は、v1 でも保つ。
 
-v1 の範囲は、まだ決めていない。
-候補は次のとおりである。
+静的な PDF の描画は [ADR 0034](adr/0034-sequence-static-pdf-rendering.md) の順に対応する。
+実装単位ごとの対応範囲と、v1 のリリースに含める範囲は、個別の ADR で決める。
 
-- ファイルの構造：xref のストリーム、オブジェクトのストリーム、増分更新
-- フィルタ：`LZWDecode`、`RunLengthDecode`、`ASCIIHexDecode`、`ASCII85Decode`、予測子
-- 内容のストリーム：すべての演算子（インライン画像、Type 3 のフォントの `d0` と `d1`、`s`、`b`、`b*`、`g`、`G`、`rg`、`RG`、`gs` を含む）
-- 文字：単純なフォント（Type 1、TrueType、Type 3）、埋め込みの CMap
-- 色：DeviceRGB、ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、Golem の出力以外のシェーディング
+### 第 2 段以降
+
+後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
+
+- **追加のフォント資源**：`MMType1`、標準 14 フォントの代替、OpenType と埋め込みアウトラインの残りを扱う。
+- 内容のストリーム：インライン画像、Type 3 のフォントの `d0` と `d1`、`gs`
+- Type 3 フォント：グリフの内容ストリームを描画する。
+- 色：ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、Golem の出力以外のシェーディング
 - 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState`
 - 画像：`CCITTFaxDecode`、`JBIG2Decode`、`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
 
@@ -57,7 +60,7 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 
 ## 未決事項
 
-- v1 の範囲の線引き（上の候補のどれを v1 に入れ、どれを外すか）。
+- v1 のリリースに含める実装単位。
 - 暗号化した PDF を v1 で読むか。
 - SVG の図版と PDF の図版を区別するか。区別するなら、Golem の出力に印を足すか、別の経路で区別を渡す必要があり、Golem の側と合わせて決める。
 - アウトラインの読み取りを、メンテナーが別に作る HarfBuzz と FreeType の統合ライブラリに置き換えるか。

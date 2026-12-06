@@ -2,12 +2,163 @@
 
 use super::Renderer;
 use crate::color::{ColorSpace, Device};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, UnsupportedFeature};
 use crate::fixed::{Fixed, Matrix, round_shift};
-use crate::pdf::{Dict, Document, Object};
+use crate::pdf::{Dict, Document, Object, mark};
+use std::borrow::Cow;
 
 const ONE: u128 = 1 << 32;
 type UserPoint = (i64, i64);
+
+#[derive(Debug)]
+pub(super) struct MeshFallback {
+    pub(super) feature: UnsupportedFeature,
+    pub(super) bounds: Option<[Fixed; 4]>,
+    pub(super) object: Option<u32>,
+}
+
+pub(super) fn mesh_fallback(
+    doc: &Document,
+    resources: &Dict,
+    name: &[u8],
+) -> Result<Option<MeshFallback>> {
+    let shadings = match resources.get(b"Shading".as_slice()) {
+        Some(Object::Dict(shadings)) => Cow::Borrowed(shadings),
+        Some(entry) => match mark::value(doc, entry)? {
+            Object::Dict(shadings) => Cow::Owned(shadings),
+            Object::Null => return Ok(None),
+            _ => return Err(mark::invalid("Shading resource dictionary")),
+        },
+        None => return Ok(None),
+    };
+    let Some(entry) = shadings.get(name) else {
+        return Ok(None);
+    };
+    let (object, reference) = mark::resolve(doc, entry)?;
+    let dict = match &object {
+        Object::Stream(stream) => &stream.dict,
+        Object::Dict(dict) => dict,
+        _ => return Ok(None),
+    };
+    let Some(kind @ 4..=7) = mark::get(doc, dict, "ShadingType")?.and_then(|v| v.as_int()) else {
+        return Ok(None);
+    };
+    let object_number = reference.map(|r| r.num);
+    let validated = (|| {
+        let Object::Stream(stream) = object else {
+            return Err(mark::invalid("mesh shading stream"));
+        };
+        let bounds = check_mesh(doc, resources, kind, &stream.dict)?;
+        let bounds = if mark::data(doc, &stream)?.is_empty() {
+            Some([Fixed::ZERO; 4])
+        } else {
+            bounds
+        };
+        Ok(Some(MeshFallback {
+            feature: UnsupportedFeature::Mesh(kind),
+            bounds,
+            object: object_number,
+        }))
+    })();
+    validated.map_err(|e| {
+        if let Some(n) = object_number {
+            e.at_object(n)
+        } else {
+            e
+        }
+    })
+}
+
+fn check_mesh(
+    doc: &Document,
+    resources: &Dict,
+    kind: i64,
+    dict: &Dict,
+) -> Result<Option<[Fixed; 4]>> {
+    for (key, valid) in [
+        ("BitsPerCoordinate", &[1, 2, 4, 8, 12, 16, 24, 32][..]),
+        ("BitsPerComponent", &[1, 2, 4, 8, 12, 16][..]),
+    ] {
+        if !mark::required(doc, dict, key)?
+            .as_int()
+            .is_some_and(|n| valid.contains(&n))
+        {
+            return Err(mark::invalid(key));
+        }
+    }
+    if kind == 5 {
+        if !matches!(
+            mark::required(doc, dict, "VerticesPerRow")?.as_int(),
+            Some(2..)
+        ) {
+            return Err(mark::invalid("VerticesPerRow"));
+        }
+    } else if !matches!(
+        mark::required(doc, dict, "BitsPerFlag")?.as_int(),
+        Some(2 | 4 | 8)
+    ) {
+        return Err(mark::invalid("BitsPerFlag"));
+    }
+    let space = mark::color(doc, resources, &mark::required(doc, dict, "ColorSpace")?)?;
+    if let Some(background) = mark::get(doc, dict, "Background")?
+        && mark::numbers(doc, &background, "Background")?.len() != space.components
+    {
+        return Err(mark::invalid("Background"));
+    }
+    if let Some(alias) = mark::get(doc, dict, "AntiAlias")?
+        && !matches!(alias, Object::Bool(_))
+    {
+        return Err(mark::invalid("AntiAlias"));
+    }
+    let parametric = mark::get(doc, dict, "Function")?;
+    let color_parameters = match parametric {
+        Some(function) if !space.indexed => {
+            if let Object::Array(functions) = function {
+                if functions.len() != space.components {
+                    return Err(mark::invalid("shading Function array"));
+                }
+                for function in &functions {
+                    mark::function(doc, function, 1, 1)?;
+                }
+            } else {
+                mark::function(doc, &function, 1, space.components)?;
+            }
+            1
+        }
+        Some(_) => return Err(mark::invalid("Function in Indexed shading")),
+        None => space.components,
+    };
+    if mark::numbers(doc, &mark::required(doc, dict, "Decode")?, "Decode")?.len()
+        != 4 + 2 * color_parameters
+    {
+        return Err(mark::invalid("shading Decode"));
+    }
+    if kind == 5 {
+        let field = |key| {
+            mark::required(doc, dict, key)?
+                .as_int()
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| mark::invalid(key))
+        };
+        let bits = 2 * field("BitsPerCoordinate")? + color_parameters * field("BitsPerComponent")?;
+        let bytes = field("VerticesPerRow")?
+            .checked_mul(bits.div_ceil(8))
+            .ok_or_else(Error::overflow)?;
+        if bytes > crate::pdf::MAX_STREAM_BYTES {
+            return Err(crate::flate::too_large(crate::pdf::MAX_STREAM_BYTES));
+        }
+    }
+    let Some(bounds) = mark::get(doc, dict, "BBox")? else {
+        return Ok(None);
+    };
+    let bounds: [Fixed; 4] = mark::numbers(doc, &bounds, "BBox")?
+        .try_into()
+        .map_err(|_| mark::invalid("shading BBox"))?;
+    if bounds[0] > bounds[2] || bounds[1] > bounds[3] {
+        return Err(mark::invalid("shading BBox"));
+    }
+    Ok(Some(bounds))
+}
 
 impl Renderer<'_> {
     pub(super) fn shade(&mut self, name: &[u8]) -> Result<()> {

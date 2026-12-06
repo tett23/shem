@@ -112,6 +112,17 @@ impl<C: Coord> PathOf<C> {
         self.points.push(p);
     }
 
+    /// Copies the path's subpaths after the existing subpaths.
+    pub(crate) fn append(&mut self, path: &Self) {
+        let start = self.points.len();
+        self.points.extend_from_slice(&path.points);
+        self.starts.extend(
+            path.starts
+                .iter()
+                .map(|&(index, closed)| (start + index, closed)),
+        );
+    }
+
     /// The current point: the last point, or the start of a closed subpath.
     pub fn current_point(&self) -> Option<(C, C)> {
         self.starts.last().map(|&(start, closed)| {
@@ -202,17 +213,48 @@ impl Path {
     /// [`Path::curve_to`] on a canvas: the parts of the curve beyond the
     /// frame are one segment each (docs/adr/0022).
     pub fn curve_to_within(&mut self, c1: Point, c2: Point, p: Point, frame: &Frame) {
+        self.curve_to_flat_within(c1, c2, p, frame, FLATNESS);
+    }
+
+    pub(crate) fn curve_to_flat_within(
+        &mut self,
+        c1: Point,
+        c2: Point,
+        p: Point,
+        frame: &Frame,
+        limit: i64,
+    ) {
+        self.curve_to_flat_limited([c1, c2, p], frame, limit, usize::MAX);
+    }
+
+    /// As for `curve_to_flat_within`, stopping before the path exceeds `max_points`.
+    pub(crate) fn curve_to_flat_limited(
+        &mut self,
+        [c1, c2, p]: [Point; 3],
+        frame: &Frame,
+        flatness: i64,
+        max_points: usize,
+    ) -> bool {
         let start = self.current_point().unwrap_or(c1);
         // After the first point, the subpath is open: the others are pushed.
         let mut first = true;
-        flatten_curve_into(start, c1, c2, p, frame, |q| {
+        try_flatten_curve_into([start, c1, c2, p], frame, flatness, |q| {
+            let added = if first && self.starts.last().is_none_or(|&(_, closed)| closed) {
+                2
+            } else {
+                1
+            };
+            if added > max_points.saturating_sub(self.points.len()) {
+                return false;
+            }
             if first {
                 self.line_to(q);
                 first = false;
             } else {
                 self.points.push(q);
             }
-        });
+            true
+        })
     }
 }
 
@@ -339,7 +381,7 @@ pub fn flatten_curve_within(
     frame: &Frame,
 ) -> Vec<Point> {
     let mut out = Vec::new();
-    flatten_curve_into(p0, p1, p2, p3, frame, |q| out.push(q));
+    flatten_curve_into(p0, p1, p2, p3, frame, FLATNESS, |q| out.push(q));
     out
 }
 
@@ -359,26 +401,36 @@ fn flatten_curve_into(
     p2: Point,
     p3: Point,
     frame: &Frame,
+    limit: i64,
     mut emit: impl FnMut(Point),
 ) {
+    try_flatten_curve_into([p0, p1, p2, p3], frame, limit, |q| {
+        emit(q);
+        true
+    });
+}
+
+fn try_flatten_curve_into(
+    [p0, p1, p2, p3]: [Point; 4],
+    frame: &Frame,
+    limit: i64,
+    mut emit: impl FnMut(Point) -> bool,
+) -> bool {
     // The regions are checked only for a curve whose bounds reach one:
     // the control points of the curves split from it, and so their
     // bounds, are within its bounds.
     fn split(
-        a: Point,
-        b: Point,
-        c: Point,
-        d: Point,
+        [a, b, c, d]: [Point; 4],
         depth: u32,
         frame: Option<&Frame>,
-        emit: &mut impl FnMut(Point),
-    ) {
+        limit: i64,
+        emit: &mut impl FnMut(Point) -> bool,
+    ) -> bool {
         if depth >= MAX_DEPTH
-            || flatness(a, b, c, d) <= FLATNESS
+            || flatness(a, b, c, d) <= limit
             || frame.is_some_and(|f| f.holds(a, b, c, d))
         {
-            emit(d);
-            return;
+            return emit(d);
         }
         let ab = mid(a, b);
         let bc = mid(b, c);
@@ -386,11 +438,11 @@ fn flatten_curve_into(
         let abc = mid(ab, bc);
         let bcd = mid(bc, cd);
         let m = mid(abc, bcd);
-        split(a, ab, abc, m, depth + 1, frame, emit);
-        split(m, bcd, cd, d, depth + 1, frame, emit);
+        split([a, ab, abc, m], depth + 1, frame, limit, emit)
+            && split([m, bcd, cd, d], depth + 1, frame, limit, emit)
     }
     let frame = frame.reaches(p0, p1, p2, p3).then_some(frame);
-    split(p0, p1, p2, p3, 0, frame, &mut emit);
+    split([p0, p1, p2, p3], 0, frame, limit, &mut emit)
 }
 
 /// The points of [`flatten_curve`] with the flatness `limit` in the units
@@ -1582,7 +1634,7 @@ fn for_each_dash<C: Coord>(
     points: &[(C, C)],
     closed: bool,
     style: &Stroke,
-    frame: &Frame,
+    outside: impl Fn((C, C), (C, C)) -> bool,
     piece: &mut Vec<(C, C)>,
     mut emit: impl FnMut(&[(C, C)], (bool, bool)),
 ) {
@@ -1597,7 +1649,7 @@ fn for_each_dash<C: Coord>(
     }
     segments.for_each(|(a, b)| {
         let length = segment_length(a, b);
-        if frame.holds_segment(a, b) {
+        if outside(a, b) {
             if dashes.on() && !piece.is_empty() {
                 emit(piece, (capped, false));
             }
@@ -1691,21 +1743,107 @@ pub fn stroke_styled_into<C: Coord>(
         } else if style.dash.is_empty() {
             stroke_polyline(points, s.closed, style, round, (true, true), out);
         } else {
-            for_each_dash(points, s.closed, style, frame, piece, |dash, caps| {
-                if dash.iter().all(|&p| p == dash[0]) {
-                    // A dash of no length is a disc with round caps.
-                    if let Some(disc) = round_cap
-                        && caps.0
-                        && caps.1
-                    {
-                        push_disc(out, disc, dash[0]);
+            for_each_dash(
+                points,
+                s.closed,
+                style,
+                |a, b| frame.holds_segment(a, b),
+                piece,
+                |dash, caps| {
+                    if dash.iter().all(|&p| p == dash[0]) {
+                        // A dash of no length is a disc with round caps.
+                        if let Some(disc) = round_cap
+                            && caps.0
+                            && caps.1
+                        {
+                            push_disc(out, disc, dash[0]);
+                        }
+                    } else {
+                        stroke_polyline(dash, false, style, round, caps, out);
                     }
-                } else {
-                    stroke_polyline(dash, false, style, round, caps, out);
-                }
-            });
+                },
+            );
         }
     });
+}
+
+/// Cuts the centerline in user space, then strokes the transformed pieces
+/// in device space. Phase and gaps therefore follow the unscaled path.
+pub(crate) fn stroke_mapped_hairline(
+    user_path: &PathOf<i64>,
+    style: &Stroke,
+    frame: &Frame,
+    user_scratch: &mut StrokeScratchOf<i64>,
+    out: &mut Path,
+    map: impl Fn((i64, i64)) -> crate::error::Result<Point>,
+) -> crate::error::Result<()> {
+    let disc = (style.cap == Cap::Round || style.join == Join::Round).then(|| disc(style.half));
+    let mut mapped = Vec::new();
+    for subpath in user_path.subpaths() {
+        let points = subpath.points;
+        // Validate even the vertices that are outside the painting frame.
+        for &point in points {
+            map(point)?;
+        }
+        let mut draw = |piece: &[(i64, i64)], closed, caps: (bool, bool)| {
+            mapped.clear();
+            for &p in piece {
+                mapped.push(map(p)?);
+            }
+            if mapped.iter().all(|&p| p == mapped[0]) {
+                if let Some(circle) = disc.as_deref()
+                    && style.cap == Cap::Round
+                    && (closed || mapped.len() > 1)
+                    && caps.0
+                    && caps.1
+                {
+                    push_disc(out, circle, mapped[0]);
+                }
+            } else {
+                stroke_polyline(&mapped, closed, style, disc.as_deref(), caps, out);
+            }
+            Ok(())
+        };
+        if style.dash.is_empty() || points.iter().all(|&p| p == points[0]) {
+            if style.dash.is_empty() || Dashes::start(style.dash, style.phase).on() {
+                draw(points, subpath.closed, (true, true))?;
+            }
+        } else {
+            let closing = subpath.closed.then(|| (*points.last().unwrap(), points[0]));
+            if points
+                .windows(2)
+                .map(|w| (w[0], w[1]))
+                .chain(closing)
+                .any(|(a, b)| {
+                    let dx = i128::from(b.0) - i128::from(a.0);
+                    let dy = i128::from(b.1) - i128::from(a.1);
+                    dx * dx + dy * dy > i128::from(i64::MAX).pow(2)
+                })
+            {
+                return Err(crate::error::Error::new(
+                    "stroke outside the range of coordinates",
+                ));
+            }
+            let mut result = Ok(());
+            for_each_dash(
+                points,
+                subpath.closed,
+                style,
+                |a, b| match (map(a), map(b)) {
+                    (Ok(a), Ok(b)) => frame.holds_segment(a, b),
+                    _ => false,
+                },
+                &mut user_scratch.piece,
+                |piece, caps| {
+                    if result.is_ok() {
+                        result = draw(piece, false, caps);
+                    }
+                },
+            );
+            result?;
+        }
+    }
+    Ok(())
 }
 
 /// `c` over `p` with opacity `a`, rounded: `(c a + p (255 − a) + 127) / 255`.

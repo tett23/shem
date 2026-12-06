@@ -5,6 +5,10 @@ use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round};
 
+mod simple_encoding;
+mod simple_map;
+pub(crate) use simple_encoding::SimpleEncoding;
+
 fn bad(what: &str) -> Error {
     Error::new(format!("malformed TrueType font: {what}"))
 }
@@ -160,28 +164,81 @@ fn transform(segments: Vec<Segment>, m: &Matrix) -> Result<Vec<Segment>> {
         .collect()
 }
 
-impl TrueType {
-    pub fn parse(data: &[u8]) -> Result<TrueType> {
+struct Tables<'a> {
+    data: &'a [u8],
+    entries: &'a [u8],
+}
+
+impl<'a> Tables<'a> {
+    fn read(data: &'a [u8]) -> Result<Self> {
         match data.get(..4) {
             Some([0, 1, 0, 0]) | Some(b"true") => {}
             Some(b"OTTO") => return Err(Error::new("unsupported FontFile2 with CFF outlines")),
             Some(b"ttcf") => return Err(Error::new("unsupported TrueType collection")),
             _ => return Err(bad("sfnt version")),
         }
-        let tables = usize::from(u16_at(data, 4)?);
-        let table = |tag: &[u8; 4]| -> Result<&[u8]> {
-            (0..tables)
-                .map(|i| 12 + i * 16)
-                .find(|&at| data.get(at..at + 4) == Some(tag.as_slice()))
-                .ok_or_else(|| bad(&format!("no {} table", String::from_utf8_lossy(tag))))
-                .and_then(|at| {
-                    let offset = u32_at(data, at + 8)? as usize;
-                    let length = u32_at(data, at + 12)? as usize;
-                    data.get(offset..offset + length)
-                        .ok_or_else(|| bad("table past the end"))
-                })
-        };
-        let head = table(b"head")?;
+        let end = 12 + usize::from(u16_at(data, 4)?) * 16;
+        let entries = data
+            .get(12..end)
+            .ok_or_else(|| bad("table directory past the end"))?;
+        Ok(Self { data, entries })
+    }
+
+    fn get(&self, tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
+        self.entries
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|entry| &entry[..4] == tag)
+            .map(|entry| {
+                let offset = u32_at(entry, 8)? as usize;
+                let length = u32_at(entry, 12)? as usize;
+                self.data
+                    .get(offset..)
+                    .and_then(|tail| tail.get(..length))
+                    .ok_or_else(|| bad("table past the end"))
+            })
+            .transpose()
+    }
+
+    fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
+        self.get(tag)?
+            .ok_or_else(|| bad(&format!("no {} table", String::from_utf8_lossy(tag))))
+    }
+}
+
+impl TrueType {
+    pub(crate) fn parse_simple_with_names(
+        data: &[u8],
+        names: &[&[u8]; 256],
+    ) -> Result<(Self, [u16; 256])> {
+        let tables = Tables::read(data)?;
+        let font = Self::parse_outlines(&tables)?;
+        let gids = simple_map::gids(&tables, font.glyph_count(), names)?;
+        Ok((font, gids))
+    }
+
+    pub(crate) fn parse_simple_direct(data: &[u8]) -> Result<(Self, [u16; 256])> {
+        let tables = Tables::read(data)?;
+        let font = Self::parse_outlines(&tables)?;
+        let gids = simple_map::direct_gids(&tables)?;
+        Ok((font, gids))
+    }
+
+    pub(crate) fn parse_simple(
+        data: &[u8],
+        encoding: SimpleEncoding,
+    ) -> Result<(Self, [u16; 256])> {
+        let names = std::array::from_fn(|code| encoding.glyph_name(code as u8).as_bytes());
+        Self::parse_simple_with_names(data, &names)
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::parse_outlines(&Tables::read(data)?)
+    }
+
+    fn parse_outlines(tables: &Tables<'_>) -> Result<Self> {
+        let head = tables.required(b"head")?;
         let units_per_em = u16_at(head, 18)?;
         if units_per_em == 0 {
             return Err(bad("unitsPerEm"));
@@ -191,8 +248,8 @@ impl TrueType {
             1 => true,
             _ => return Err(bad("indexToLocFormat")),
         };
-        let glyphs = usize::from(u16_at(table(b"maxp")?, 4)?);
-        let loca_table = table(b"loca")?;
+        let glyphs = usize::from(u16_at(tables.required(b"maxp")?, 4)?);
+        let loca_table = tables.required(b"loca")?;
         let loca = (0..=glyphs)
             .map(|i| {
                 if long {
@@ -202,7 +259,7 @@ impl TrueType {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let glyf = table(b"glyf")?.to_vec();
+        let glyf = tables.required(b"glyf")?.to_vec();
         if loca.windows(2).any(|w| w[0] > w[1]) || loca.last().is_some_and(|&e| e > glyf.len()) {
             return Err(bad("loca"));
         }
@@ -375,3 +432,6 @@ fn simple(data: &[u8], contours: usize) -> Result<Vec<Segment>> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod simple_tests;

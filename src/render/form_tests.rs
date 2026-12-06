@@ -142,12 +142,81 @@ fn the_names_of_a_form_come_from_its_resources() {
         )],
     );
     assert!(e.contains("no color space C1"), "{e}");
-    let e = error(
+}
+
+#[test]
+fn adr0039_i2_modern_form_without_resources_can_draw_a_path() {
+    let mut pdf = pdf_with_streams(
         "0 0 20 20",
         "/X1 Do",
         &[form("/BBox [0 0 100 100]", "0 0 10 10 re f")],
     );
-    assert!(e.contains("Resources"), "{e}");
+    pdf[5..8].copy_from_slice(b"2.0");
+    let c = render_pdf(&pdf, 72).unwrap();
+    assert_eq!(c, plain("0 0 20 20", "0 0 10 10 re f"));
+}
+
+#[test]
+fn adr0039_a2_missing_form_resources_use_the_page_in_pdf_1_x() {
+    fn stream(dict: &str, data: &str) -> String {
+        format!(
+            "<< /Type /XObject /Subtype /Form {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    }
+
+    let make = |header: &[u8; 3], catalog_version: &str, inner_resources: &str| {
+        let page_content = "/Outer Do 1 0 0 1 6 0 cm /Swatch Do";
+        let objects = [
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog_version} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /XObject << /Outer 5 0 R /Swatch 7 0 R >> >> /Contents 4 0 R >>".into(),
+            format!("<< /Length {} >>\nstream\n{page_content}\nendstream", page_content.len()),
+            stream(
+                "/BBox [0 0 20 20] /Resources << /XObject << /Inner 6 0 R /Swatch 8 0 R >> >>",
+                "/Inner Do 1 0 0 1 3 0 cm /Swatch Do",
+            ),
+            stream(&format!("/BBox [0 0 20 20] {inner_resources}"), "/Swatch Do"),
+            stream("/BBox [0 0 20 20] /Resources << >>", "0 0 1 rg 0 0 2 2 re f"),
+            stream("/BBox [0 0 20 20] /Resources << >>", "1 0 0 rg 0 0 2 2 re f"),
+        ];
+        let refs: Vec<_> = objects.iter().map(String::as_str).collect();
+        let mut pdf = crate::pdf::tests::build_pdf(&refs, "");
+        pdf[5..8].copy_from_slice(header);
+        pdf
+    };
+
+    for header in [b"1.1", b"1.7"] {
+        let legacy = render_pdf(&make(header, "", ""), 72).unwrap();
+        assert_eq!(legacy.pixel(0, 19), [0, 0, 255]);
+        assert_eq!(legacy.pixel(3, 19), [255, 0, 0]);
+        assert_eq!(legacy.pixel(6, 19), [0, 0, 255]);
+    }
+
+    for pdf in [
+        make(b"1.7", "/Version /2.0", ""),
+        make(b"2.0", "/Version /1.7", ""),
+        make(b"1.1", "", "/Resources << >>"),
+    ] {
+        let message = render_pdf(&pdf, 72).unwrap_err().to_string();
+        assert!(
+            message.contains("no XObject Swatch in the resources"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn adr0039_i3_postscript_xobjects_do_not_decode_or_draw() {
+    let c = draw(
+        "0 0 20 20",
+        "1 0 0 rg 0 0 3 3 re f /X1 Do 4 0 3 3 re f",
+        &[(
+            "/Type /XObject /Subtype /PS /Filter /Unsupported".into(),
+            b"not valid PostScript".to_vec(),
+        )],
+    );
+    assert_eq!(c, plain("0 0 20 20", "1 0 0 rg 0 0 3 3 re f 4 0 3 3 re f"));
 }
 
 #[test]
@@ -223,16 +292,7 @@ fn forms_nest_eight_deep_and_not_nine() {
 }
 
 #[test]
-fn text_and_groups_in_a_form_are_errors() {
-    let e = error(
-        "0 0 20 20",
-        "/X1 Do",
-        &[form(
-            &format!("/BBox [0 0 100 100] {NO_RESOURCES}"),
-            "BT ET",
-        )],
-    );
-    assert!(e.contains("text in a form"), "{e}");
+fn unsupported_form_properties_are_errors() {
     let e = error(
         "0 0 20 20",
         "/X1 Do",
@@ -282,8 +342,7 @@ fn text_and_groups_in_a_form_are_errors() {
 
 #[test]
 fn a_font_selection_outside_bt_is_allowed_in_a_form() {
-    // docs/adr/0029: only BT is an error; Tz and Tr outside a text object
-    // are read as they are on a page, and the form draws on.
+    // Tz and Tr outside a text object work as they do on a page.
     let content = "100 Tz 0 Tr 0 0 10 10 re f";
     let c = draw(
         "0 0 20 20",
@@ -296,9 +355,7 @@ fn a_font_selection_outside_bt_is_allowed_in_a_form() {
     assert_eq!(c, plain("0 0 20 20", content));
     assert_eq!(c.pixel(0, 19), [0, 0, 0]);
     assert_eq!(c.pixel(15, 0), [255, 255, 255]);
-    // Tf is read too: it gets as far as looking up the font, which this
-    // form does not have, and the error is the one of the page, not
-    // "text in a form" or an unsupported operator.
+    // Tf reports the missing font in the form's resources.
     let e = error(
         "0 0 20 20",
         "/X1 Do",
@@ -317,11 +374,11 @@ fn the_errors_of_a_form_name_its_object_and_offset() {
         "/X1 Do",
         &[form(
             &format!("/BBox [0 0 100 100] {NO_RESOURCES}"),
-            "0 0 10 10 re f 1 0 0 RG",
+            "0 0 10 10 re f /G000 gs",
         )],
     );
     assert!(
-        e.contains("page 1: object 5: offset 21: unsupported operator RG"),
+        e.contains("page 1: object 5: offset 21: unsupported operator gs"),
         "{e}"
     );
     let e = error(
@@ -365,9 +422,9 @@ fn a_form_whose_content_is_corrupt_is_an_error() {
     let e = error(
         "0 0 20 20",
         "/X1 Do",
-        &[("/Type /XObject /Subtype /PS".into(), vec![])],
+        &[("/Type /XObject /Subtype /Unknown".into(), vec![])],
     );
-    assert!(e.contains("unsupported XObject Subtype PS"), "{e}");
+    assert!(e.contains("unsupported XObject Subtype Unknown"), "{e}");
     let e = render_pdf(&page_pdf("0 0 20 20", "", "/X1 Do", &[]), 72)
         .unwrap_err()
         .to_string();
@@ -428,4 +485,213 @@ fn a_degenerate_bbox_draws_nothing() {
         )],
     );
     assert!(c.pixels.iter().all(|&v| v == 255));
+}
+
+#[test]
+fn adr0038_a1_form_inherits_flatness_and_draws_short_forms_and_device_colors() {
+    let content = "0 0 1 rg 1 0 0 RG 0 w 1 1 m 1 7 6 9 v 9 9 12 1 y b*";
+    let in_form = draw(
+        "0 0 20 20",
+        ".01 i /X1 Do",
+        &[form(
+            &format!("/BBox [0 0 20 20] /Matrix [1 0 0 1 2 2] {NO_RESOURCES}"),
+            content,
+        )],
+    );
+    let in_page = plain("0 0 20 20", &format!(".01 i 1 0 0 1 2 2 cm {content}"));
+    assert_eq!(in_form, in_page);
+}
+
+/// Builds one page with two distinct fonts and two Forms. Page /F draws
+/// a square; Form-local /F can select the narrower /N font instead.
+fn form_text_pdf(
+    page: &str,
+    page_options: &str,
+    outer: (&str, &str),
+    inner: (&str, &str),
+    version: &[u8; 3],
+) -> Vec<u8> {
+    use crate::font::truetype::tests::{font, simple};
+
+    let font_program = |width| {
+        font(
+            &[
+                vec![],
+                simple(&[&[
+                    (0, 0, true),
+                    (width, 0, true),
+                    (width, 1000, true),
+                    (0, 1000, true),
+                ]]),
+            ],
+            false,
+            1000,
+        )
+    };
+    let stream = |dict: &str, data: &[u8]| {
+        let mut stream = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        stream.extend(data);
+        stream.extend(b"\nendstream");
+        stream
+    };
+    let form_stream = |(dict, content): (&str, &str)| {
+        let (dict, content) = form(dict, content);
+        stream(&dict, &content)
+    };
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 50] {page_options} /Resources << /Font << /F 7 0 R /N 10 0 R >> /XObject << /Outer 5 0 R /Inner 6 0 R >> >> /Contents 4 0 R >>").into_bytes(),
+        stream("", page.as_bytes()),
+        form_stream(outer),
+        form_stream(inner),
+        b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [8 0 R] >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 9 0 R /DW 1000 >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontFile2 13 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [11 0 R] >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 12 0 R /DW 500 >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontFile2 14 0 R >>".to_vec(),
+        stream("", &font_program(1000)),
+        stream("", &font_program(500)),
+    ];
+    let mut pdf = crate::pdf::tests::build_pdf_bytes(&objects, "");
+    pdf[5..8].copy_from_slice(version);
+    pdf
+}
+
+const EMPTY_TEXT_FORM: (&str, &str) = ("/BBox [0 0 60 50] /Resources << >>", "");
+
+#[test]
+fn adr0041_i1_a1_text_uses_the_form_matrix_and_bbox_on_a_rotated_page() {
+    let nested = form_text_pdf(
+        "/Outer Do",
+        "/Rotate 90",
+        (
+            "/BBox [0 0 7 6] /Matrix [2 0 0 1 8 10] /Resources << /Font << /F 10 0 R >> >>",
+            "BT /F 8 Tf 1 0 0 1 1 0 Tm [<0001> -125 <0001>] TJ ET",
+        ),
+        EMPTY_TEXT_FORM,
+        b"2.0",
+    );
+    let flat = form_text_pdf(
+        "q 2 0 0 1 8 10 cm 0 0 7 6 re W n BT /N 8 Tf 1 0 0 1 1 0 Tm [<0001> -125 <0001>] TJ ET Q",
+        "/Rotate 90",
+        EMPTY_TEXT_FORM,
+        EMPTY_TEXT_FORM,
+        b"2.0",
+    );
+    let canvas = render_pdf(&nested, 72).unwrap();
+    assert!(canvas == render_pdf(&flat, 72).unwrap());
+    assert_eq!((canvas.width, canvas.height), (50, 60));
+    assert_eq!(canvas.pixel(12, 12), [0; 3]);
+    assert_eq!(canvas.pixel(16, 12), [255; 3]);
+    assert_eq!(canvas.pixel(12, 18), [255; 3]);
+    assert_eq!(canvas.pixel(12, 21), [0; 3]);
+    assert_eq!(canvas.pixel(12, 22), [255; 3]);
+}
+
+#[test]
+fn adr0041_i2_nested_forms_scope_their_font_names_by_version() {
+    let outer = (
+        "/BBox [0 0 60 50] /Resources << /Font << /F 10 0 R >> /XObject << /Inner 6 0 R >> >>",
+        "BT /F 8 Tf 1 0 0 1 4 4 Tm <0001> Tj ET /Inner Do BT /F 8 Tf 1 0 0 1 36 4 Tm <0001> Tj ET",
+    );
+    let inner = "BT /F 8 Tf 1 0 0 1 20 4 Tm <0001> Tj ET";
+    let page = "BT /F 8 Tf 1 0 0 1 4 20 Tm <0001> Tj ET /Outer Do BT /F 8 Tf 1 0 0 1 36 20 Tm <0001> Tj ET";
+    for (version, resources, expected_font) in [
+        (b"1.7", "/BBox [0 0 60 50]", "F"),
+        (
+            b"2.0",
+            "/BBox [0 0 60 50] /Resources << /Font << /F 10 0 R >> >>",
+            "N",
+        ),
+    ] {
+        let data = form_text_pdf(page, "", outer, (resources, inner), version);
+        let expected = form_text_pdf(
+            &format!(
+                "BT /F 8 Tf 1 0 0 1 4 20 Tm <0001> Tj 1 0 0 1 36 20 Tm <0001> Tj /N 8 Tf 1 0 0 1 4 4 Tm <0001> Tj /{expected_font} 8 Tf 1 0 0 1 20 4 Tm <0001> Tj /N 8 Tf 1 0 0 1 36 4 Tm <0001> Tj ET"
+            ),
+            "",
+            EMPTY_TEXT_FORM,
+            EMPTY_TEXT_FORM,
+            version,
+        );
+        let actual = render_pdf(&data, 72).unwrap();
+        assert!(actual == render_pdf(&expected, 72).unwrap());
+        assert_eq!(
+            actual.pixel(26, 41),
+            if expected_font == "F" {
+                [0; 3]
+            } else {
+                [255; 3]
+            }
+        );
+    }
+    for (version, dict) in [
+        (b"1.7", "/BBox [0 0 60 50] /Resources << >>"),
+        (b"2.0", "/BBox [0 0 60 50]"),
+    ] {
+        let data = form_text_pdf(page, "", outer, (dict, inner), version);
+        let error = render_pdf(&data, 72).unwrap_err();
+        assert_eq!(error.object(), Some(6));
+        assert_eq!(error.offset(), Some(8));
+        assert_eq!(error.message(), "no font F in the resources");
+    }
+}
+
+#[test]
+fn adr0041_i3_inherited_font_and_local_text_clip_preserve_caller_state() {
+    let outer_content = "BT 1 0 0 1 2 4 Tm <0001> Tj ET /F 6 Tf 3 Tc 7 Tr BT 1 0 0 1 20 4 Tm <0001> Tj ET 0 1 0 rg 0 0 50 30 re f";
+    let prefix = "/F 8 Tf 2 Tc";
+    let suffix = "BT 1 0 0 1 2 18 Tm <00010001> Tj ET 1 0 0 rg 35 16 4 4 re f";
+    let data = form_text_pdf(
+        &format!("{prefix} /Outer Do {suffix}"),
+        "",
+        (
+            "/BBox [0 0 60 50] /Resources << /Font << /F 10 0 R >> >>",
+            outer_content,
+        ),
+        EMPTY_TEXT_FORM,
+        b"1.7",
+    );
+    let flat = form_text_pdf(
+        &format!(
+            "{prefix} q 0 0 60 50 re W n {} Q {suffix}",
+            outer_content.replace("/F 6 Tf", "/N 6 Tf")
+        ),
+        "",
+        EMPTY_TEXT_FORM,
+        EMPTY_TEXT_FORM,
+        b"1.7",
+    );
+    let actual = render_pdf(&data, 72).unwrap();
+    assert!(actual == render_pdf(&flat, 72).unwrap());
+    assert_eq!(actual.pixel(8, 42), [0; 3]);
+    assert_eq!(actual.pixel(21, 42), [0, 255, 0]);
+    assert_eq!(actual.pixel(18, 29), [0; 3]);
+    assert_eq!(actual.pixel(36, 32), [255, 0, 0]);
+}
+
+#[test]
+fn adr0041_i4_preflight_reports_malformed_text_in_the_inner_form() {
+    let data = form_text_pdf(
+        "/F 8 Tf /Outer Do",
+        "",
+        (
+            "/BBox [0 0 60 50] /Resources << /XObject << /Inner 6 0 R >> >>",
+            "/Inner Do",
+        ),
+        ("/BBox [0 0 60 50]", "BT <01> Tj ET"),
+        b"1.7",
+    );
+    let doc = crate::pdf::Document::parse(&data).unwrap();
+    let page = doc.pages().unwrap().remove(0);
+    let error = super::check_page(&doc, &page, 72).unwrap_err();
+    assert_eq!(error.page(), Some(1));
+    assert_eq!(error.object(), Some(6));
+    assert_eq!(error.offset(), Some(8));
+    assert_eq!(
+        error.message(),
+        "a string of odd length for a two-byte encoding"
+    );
 }

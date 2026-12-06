@@ -18,6 +18,26 @@ struct Place {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Static drawing features that an ADR 0053 preflight can mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsupportedFeature {
+    CcittFax,
+    Jbig2,
+    Jpx,
+    Mesh(i64),
+}
+
+impl fmt::Display for UnsupportedFeature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CcittFax => write!(f, "CCITTFaxDecode"),
+            Self::Jbig2 => write!(f, "JBIG2Decode"),
+            Self::Jpx => write!(f, "JPXDecode"),
+            Self::Mesh(kind) => write!(f, "ShadingType {kind}"),
+        }
+    }
+}
+
 impl Error {
     pub fn new(message: impl Into<String>) -> Error {
         Error(Box::new(Place {

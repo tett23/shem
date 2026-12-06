@@ -607,7 +607,7 @@ fn errors_of_images() {
     );
     assert!(e.contains("unsupported BitsPerComponent 16"), "{e}");
     let e = one(
-        &format!("{gray8} /DecodeParms << /Predictor 15 >>"),
+        &format!("{gray8} /DecodeParms << /Predictor 16 >>"),
         &[0; 4],
     );
     assert!(e.contains("unsupported DecodeParms"), "{e}");
@@ -616,7 +616,7 @@ fn errors_of_images() {
     assert!(e.contains("size of the image"), "{e}");
     let e = one(gray8, &[0; 5]);
     assert!(e.contains("size of the image"), "{e}");
-    // The filter is unknown, or two filters.
+    // The LZW filter data is incomplete.
     let e = error(
         "0 0 2 2",
         "q 2 0 0 2 0 0 cm /X1 Do Q",
@@ -625,7 +625,7 @@ fn errors_of_images() {
             vec![0; 4],
         )],
     );
-    assert!(e.contains("unsupported Filter LZWDecode"), "{e}");
+    assert!(e.contains("LZWDecode: corrupt PDF filter data"), "{e}");
     // The Flate data is corrupt, or cut short.
     let e = error(
         "0 0 2 2",

@@ -97,6 +97,38 @@ Deno.test("the module has no imports and exports the functions", () => {
   );
 });
 
+Deno.test("ADR 0046 A1: predefined and embedded CMaps paint the same pixels", async () => {
+  const ex = await instance();
+  const pdf = await Deno.readFile(
+    `${root}tests/fixtures/cmap/predefined.pdf`,
+  );
+  const doc = open(ex, pdf, 72);
+  assert(doc >= 1, error(ex));
+  try {
+    assert(ex.shem_page_count(doc) === 6, "expected three page pairs");
+    // The GBK horizontal, Japan1 vertical, and horizontal child each appear
+    // immediately before a page with the same CID mappings embedded directly.
+    for (const page of [0, 2, 4]) {
+      assert(ex.shem_render(doc, page + 1) === 1, error(ex));
+      const expected = image(ex, doc);
+      assert(expected.width === 40 && expected.height === 40, "page size");
+      assert(
+        expected.rgba.some((v, i) => i % 4 === 0 && v === 0),
+        "the embedded CMap must paint text",
+      );
+      assert(ex.shem_render(doc, page) === 1, error(ex));
+      const actual = image(ex, doc);
+      assert(
+        actual.width === expected.width && actual.height === expected.height &&
+          actual.rgba.every((v, i) => v === expected.rgba[i]),
+        `page ${page + 1} differs from its embedded CMap equivalent`,
+      );
+    }
+  } finally {
+    ex.shem_close(doc);
+  }
+});
+
 Deno.test("kanikosen at 144 dpi is the native rendering, page by page", async () => {
   const ex = await instance();
   const doc = open(ex, await Deno.readFile(kanikosen), 144);

@@ -2,23 +2,28 @@
 
 use crate::clip::ClipStack;
 use crate::color::{self, ColorSpace, Device};
-use crate::content::{self, Op, Operator, Text};
+use crate::content::{self, Op, Operator, Text, TextItem};
 use crate::error::{Error, Result};
-use crate::fixed::{Fixed, Matrix, div_round_i64, isqrt, round_shift};
+use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::{Font, FontCache, Segment};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache};
 use crate::raster::{
-    Canvas, Cap, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
-    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_styled_into,
+    Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
+    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
+    stroke_styled_into,
 };
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+mod fallback;
 mod shading;
+
+pub(crate) use fallback::FallbackNotice;
+use fallback::{Marking, Plan};
 
 /// The largest number of pixels of a page (docs/adr/0007).
 const MAX_PIXELS: u128 = 1 << 28;
@@ -33,17 +38,26 @@ const MAX_FORMS_IN_PAGE: usize = 4096;
 const MAX_FORM_BYTES_IN_PAGE: usize = 1 << 26;
 const MAX_Q_DEPTH: usize = 64;
 const MAX_CLIPS: usize = 16;
+/// The most flattened outline points retained by one text clip (docs/adr/0040).
+const MAX_TEXT_CLIP_POINTS: usize = 1 << 20;
+const DEFAULT_PATH_FLATNESS: Fixed = Fixed::from_raw(crate::raster::FLATNESS << 24);
 
 /// The size of the image of a page: the size of the MediaBox times dpi / 72,
 /// rounded up, computed exactly from the Q32.32 values.
 pub fn page_size(media_box: &[Fixed; 4], dpi: u32) -> Result<(usize, usize)> {
+    page_size_with_unit(media_box, dpi, Fixed::ONE)
+}
+
+/// The selected box's width and height, before applying page rotation.
+fn page_size_with_unit(bounds: &[Fixed; 4], dpi: u32, user_unit: Fixed) -> Result<(usize, usize)> {
     let pixels = |lo: Fixed, hi: Fixed| -> Result<u128> {
-        let points = u128::try_from(i128::from(hi.raw()) - i128::from(lo.raw()))
-            .map_err(|_| Error::overflow())?;
+        let delta = i128::from(hi.raw()) - i128::from(lo.raw());
+        let points = Fixed::from_wide(round_shift(delta * i128::from(user_unit.raw()), 32))?;
+        let points = u128::try_from(points.raw()).map_err(|_| Error::overflow())?;
         Ok((points * u128::from(dpi)).div_ceil(72u128 << 32))
     };
-    let width = pixels(media_box[0], media_box[2])?;
-    let height = pixels(media_box[1], media_box[3])?;
+    let width = pixels(bounds[0], bounds[2])?;
+    let height = pixels(bounds[1], bounds[3])?;
     if width == 0 || height == 0 {
         return Err(Error::new("the page has no area"));
     }
@@ -58,15 +72,28 @@ pub fn page_size(media_box: &[Fixed; 4], dpi: u32) -> Result<(usize, usize)> {
 /// The matrix from the default user space to the device space of the image:
 /// `[s 0 0 −s −s·llx s·ury]` with `s = dpi / 72`.
 pub fn device_matrix(media_box: &[Fixed; 4], dpi: u32) -> Result<Matrix> {
-    let s = Fixed::from_int(i64::from(dpi))?.checked_div(Fixed::from_int(72)?)?;
-    Ok(Matrix::new([
-        s,
-        Fixed::ZERO,
-        Fixed::ZERO,
-        s.checked_neg()?,
-        s.checked_mul(media_box[0])?.checked_neg()?,
-        s.checked_mul(media_box[3])?,
-    ]))
+    page_matrix(*media_box, dpi, Fixed::ONE, 0)
+}
+
+/// The initial CTM for the selected box, with a top-left device origin.
+fn page_matrix(
+    [x0, y0, x1, y1]: [Fixed; 4],
+    dpi: u32,
+    user_unit: Fixed,
+    rotation: u16,
+) -> Result<Matrix> {
+    let s = Fixed::from_wide(div_round(i128::from(dpi) * i128::from(user_unit.raw()), 72))?;
+    let neg = s.checked_neg()?;
+    let z = Fixed::ZERO;
+    let origin = |v| s.checked_mul(v)?.checked_neg();
+    let matrix = match rotation {
+        0 => [s, z, z, neg, origin(x0)?, s.checked_mul(y1)?],
+        90 => [z, s, s, z, origin(y0)?, origin(x0)?],
+        180 => [neg, z, z, s, s.checked_mul(x1)?, origin(y0)?],
+        270 => [z, neg, neg, z, s.checked_mul(y1)?, s.checked_mul(x1)?],
+        _ => return Err(Error::new("invalid page rotation")),
+    };
+    Ok(Matrix::new(matrix))
 }
 
 /// A point of user space in device space, in units of 1/256 pixel.
@@ -116,7 +143,7 @@ fn fits_with_extent(m: &Matrix, extent: (u64, u64)) -> bool {
 }
 
 /// [`fits_with_extent`] with every unit at most `reach` in size: the
-/// points of a glyph of Tr 2 leave room for the margin of its stroke
+/// points of a stroked glyph leave room for the margin of its stroke
 /// (docs/adr/0022).
 fn fits_within(m: &Matrix, (mx, my): (u64, u64), reach: i64) -> bool {
     if reach < 2 {
@@ -136,7 +163,7 @@ fn fits_within(m: &Matrix, (mx, my): (u64, u64), reach: i64) -> bool {
         .all(|b| b.is_some_and(|b| b <= limit))
 }
 
-/// The margin around the points of a glyph of Tr 2 that holds the polygons
+/// The margin around the points of a path that holds the polygons
 /// of its stroke: the quadrilaterals reach `half` from the segments, the
 /// miters at most 10 · half from the vertices, and the rounding a few units
 /// (docs/adr/0022).
@@ -225,6 +252,7 @@ const MIN_DASH_PERIOD: i128 = 16 * DASH_UNIT as i128;
 struct GraphicsState {
     ctm: Matrix,
     line_width: Fixed,
+    path_flatness: Fixed,
     // The caps (J), the joins (j) with the miter limit (M), and the dash
     // array with its phase (d), in user space (docs/adr/0025, 0027). The
     // array is shared, so that saving the state allocates nothing.
@@ -251,6 +279,31 @@ struct GraphicsState {
     font_size: Fixed,
     h_scale: Fixed,
     render_mode: i64,
+    character_spacing: Fixed,
+    // Applies to a single-byte code 32, independently of its mapped CID.
+    word_spacing: Fixed,
+    leading: Fixed,
+    rise: Fixed,
+}
+
+#[derive(Clone, Copy)]
+struct TextMatrices {
+    position: Matrix,
+    line: Matrix,
+}
+
+impl TextMatrices {
+    fn new(matrix: Matrix) -> Self {
+        Self {
+            position: matrix,
+            line: matrix,
+        }
+    }
+}
+
+struct SavedState {
+    graphics: GraphicsState,
+    text: Option<TextMatrices>,
 }
 
 struct Renderer<'a> {
@@ -260,6 +313,7 @@ struct Renderer<'a> {
     // The resources of the page, or of the form being drawn
     // (docs/adr/0027).
     resources: Cow<'a, Dict>,
+    page_resources: &'a Dict,
     canvas: Canvas,
     // The size of the image, and its frame, beyond which a curve is one
     // segment (docs/adr/0022).
@@ -267,10 +321,11 @@ struct Renderer<'a> {
     height: usize,
     frame: Frame,
     state: GraphicsState,
-    stack: Vec<GraphicsState>,
+    stack: Vec<SavedState>,
     path: Path,
-    // The text matrix, set by BT and Tm.
-    text_matrix: Matrix,
+    // The two matrices are live only between BT and ET.
+    text: Option<TextMatrices>,
+    text_clip: Path,
     // The fonts of the resources, read once per page.
     fonts: BTreeMap<Vec<u8>, Arc<Font>>,
     // How many forms the content being drawn is within (docs/adr/0027).
@@ -303,6 +358,56 @@ struct Renderer<'a> {
     pending_clip: Option<FillRule>,
     // The parallelogram of an image or the BBox of a form (docs/adr/0027).
     quad: Path,
+    marking: Marking,
+    op_number: usize,
+    op_offset: usize,
+    form_bounds: Option<([Point; 4], Option<u32>)>,
+}
+
+fn thousandth(value: Fixed) -> Result<Fixed> {
+    value.checked_div(Fixed::from_int(1000)?)
+}
+
+fn outline_point_limit() -> Error {
+    Error::new("text clip exceeds the outline point limit")
+}
+
+fn trace_outline<C: Coord>(
+    outline: &[Segment],
+    path: &mut PathOf<C>,
+    build: bool,
+    point: impl Fn(Fixed, Fixed) -> Result<(C, C)>,
+    max_points: usize,
+    curve: impl Fn(&mut PathOf<C>, [(C, C); 3]) -> Result<()>,
+) -> Result<()> {
+    for segment in outline {
+        match *segment {
+            Segment::Move(x, y) => {
+                let p = point(x, y)?;
+                if build {
+                    path.move_to(p);
+                }
+            }
+            Segment::Line(x, y) => {
+                let p = point(x, y)?;
+                if build {
+                    path.line_to(p);
+                }
+            }
+            Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
+                let points = [point(x1, y1)?, point(x2, y2)?, point(x3, y3)?];
+                if build {
+                    curve(path, points)?;
+                }
+            }
+            Segment::Close if build => path.close(),
+            Segment::Close => {}
+        }
+        if path.points().len() > max_points {
+            return Err(outline_point_limit());
+        }
+    }
+    Ok(())
 }
 
 impl Renderer<'_> {
@@ -349,10 +454,14 @@ impl Renderer<'_> {
         if self.state.clips > MAX_CLIPS {
             return Err(Error::new(format!("clips nested deeper than {MAX_CLIPS}")));
         }
-        if !self.paint {
+        if !self.paint && !self.marking.collecting() {
             return Ok(());
         }
-        let keep = self.stack.last().and_then(|s| s.clip).map_or(0, |i| i + 1);
+        let keep = self
+            .stack
+            .last()
+            .and_then(|s| s.graphics.clip)
+            .map_or(0, |i| i + 1);
         let index = self.clips.intersect(
             keep,
             self.state.clip,
@@ -366,29 +475,21 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    /// Fills the stroke of a path, `half` units on each side.
-    fn fill_stroke(&mut self, path: &Path, half: i64, rgb: [u8; 3]) {
-        if !self.paint {
-            return;
-        }
-        let mut outline = std::mem::take(&mut self.outline);
-        outline.clear();
-        stroke_into(path, half, &mut outline);
-        self.fill(&outline, rgb);
-        self.outline = outline;
-    }
-
     /// The frame of the flattening of a curve of the page's path
     /// (docs/adr/0025): with a dash array, none, since the dashes are
     /// measured along the flattened curve; with a solid line and a CTM
-    /// that keeps angles, the margin of the stroke; otherwise the canvas
-    /// alone, since a stroke would be an error and a fill does not depend
-    /// on the margin (docs/adr/0022).
+    /// that keeps angles or a hairline, the margin of the stroke; otherwise
+    /// the canvas alone, since the stroke uses the user path (docs/adr/0022).
     fn curve_frame(&self) -> Frame {
         if !self.state.dash.is_empty() {
             return Frame::NONE;
         }
-        match stroke_half_width(&self.state.ctm, self.state.line_width) {
+        let half = if self.state.line_width == Fixed::ZERO {
+            Ok(128)
+        } else {
+            stroke_half_width(&self.state.ctm, self.state.line_width)
+        };
+        match half {
             Ok(half) => Frame::around(self.width, self.height, stroke_margin(half)),
             Err(_) => self.frame,
         }
@@ -463,14 +564,10 @@ impl Renderer<'_> {
     /// (docs/adr/0027): the outline is built in user space, in units of
     /// 2^−32, with the widths and the dashes as they are, and its points
     /// are mapped to the device as the points of a path are. The checks
-    /// find the errors without drawing: a width of 0, a dash period too
-    /// short for the bound of the scale, and points beyond the device.
+    /// find the errors without drawing: a dash period too short for the
+    /// bound of the scale, and points beyond the device. A hairline uses
+    /// the same dash measurements and builds its outline in device space.
     fn stroke_user_path(&mut self) -> Result<()> {
-        if self.state.line_width == Fixed::ZERO {
-            return Err(Error::new(
-                "zero-width stroke with a CTM that does not keep angles",
-            ));
-        }
         let ctm = self.state.ctm;
         let bound = scale_bound(&ctm);
         let half = div_round_i64(self.state.line_width.raw(), 2).max(1);
@@ -496,6 +593,9 @@ impl Renderer<'_> {
                 .any(|&(x, y)| beyond(x) || beyond(y))
             {
                 return Err(Error::new("stroke outside the range of coordinates"));
+            }
+            if self.state.line_width == Fixed::ZERO {
+                return self.stroke_affine_hairline(&dash, phase);
             }
             let style = Stroke {
                 half,
@@ -556,6 +656,42 @@ impl Renderer<'_> {
         result
     }
 
+    fn stroke_affine_hairline(&mut self, dash: &[i64], phase: i64) -> Result<()> {
+        let style = Stroke {
+            half: 128,
+            cap: self.state.cap,
+            join: self.join(),
+            dash,
+            phase,
+            flatness: crate::raster::FLATNESS,
+        };
+        let margin = stroke_margin(style.half);
+        let reach = i64::from(i32::MAX) - margin;
+        let ctm = self.state.ctm;
+        let map = |(x, y)| {
+            to_device(&ctm, Fixed::from_raw(x), Fixed::from_raw(y))
+                .ok()
+                .filter(|&(x, y)| i64::from(x).abs() <= reach && i64::from(y).abs() <= reach)
+                .ok_or_else(|| Error::new("stroke outside the range of coordinates"))
+        };
+        let frame = Frame::around(self.width, self.height, margin);
+        let mut outline = std::mem::take(&mut self.outline);
+        outline.clear();
+        let result = stroke_mapped_hairline(
+            &self.user_path,
+            &style,
+            &frame,
+            &mut self.user_strokes,
+            &mut outline,
+            map,
+        );
+        if result.is_ok() && self.paint {
+            self.fill(&outline, self.state.stroke);
+        }
+        self.outline = outline;
+        result
+    }
+
     /// Strokes the page's path (`S`, `B`, `B*`) in the way of its CTM.
     fn stroke_current_path(&mut self) -> Result<()> {
         if self.builds_user_path()? {
@@ -613,133 +749,236 @@ impl Renderer<'_> {
         Ok(font)
     }
 
-    /// Shows a string: each two bytes are a CID (Identity-H and Identity-V).
-    fn show_text(&mut self, s: &Text) -> Result<()> {
-        let font = self
-            .state
-            .font
-            .clone()
-            .ok_or_else(|| Error::new("Tj without a font"))?;
-        if !s.bytes().count().is_multiple_of(2) {
-            return Err(Error::new("a string of odd length for a two-byte encoding"));
-        }
-        let mut bytes = s.bytes();
-        std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
-            .try_for_each(|cid| self.show_glyph(&font, cid))
+    fn text_matrices(&mut self) -> &mut TextMatrices {
+        self.text
+            .as_mut()
+            .expect("the parser checked the text object")
     }
 
-    fn show_glyph(&mut self, font: &Font, cid: u16) -> Result<()> {
+    fn move_text_line(&mut self, x: Fixed, y: Fixed) -> Result<()> {
+        let text = self.text_matrices();
+        *text = TextMatrices::new(Matrix::translation(x, y).concat(&text.line)?);
+        Ok(())
+    }
+
+    fn next_text_line(&mut self) -> Result<()> {
+        self.move_text_line(Fixed::ZERO, self.state.leading.checked_neg()?)
+    }
+
+    fn advance_text(&mut self, vertical: bool, advance: Fixed) -> Result<()> {
+        let shift = if vertical {
+            Matrix::translation(Fixed::ZERO, advance)
+        } else {
+            Matrix::translation(advance.checked_mul(self.state.h_scale)?, Fixed::ZERO)
+        };
+        let text = self.text_matrices();
+        text.position = shift.concat(&text.position)?;
+        Ok(())
+    }
+
+    fn text_font(&self, operator: &str) -> Result<Arc<Font>> {
+        self.state
+            .font
+            .clone()
+            .ok_or_else(|| Error::new(format!("{operator} without a font")))
+    }
+
+    fn show_text(&mut self, s: &Text) -> Result<()> {
+        let font = self.text_font("Tj")?;
+        self.show_text_with_font(s, &font)
+    }
+
+    fn show_text_with_font(&mut self, s: &Text, font: &Font) -> Result<()> {
+        font.for_each_character(s.bytes(), |cid, word_space| {
+            self.show_glyph(font, cid, word_space)
+        })
+    }
+
+    fn show_text_array(&mut self, items: &[TextItem<'_>]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let font = self.text_font("TJ")?;
+        for item in items {
+            match item {
+                TextItem::Text(s) => self.show_text_with_font(s, &font)?,
+                TextItem::Adjustment(value) => {
+                    let advance = thousandth(*value)?
+                        .checked_mul(self.state.font_size)?
+                        .checked_neg()?;
+                    self.advance_text(font.is_vertical(), advance)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn show_glyph(&mut self, font: &Font, cid: u16, word_space: bool) -> Result<()> {
         let size = self.state.font_size;
-        let thousandth = |v: Fixed| v.checked_div(Fixed::from_int(1000)?);
-        // Trm = [Tfs·Th 0 0 Tfs 0 0] × Tm × CTM (ISO 32000-1 9.4.4)
         let scale = Matrix::new([
             size.checked_mul(self.state.h_scale)?,
             Fixed::ZERO,
             Fixed::ZERO,
             size,
             Fixed::ZERO,
-            Fixed::ZERO,
+            self.state.rise,
         ]);
-        let trm = scale.concat(&self.text_matrix)?.concat(&self.state.ctm)?;
+        let text_to_user = scale.concat(&self.text_matrices().position)?;
+        let text_to_device = text_to_user.concat(&self.state.ctm)?;
         // In vertical writing, the glyph is placed back by its position vector (9.7.4.3).
-        let (shift, advance) = if font.is_vertical() {
+        let vertical = font.is_vertical();
+        let (shift, width) = if vertical {
             let (w1, vx, vy) = font.vertical_metrics(cid)?;
             let shift = Matrix::translation(
                 thousandth(vx)?.checked_neg()?,
                 thousandth(vy)?.checked_neg()?,
             );
-            (
-                shift,
-                Matrix::translation(Fixed::ZERO, thousandth(w1)?.checked_mul(size)?),
-            )
+            (shift, w1)
         } else {
-            let tx = thousandth(font.width(cid))?
-                .checked_mul(size)?
-                .checked_mul(self.state.h_scale)?;
-            (Matrix::IDENTITY, Matrix::translation(tx, Fixed::ZERO))
+            (Matrix::IDENTITY, font.width(cid))
         };
-        let m = font.glyph_matrix()?.concat(&shift)?.concat(&trm)?;
+        let mut advance = thousandth(width)?
+            .checked_mul(size)?
+            .checked_add(self.state.character_spacing)?;
+        if word_space {
+            advance = advance.checked_add(self.state.word_spacing)?;
+        }
+        let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
+        let glyph_to_device = glyph_to_text.concat(&text_to_device)?;
+        let clipping = self.state.render_mode >= 4;
+        let base_mode = self.state.render_mode % 4;
+        let fill = base_mode == 0 || base_mode == 2;
+        let stroke = base_mode == 1 || base_mode == 2;
+        let affine = stroke && self.builds_user_path()?;
+        let draw_outline = clipping || stroke && !affine || self.paint && fill;
+        let frame = if stroke {
+            self.curve_frame()
+        } else {
+            self.frame
+        };
+        let flatness = self.state.path_flatness.raw() >> 24;
+        let max_points = if clipping {
+            MAX_TEXT_CLIP_POINTS - self.text_clip.points().len()
+        } else {
+            usize::MAX
+        };
+        let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
+        let fits = fits_with_extent(&glyph_to_device, extent);
+        // Check the controls as well as the flattened points under the
+        // stroke's coordinate margin, as for the original mode 2.
+        let half =
+            (stroke && !affine).then(|| stroke_half_width(&self.state.ctm, self.state.line_width));
+        let reach = i64::from(i32::MAX) - half.and_then(Result::ok).map_or(0, stroke_margin);
+        let within = !stroke || affine || fits_within(&glyph_to_device, extent, reach);
         let mut path = std::mem::take(&mut self.glyph);
         path.clear();
-        // Without painting, the points are only checked: making the path,
-        // which cannot fail, is left to the rendering (docs/adr/0014).
-        let paint = self.paint;
-        let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
-        // When the bounds show that every point fits, the check need not
-        // map them, and the rendering maps them without the checks
-        // (docs/adr/0015).
-        let fits = fits_with_extent(&m, extent);
-        // In mode 2, the glyph is stroked, and the points with the margin
-        // of the stroke around them must stay within the device
-        // (docs/adr/0022). An error of the width is reported after the
-        // points, as before.
-        let half = (self.state.render_mode == 2)
-            .then(|| stroke_half_width(&self.state.ctm, self.state.line_width));
-        let margin = match half {
-            Some(Ok(half)) => stroke_margin(half),
-            _ => 0,
-        };
-        let reach = i64::from(i32::MAX) - margin;
-        let within = margin == 0 || fits_within(&m, extent, reach);
-        let frame = Frame::around(self.width, self.height, margin);
-        if paint || !fits || !within {
-            let point = |x: Fixed, y: Fixed| {
-                let p = if fits {
-                    to_device_fitting(&m, x, y)
-                } else {
-                    to_device(&m, x, y)?
+        let result = (|| {
+            if draw_outline || !fits || !within {
+                let point = |x, y| {
+                    let p = if fits {
+                        to_device_fitting(&glyph_to_device, x, y)
+                    } else {
+                        to_device(&glyph_to_device, x, y)?
+                    };
+                    if !within && (i64::from(p.0).abs() > reach || i64::from(p.1).abs() > reach) {
+                        return Err(Error::new("glyph stroke outside the range of coordinates"));
+                    }
+                    Ok(p)
                 };
-                if !within && (i64::from(p.0).abs() > reach || i64::from(p.1).abs() > reach) {
-                    return Err(Error::new("glyph stroke outside the range of coordinates"));
-                }
-                Ok(p)
-            };
-            outline.iter().try_for_each(|s| {
-                match *s {
-                    Segment::Move(x, y) => {
-                        let p = point(x, y)?;
-                        if paint {
-                            path.move_to(p);
+                trace_outline(
+                    &outline,
+                    &mut path,
+                    draw_outline,
+                    point,
+                    max_points,
+                    |path, points| {
+                        if path.curve_to_flat_limited(points, &frame, flatness, max_points) {
+                            Ok(())
+                        } else {
+                            Err(outline_point_limit())
                         }
-                    }
-                    Segment::Line(x, y) => {
-                        let p = point(x, y)?;
-                        if paint {
-                            path.line_to(p);
-                        }
-                    }
-                    Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
-                        let (c1, c2, p) = (point(x1, y1)?, point(x2, y2)?, point(x3, y3)?);
-                        if paint {
-                            path.curve_to_within(c1, c2, p, &frame);
-                        }
-                    }
-                    Segment::Close => path.close(),
-                }
-                Ok::<_, Error>(())
-            })?;
-        }
-        // Each glyph is filled, then stroked in mode 2 (9.3.6).
-        let fill = self.state.fill;
-        self.fill(&path, fill);
-        let stroked = match half {
-            // The line width is in user space, so the CTM decides the width.
-            Some(Ok(half)) => {
-                let rgb = self.state.stroke;
-                self.fill_stroke(&path, half, rgb);
-                Ok(())
+                    },
+                )?;
             }
-            Some(Err(e)) => Err(e),
-            None => Ok(()),
-        };
+            if affine {
+                let matrix = glyph_to_text.concat(&text_to_user)?;
+                let bound = scale_bound(&self.state.ctm);
+                let tolerance = (((self.state.path_flatness.raw() as u128) << 32) / bound)
+                    .min(i64::MAX as u128) as i64;
+                self.user_path.clear();
+                trace_outline(
+                    &outline,
+                    &mut self.user_path,
+                    true,
+                    |x, y| {
+                        let (x, y) = matrix.apply(x, y)?;
+                        let (x, y) = Self::user_point(x, y);
+                        if x.unsigned_abs().max(y.unsigned_abs()) > USER_REACH as u64 {
+                            return Err(Error::new(
+                                "glyph stroke outside the range of coordinates",
+                            ));
+                        }
+                        Ok((x, y))
+                    },
+                    usize::MAX,
+                    |path, [c1, c2, p]| {
+                        path.curve_to_flat(c1, c2, p, tolerance);
+                        Ok(())
+                    },
+                )?;
+            }
+
+            if clipping {
+                self.text_clip.append(&path);
+            }
+            if fill {
+                self.fill(&path, self.state.fill);
+            }
+            if stroke {
+                let stroked = if affine {
+                    self.stroke_user_path()
+                } else {
+                    self.stroke_path(&path)
+                };
+                stroked.map_err(|e| {
+                    if e.message() == "stroke outside the range of coordinates" {
+                        Error::new("glyph stroke outside the range of coordinates")
+                    } else {
+                        e
+                    }
+                })?;
+            }
+            self.advance_text(vertical, advance)
+        })();
         self.glyph = path;
-        stroked?;
-        self.text_matrix = advance.concat(&self.text_matrix)?;
+        if affine {
+            self.user_path.clear();
+        }
+        result
+    }
+
+    fn check_text_mode(&self, next: i64) -> Result<()> {
+        if self.text.is_some() && self.state.render_mode >= 4 && next < 4 {
+            return Err(Error::new(
+                "leaving a clipping text rendering mode before ET",
+            ));
+        }
         Ok(())
     }
 
-    /// Draws the XObject of a name of the resources: an image or a form
-    /// (docs/adr/0027). The errors of the XObject name its object.
+    fn finish_text(&mut self) -> Result<()> {
+        self.text = None;
+        let clip = std::mem::take(&mut self.text_clip);
+        let result = if clip.is_empty() {
+            Ok(())
+        } else {
+            self.clip_to(&clip, FillRule::NonZero)
+        };
+        self.text_clip = clip;
+        self.text_clip.clear();
+        result
+    }
+
     fn xobject(&mut self, name: &[u8]) -> Result<()> {
         // The entry is a reference, cloned without an allocation; the
         // dictionary of the resources is borrowed when it is direct, so
@@ -755,7 +994,8 @@ impl Renderer<'_> {
         };
         let entry = entry.ok_or_else(|| Error::new("no such XObject in the resources"))?;
         let num = match &entry {
-            Object::Ref(r) => Some(r.num),
+            Object::Ref(r) if self.doc.has_reference(*r) => Some(r.num),
+            Object::Ref(r) => return Err(Error::new("an XObject is not a stream").at_object(r.num)),
             _ => None,
         };
         let placed = match num.and_then(|n| self.pictures.cached(n)) {
@@ -781,6 +1021,12 @@ impl Renderer<'_> {
             .and_then(Object::as_name)
         {
             Some(b"Image") => {
+                if self.marking.collecting()
+                    && let Some((feature, width, height)) =
+                        picture::image_fallback(self.doc, &stream, &self.resources)?
+                {
+                    return self.mark_image(feature, num, width, height);
+                }
                 let doc = self.doc;
                 let picture = match num {
                     Some(n) => self.pictures.get(n, || picture::load(doc, &stream))?,
@@ -788,7 +1034,8 @@ impl Renderer<'_> {
                 };
                 self.place(&picture)
             }
-            Some(b"Form") => self.form(&stream),
+            Some(b"Form") => self.form(&stream, num),
+            Some(b"PS") => Ok(()),
             _ => {
                 let subtype = self
                     .doc
@@ -813,6 +1060,69 @@ impl Renderer<'_> {
         corners[1..].iter().for_each(|&c| self.quad.line_to(c));
         self.quad.close();
         Ok(corners)
+    }
+
+    fn clip_rectangle(&mut self, bounds: [Fixed; 4]) -> Result<()> {
+        self.quad_of(bounds)?;
+        let quad = std::mem::take(&mut self.quad);
+        let clipped = self.clip_to(&quad, FillRule::NonZero);
+        self.quad = quad;
+        clipped
+    }
+
+    /// Gives each visible dynamic annotation a gray box and a device-space
+    /// cross, in the initial page coordinate system (docs/adr/0042).
+    fn draw_dynamic_annotations(&mut self, page: &Page, ctm: Matrix) -> Result<()> {
+        if page.dynamic_annotations.is_empty() {
+            return Ok(());
+        }
+        self.state.ctm = ctm;
+        self.state.clips = 0;
+        self.state.own_clip = false;
+        self.clips.clear();
+
+        const HALF: i64 = 128;
+        let reach = i64::from(i32::MAX) - stroke_margin(HALF);
+        let [px0, py0, px1, py1] = page.rendering_box;
+        for &bounds in &page.dynamic_annotations {
+            let [x0, y0, x1, y1] = bounds;
+            let clipped = [x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1)];
+            if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
+                continue;
+            }
+            let corners = self.quad_of(bounds)?;
+            if corners
+                .iter()
+                .any(|&(x, y)| i64::from(x).abs().max(i64::from(y).abs()) > reach)
+            {
+                return Err(Error::overflow());
+            }
+            if !self.paint {
+                continue;
+            }
+
+            // Clip the rectangle in page space before rasterizing its
+            // background, without moving the ends of the two diagonals.
+            self.state.clip = None;
+            self.quad_of(clipped)?;
+            let quad = std::mem::take(&mut self.quad);
+            self.fill(&quad, [224; 3]);
+            let clip = self.clip_to(&quad, FillRule::NonZero);
+            self.quad = quad;
+            clip?;
+
+            self.path.clear();
+            self.path.move_to(corners[0]);
+            self.path.line_to(corners[2]);
+            self.path.move_to(corners[1]);
+            self.path.line_to(corners[3]);
+            let mut outline = std::mem::take(&mut self.outline);
+            outline.clear();
+            stroke_into(&self.path, HALF, &mut outline);
+            self.fill(&outline, [96; 3]);
+            self.outline = outline;
+        }
+        Ok(())
     }
 
     /// Draws a decoded image: the unit square of image space under the
@@ -848,7 +1158,7 @@ impl Renderer<'_> {
     /// Draws a form: `q`, its `Matrix` on the CTM, the clip of its `BBox`,
     /// its content with its `Resources`, `Q` (ISO 32000-1 8.10.1,
     /// docs/adr/0027).
-    fn form(&mut self, stream: &Stream) -> Result<()> {
+    fn form(&mut self, stream: &Stream, number: Option<u32>) -> Result<()> {
         let dict = &stream.dict;
         ["Group", "Ref", "OC"]
             .iter()
@@ -879,10 +1189,11 @@ impl Renderer<'_> {
                 return Err(Error::new(format!("malformed Matrix {}", other.describe())));
             }
         };
-        let resources = self
-            .doc
-            .get_dict(dict, "Resources")?
-            .ok_or_else(|| Error::new("a form without Resources"))?;
+        let resources = match self.doc.get_dict(dict, "Resources")? {
+            Some(resources) => Cow::Owned(resources),
+            None if self.doc.version() < (2, 0) => Cow::Borrowed(self.page_resources),
+            None => Cow::Owned(Dict::new()),
+        };
         if self.form_depth >= MAX_FORM_DEPTH {
             return Err(Error::new(format!(
                 "forms nested deeper than {MAX_FORM_DEPTH}"
@@ -901,35 +1212,37 @@ impl Renderer<'_> {
                 "form contents larger than {MAX_FORM_BYTES_IN_PAGE} bytes in a page"
             )));
         }
-        let ops = content::parse(&content)?;
+        let mut ops = Vec::new();
+        content::parse_into_for_version(&content, &mut ops, self.doc.version())?;
         content::check_resources(self.doc, &resources, &ops)?;
         // q
         self.save()?;
         let depth = self.stack.len();
         let result = (|| {
             self.state.ctm = matrix.concat(&self.state.ctm)?;
-            self.quad_of(rect)?;
-            let quad = std::mem::take(&mut self.quad);
-            let clipped = self.clip_to(&quad, FillRule::NonZero);
-            self.quad = quad;
-            clipped?;
-            let saved = std::mem::replace(&mut self.resources, Cow::Owned(resources));
+            self.clip_rectangle(rect)?;
+            let bounds = self.form_bounds;
+            if self.marking.collecting() {
+                self.form_bounds = Some((self.quad_of(rect)?, number));
+            }
+            let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = ops.iter().try_for_each(|op| {
-                if matches!(op.operator, Operator::BeginText) {
-                    return Err(Error::new("text in a form").at_offset(op.offset));
-                }
-                self.op(&op.operator).map_err(|e| e.at_offset(op.offset))
-            });
+            let drawn = ops.iter().try_for_each(|op| self.dispatch(op));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
+            self.form_bounds = bounds;
             drawn
         })();
         // Q, whatever the content left on the stack
         self.stack.truncate(depth);
-        self.state = self.stack.pop().expect("the state saved before the form");
+        let saved = self.stack.pop().expect("the state saved before the form");
+        self.state = saved.graphics;
+        // Do is allowed outside text objects. Clear any unfinished text from
+        // an error inside the form before returning to the caller.
+        self.text = saved.text;
+        self.text_clip.clear();
         self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
         result
     }
@@ -939,13 +1252,19 @@ impl Renderer<'_> {
         if self.stack.len() >= MAX_Q_DEPTH {
             return Err(Error::new(format!("q nested deeper than {MAX_Q_DEPTH}")));
         }
-        self.stack.push(self.state.clone());
+        self.stack.push(SavedState {
+            graphics: self.state.clone(),
+            text: self.text,
+        });
         self.state.own_clip = false;
         Ok(())
     }
 
     /// The color space of a name of the resources (`cs`, `CS`).
     fn color_space(&self, name: &[u8]) -> Result<ColorSpace> {
+        if let Some(device) = Device::from_name(name) {
+            return self.device_color_space(device);
+        }
         let spaces = self
             .doc
             .get_dict(&self.resources, "ColorSpace")?
@@ -956,21 +1275,95 @@ impl Renderer<'_> {
         ColorSpace::load(self.doc, space)
     }
 
+    fn device_color_space(&self, device: Device) -> Result<ColorSpace> {
+        let default = match device {
+            Device::Gray => "DefaultGray",
+            Device::Rgb => "DefaultRGB",
+            Device::Cmyk => "DefaultCMYK",
+        };
+        let spaces = match self.resources.get(b"ColorSpace".as_slice()) {
+            Some(Object::Dict(dict)) => Some(Cow::Borrowed(dict)),
+            Some(_) => self
+                .doc
+                .get_dict(&self.resources, "ColorSpace")?
+                .map(Cow::Owned),
+            None => None,
+        };
+        if let Some(spaces) = spaces
+            && let Some(value) = self.doc.get(&spaces, default)?
+        {
+            return Err(Error::new(format!(
+                "unsupported {default} {}",
+                value.describe()
+            )));
+        }
+        Ok(ColorSpace::Device(device))
+    }
+
     /// The point of user space as the user path holds it (docs/adr/0027).
     fn user_point(x: Fixed, y: Fixed) -> (i64, i64) {
         (x.raw(), y.raw())
+    }
+
+    fn path_curve(
+        &mut self,
+        first: Option<(Fixed, Fixed)>,
+        second: (Fixed, Fixed),
+        end: (Fixed, Fixed),
+    ) -> Result<()> {
+        let no_point = || Error::new("curve without a current point");
+        let c1 = match first {
+            Some((x, y)) => self.point(x, y)?,
+            None => self.path.current_point().ok_or_else(no_point)?,
+        };
+        let c2 = self.point(second.0, second.1)?;
+        let p = self.point(end.0, end.1)?;
+        let frame = self.curve_frame();
+        self.path
+            .curve_to_flat_within(c1, c2, p, &frame, self.state.path_flatness.raw() >> 24);
+        if self.builds_user_path()? {
+            let bound = scale_bound(&self.state.ctm);
+            let limit = (((self.state.path_flatness.raw() as u128) << 32) / bound)
+                .min(i64::MAX as u128) as i64;
+            let c1 = match first {
+                Some((x, y)) => Self::user_point(x, y),
+                None => self.user_path.current_point().ok_or_else(no_point)?,
+            };
+            self.user_path.curve_to_flat(
+                c1,
+                Self::user_point(second.0, second.1),
+                Self::user_point(end.0, end.1),
+                limit,
+            );
+        }
+        Ok(())
+    }
+
+    fn close_path(&mut self) {
+        self.path.close();
+        self.user_path.close();
     }
 
     fn op(&mut self, op: &Operator) -> Result<()> {
         match op {
             Operator::Save => self.save()?,
             Operator::Restore => {
-                self.state = self.stack.pop().ok_or_else(|| Error::new("Q without q"))?;
+                let saved = self.stack.pop().ok_or_else(|| Error::new("Q without q"))?;
+                self.check_text_mode(saved.graphics.render_mode)?;
+                self.state = saved.graphics;
+                self.text = saved.text;
                 // The masks above the restored state's are free (docs/adr/0027).
                 self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
             }
             Operator::Concat(m) => self.state.ctm = m.concat(&self.state.ctm)?,
             Operator::LineWidth(w) => self.state.line_width = *w,
+            Operator::Flatness(v) => {
+                self.state.path_flatness = if *v == Fixed::ZERO {
+                    DEFAULT_PATH_FLATNESS
+                } else {
+                    (*v).min(DEFAULT_PATH_FLATNESS)
+                };
+            }
             Operator::MoveTo(x, y) => {
                 let p = self.point(*x, *y)?;
                 self.path.move_to(p);
@@ -986,27 +1379,15 @@ impl Renderer<'_> {
                 }
             }
             Operator::CurveTo([x1, y1, x2, y2, x3, y3]) => {
-                let (c1, c2, p) = (
-                    self.point(*x1, *y1)?,
-                    self.point(*x2, *y2)?,
-                    self.point(*x3, *y3)?,
-                );
-                let frame = self.curve_frame();
-                self.path.curve_to_within(c1, c2, p, &frame);
-                if self.builds_user_path()? {
-                    let flatness = user_flatness(scale_bound(&self.state.ctm));
-                    self.user_path.curve_to_flat(
-                        Self::user_point(*x1, *y1),
-                        Self::user_point(*x2, *y2),
-                        Self::user_point(*x3, *y3),
-                        flatness,
-                    );
-                }
+                self.path_curve(Some((*x1, *y1)), (*x2, *y2), (*x3, *y3))?;
             }
-            Operator::ClosePath => {
-                self.path.close();
-                self.user_path.close();
+            Operator::CurveFromCurrent([x2, y2, x3, y3]) => {
+                self.path_curve(None, (*x2, *y2), (*x3, *y3))?;
             }
+            Operator::CurveToRepeatedEnd([x1, y1, x3, y3]) => {
+                self.path_curve(Some((*x1, *y1)), (*x3, *y3), (*x3, *y3))?;
+            }
+            Operator::ClosePath => self.close_path(),
             Operator::Rect([x, y, w, h]) => {
                 // x y m, x+w y l, x+w y+h l, x y+h l, h (ISO 32000-1 8.5.2.1)
                 let (x1, y1) = (x.checked_add(*w)?, y.checked_add(*h)?);
@@ -1032,6 +1413,17 @@ impl Renderer<'_> {
             Operator::Stroke => self.end_path(None, true)?,
             Operator::FillStroke => self.end_path(Some(FillRule::NonZero), true)?,
             Operator::FillStrokeEvenOdd => self.end_path(Some(FillRule::EvenOdd), true)?,
+            Operator::CloseStroke
+            | Operator::CloseFillStroke
+            | Operator::CloseFillStrokeEvenOdd => {
+                self.close_path();
+                let rule = match op {
+                    Operator::CloseFillStroke => Some(FillRule::NonZero),
+                    Operator::CloseFillStrokeEvenOdd => Some(FillRule::EvenOdd),
+                    _ => None,
+                };
+                self.end_path(rule, true)?;
+            }
             Operator::EndPath => self.end_path(None, false)?,
             Operator::Clip => self.pending_clip = Some(FillRule::NonZero),
             Operator::ClipEvenOdd => self.pending_clip = Some(FillRule::EvenOdd),
@@ -1049,12 +1441,28 @@ impl Renderer<'_> {
                 self.state.dash_phase = *phase;
             }
             Operator::FillCmyk(v) => {
-                self.state.fill_space = ColorSpace::Device(Device::Cmyk);
+                self.state.fill_space = self.device_color_space(Device::Cmyk)?;
                 self.state.fill = color::cmyk(*v);
             }
             Operator::StrokeCmyk(v) => {
-                self.state.stroke_space = ColorSpace::Device(Device::Cmyk);
+                self.state.stroke_space = self.device_color_space(Device::Cmyk)?;
                 self.state.stroke = color::cmyk(*v);
+            }
+            Operator::FillGray(v) => {
+                self.state.fill_space = self.device_color_space(Device::Gray)?;
+                self.state.fill = color::gray(*v);
+            }
+            Operator::StrokeGray(v) => {
+                self.state.stroke_space = self.device_color_space(Device::Gray)?;
+                self.state.stroke = color::gray(*v);
+            }
+            Operator::FillRgb(v) => {
+                self.state.fill_space = self.device_color_space(Device::Rgb)?;
+                self.state.fill = color::rgb(*v);
+            }
+            Operator::StrokeRgb(v) => {
+                self.state.stroke_space = self.device_color_space(Device::Rgb)?;
+                self.state.stroke = color::rgb(*v);
             }
             Operator::FillSpace(name) => {
                 let space = self.color_space(name)?;
@@ -1080,19 +1488,55 @@ impl Renderer<'_> {
                     ));
                 }
             },
-            Operator::BeginMarked | Operator::EndMarked => {}
-            Operator::BeginText => self.text_matrix = Matrix::IDENTITY,
-            Operator::EndText => {}
+            Operator::BeginMarked
+            | Operator::EndMarked
+            | Operator::MarkPoint
+            | Operator::BeginCompat
+            | Operator::EndCompat => {}
+            Operator::BeginText => self.text = Some(TextMatrices::new(Matrix::IDENTITY)),
+            Operator::EndText => self.finish_text()?,
             Operator::Font(name, size) => {
                 self.state.font = Some(self.font(name)?);
                 self.state.font_size = *size;
             }
             Operator::HScale(v) => self.state.h_scale = v.checked_div(Fixed::from_int(100)?)?,
-            Operator::RenderMode(m) => self.state.render_mode = *m,
-            Operator::TextMatrix(m) => self.text_matrix = *m,
+            Operator::RenderMode(m) => {
+                self.check_text_mode(*m)?;
+                self.state.render_mode = *m;
+            }
+            Operator::CharacterSpacing(value) => self.state.character_spacing = *value,
+            Operator::WordSpacing(value) => self.state.word_spacing = *value,
+            Operator::Leading(value) => self.state.leading = *value,
+            Operator::Rise(value) => self.state.rise = *value,
+            Operator::TextMatrix(m) => *self.text_matrices() = TextMatrices::new(*m),
+            Operator::MoveText(x, y) => self.move_text_line(*x, *y)?,
+            Operator::MoveTextSetLeading(x, y) => {
+                self.state.leading = y.checked_neg()?;
+                self.move_text_line(*x, *y)?;
+            }
+            Operator::NextTextLine => self.next_text_line()?,
             Operator::ShowText(s) => self.show_text(s)?,
+            Operator::ShowTextArray(items) => self.show_text_array(items)?,
+            Operator::ShowTextNextLine(s) => {
+                self.next_text_line()?;
+                self.show_text(s)?;
+            }
+            Operator::ShowTextWithSpacing(word, character, s) => {
+                self.state.word_spacing = *word;
+                self.state.character_spacing = *character;
+                self.next_text_line()?;
+                self.show_text(s)?;
+            }
             Operator::Do(name) => self.xobject(name)?,
-            Operator::Shade(name) => self.shade(name)?,
+            Operator::Shade(name) => {
+                if self.marking.collecting()
+                    && let Some(mesh) = shading::mesh_fallback(self.doc, &self.resources, name)?
+                {
+                    self.mark_mesh(mesh.feature, mesh.object, mesh.bounds)?;
+                } else {
+                    self.shade(name)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1145,9 +1589,10 @@ pub fn check_page_with(doc: &Document, page: &Page, dpi: u32, cache: &FontCache)
 #[derive(Default)]
 pub struct Workspace {
     ops: Vec<Op<'static>>,
-    stack: Vec<GraphicsState>,
+    stack: Vec<SavedState>,
     scratch: Scratch,
     glyph: Path,
+    text_clip: Path,
     outline: Path,
     path: Path,
     canvas: Canvas,
@@ -1179,8 +1624,16 @@ fn interpret(
 ) -> Result<()> {
     let at_page = |e: Error| e.at_page(page.index + 1);
     let mut ops: Vec<Op> = recycle(std::mem::take(&mut ws.ops));
-    let result =
-        interpret_ops((doc, dpi, caches), page, paint, ws, &mut ops, true).map_err(at_page);
+    let result = interpret_ops(
+        (doc, dpi, caches),
+        page,
+        paint,
+        ws,
+        &mut ops,
+        true,
+        &mut Marking::Strict,
+    )
+    .map_err(at_page);
     ws.ops = recycle(ops);
     result
 }
@@ -1199,13 +1652,23 @@ fn interpret_ops<'c>(
     ws: &mut Workspace,
     ops: &mut Vec<Op<'c>>,
     parse: bool,
+    marking: &mut Marking,
 ) -> Result<()> {
     // Operators parsed by the check of the page are given as they are.
     if parse {
-        content::parse_into(&page.contents, ops)?;
+        content::parse_into_for_version(&page.contents, ops, doc.version())?;
     }
     content::check_resources(doc, &page.resources, ops)?;
-    let (width, height) = page_size(&page.media_box, dpi)?;
+    let (width, height) = page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
+    let (width, height) = if matches!(page.rotate, 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let ctm = page_matrix(page.rendering_box, dpi, page.user_unit, page.rotate)?;
+    if let Marking::WholePage = marking {
+        return fallback::paint_whole_page(&mut ws.canvas, &mut ws.scratch, width, height);
+    }
     let mut canvas = std::mem::take(&mut ws.canvas);
     if paint {
         canvas.reset(width, height);
@@ -1215,6 +1678,11 @@ fn interpret_ops<'c>(
         cache,
         pictures,
         resources: Cow::Borrowed(&page.resources),
+        page_resources: &page.resources,
+        marking: std::mem::take(marking),
+        op_number: 0,
+        op_offset: 0,
+        form_bounds: None,
         canvas,
         width,
         height,
@@ -1235,8 +1703,9 @@ fn interpret_ops<'c>(
         form_bytes: 0,
         quad: std::mem::take(&mut ws.quad),
         state: GraphicsState {
-            ctm: device_matrix(&page.media_box, dpi)?,
+            ctm,
             line_width: Fixed::ONE,
+            path_flatness: DEFAULT_PATH_FLATNESS,
             cap: Cap::Butt,
             line_join: 0,
             miter_limit: Fixed::from_int(10)?,
@@ -1253,24 +1722,34 @@ fn interpret_ops<'c>(
             font_size: Fixed::ZERO,
             h_scale: Fixed::ONE,
             render_mode: 0,
+            character_spacing: Fixed::ZERO,
+            word_spacing: Fixed::ZERO,
+            leading: Fixed::ZERO,
+            rise: Fixed::ZERO,
         },
         stack: std::mem::take(&mut ws.stack),
         path: std::mem::take(&mut ws.path),
-        text_matrix: Matrix::IDENTITY,
+        text: None,
+        text_clip: std::mem::take(&mut ws.text_clip),
         fonts: BTreeMap::new(),
         form_depth: 0,
     };
     renderer.stack.clear();
     renderer.path.clear();
+    renderer.text_clip.clear();
     renderer.user_path.clear();
     renderer.clips.clear();
-    let result = ops.iter().try_for_each(|op| {
-        renderer
-            .op(&op.operator)
-            .map_err(|e| e.at_offset(op.offset))
-    });
+    let result = (|| {
+        if page.rendering_box != page.media_box {
+            renderer.clip_rectangle(page.rendering_box)?;
+        }
+        ops.iter().try_for_each(|op| renderer.dispatch(op))?;
+        renderer.draw_dynamic_annotations(page, ctm)?;
+        renderer.marking.finish(width, height)
+    })();
     ws.canvas = renderer.canvas;
     ws.glyph = renderer.glyph;
+    ws.text_clip = renderer.text_clip;
     ws.outline = renderer.outline;
     ws.scratch = renderer.scratch;
     ws.stack = renderer.stack;
@@ -1283,6 +1762,7 @@ fn interpret_ops<'c>(
     ws.user_strokes = renderer.user_strokes;
     ws.clips = renderer.clips;
     ws.quad = renderer.quad;
+    *marking = renderer.marking;
     result
 }
 
@@ -1301,7 +1781,12 @@ pub struct Session<'a> {
     /// The operators of each page that the check parsed, until the page is
     /// rendered; only for pages borrowed by [`Session::from_pages`], whose
     /// contents outlive the session (docs/adr/0015).
-    parsed: Vec<Mutex<Option<Vec<Op<'a>>>>>,
+    parsed: Vec<Mutex<Option<PreparedPage<'a>>>>,
+}
+
+struct PreparedPage<'a> {
+    ops: Vec<Op<'a>>,
+    plan: Option<Plan>,
 }
 
 /// The pages of a session: its own, or borrowed.
@@ -1423,11 +1908,12 @@ impl<'a> Session<'a> {
             ws,
             &mut ops,
             true,
+            &mut Marking::Strict,
         )
         .map_err(|e| e.at_page(p.index + 1))?;
         let mut slot = self.parsed[page].lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            *slot = Some(ops);
+            *slot = Some(PreparedPage { ops, plan: None });
         }
         Ok(())
     }
@@ -1441,7 +1927,7 @@ impl<'a> Session<'a> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
-            if let Some(mut ops) = taken {
+            if let Some(PreparedPage { mut ops, plan }) = taken {
                 interpret_ops(
                     (self.doc, self.dpi, (&self.fonts, &self.pictures)),
                     p,
@@ -1449,6 +1935,7 @@ impl<'a> Session<'a> {
                     ws,
                     &mut ops,
                     false,
+                    &mut plan.map_or(Marking::Strict, Plan::replay),
                 )
                 .map_err(|e| e.at_page(p.index + 1))?;
                 return Ok(&ws.canvas);
@@ -1474,6 +1961,51 @@ impl<'a> Session<'a> {
             self.check_with(ws, pages[k])
         })
         .map_err(|(_, e)| e)
+    }
+
+    /// Preflights the borrowed pages for the CLI's explicit mark mode.
+    pub(crate) fn check_pages_mark(
+        &self,
+        pages: &[usize],
+        jobs: NonZeroUsize,
+    ) -> Result<Vec<FallbackNotice>> {
+        let Pages::Borrowed(source) = self.pages else {
+            return Err(Error::new("mark mode needs borrowed pages"));
+        };
+        pages.iter().try_for_each(|&p| self.page(p).map(|_| ()))?;
+        crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
+            let index = pages[k];
+            let page = &source[index];
+            let mut ops = Vec::new();
+            let mut marking = Marking::Collect(Plan::default());
+            interpret_ops(
+                (self.doc, self.dpi, (&self.fonts, &self.pictures)),
+                page,
+                false,
+                ws,
+                &mut ops,
+                true,
+                &mut marking,
+            )
+            .map_err(|e| e.at_page(page.index + 1))?;
+            let Marking::Collect(plan) = marking else {
+                unreachable!("preflight returns its collection")
+            };
+            *self.parsed[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedPage {
+                ops,
+                plan: Some(plan),
+            });
+            Ok(())
+        })
+        .map_err(|(_, e)| e)?;
+        let mut notices = Vec::new();
+        for &index in pages {
+            let slot = self.parsed[index].lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(plan) = slot.as_ref().and_then(|prepared| prepared.plan.as_ref()) {
+                notices.extend(plan.notices(source[index].index + 1));
+            }
+        }
+        Ok(notices)
     }
 
     /// Renders the pages on at most `jobs` threads and gives each image to
@@ -1531,3 +2063,12 @@ mod clip_tests;
 
 #[cfg(test)]
 mod shading_tests;
+
+#[cfg(test)]
+mod text_tests;
+
+#[cfg(test)]
+mod dynamic_annotation_tests;
+
+#[cfg(test)]
+mod fallback_tests;

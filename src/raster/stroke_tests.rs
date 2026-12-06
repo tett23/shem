@@ -254,7 +254,7 @@ fn dashes_of(points: &[Point], closed: bool, dash: &[i64], phase: i64) -> Vec<Ve
         points,
         closed,
         &style,
-        &Frame::NONE,
+        |_, _| false,
         &mut piece,
         |d, caps| {
             assert_eq!(caps, (true, true));
@@ -743,7 +743,7 @@ fn the_stroke_in_i64_is_the_stroke_in_i32_scaled() {
                     s.points,
                     s.closed,
                     &device,
-                    &Frame::NONE,
+                    |_, _| false,
                     &mut piece,
                     |p, _| on_device.push(p.to_vec()),
                 );
@@ -758,7 +758,7 @@ fn the_stroke_in_i64_is_the_stroke_in_i32_scaled() {
                     &points,
                     s.closed,
                     &user_style,
-                    &Frame::NONE,
+                    |_, _| false,
                     &mut piece,
                     |p, _| in_user.push(p.to_vec()),
                 );

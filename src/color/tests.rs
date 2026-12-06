@@ -106,8 +106,14 @@ fn error_of(resources: &str, content: &str) -> String {
 
 #[test]
 fn what_v0_1_does_not_read() {
-    assert!(error_of("", "/DeviceRGB cs").contains("no color space DeviceRGB"));
-    assert!(error_of("", "/DeviceCMYK cs").contains("no color space DeviceCMYK"));
+    assert!(
+        error_of("/ColorSpace << /DefaultRGB /DeviceRGB >>", "/DeviceRGB cs")
+            .contains("unsupported DefaultRGB")
+    );
+    assert!(
+        error_of("/ColorSpace << /DefaultCMYK /DeviceCMYK >>", "0 0 0 1 K")
+            .contains("unsupported DefaultCMYK")
+    );
     assert!(error_of("", "1 scn").contains("unsupported scn"));
     assert!(
         error_of(

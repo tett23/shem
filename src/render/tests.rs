@@ -1,6 +1,6 @@
 use super::*;
 use crate::fixed::{Fixed, Matrix};
-use crate::pdf::Document;
+use crate::pdf::{Document, PageBox};
 
 fn n(s: &str) -> Fixed {
     Fixed::parse(s.as_bytes()).unwrap()
@@ -67,6 +67,77 @@ fn the_media_box_origin_is_the_corner() {
     .unwrap();
     assert_eq!(canvas.pixel(0, 71), [0, 0, 0]);
     assert_eq!(canvas.pixel(10, 71), [255, 255, 255]);
+}
+
+/// A page with its own boxes and unit and inherited rotation.
+fn page_geometry(parent: &str, page: &str, content: &str) -> Vec<u8> {
+    crate::pdf::tests::build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            &format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {parent} >>"),
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [10 20 28 30] /Contents 4 0 R {page} >>"
+            ),
+            &format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ],
+        "",
+    )
+}
+
+#[test]
+fn adr0039_a1_selected_box_is_rotated_and_scaled_about_its_own_origin() {
+    for (rotation, size, marked) in [
+        (0, (16, 8), (0, 6)),
+        (90, (8, 16), (0, 0)),
+        (180, (16, 8), (14, 0)),
+        (270, (8, 16), (6, 14)),
+        (-90, (8, 16), (6, 14)),
+    ] {
+        let pdf = page_geometry(
+            &format!("/Rotate {rotation}"),
+            "/CropBox [14 23 22 27] /UserUnit 2",
+            "14 23 1 1 re f",
+        );
+        let doc = Document::parse(&pdf).unwrap();
+        let pages = doc
+            .pages_with_box(NonZeroUsize::MIN, PageBox::Crop)
+            .unwrap();
+        let canvas = render_page(&doc, &pages[0], 72).unwrap();
+        assert_eq!((canvas.width, canvas.height), size);
+        for y in 0..canvas.height {
+            for x in 0..canvas.width {
+                let expected = if (marked.0..marked.0 + 2).contains(&x)
+                    && (marked.1..marked.1 + 2).contains(&y)
+                {
+                    [0; 3]
+                } else {
+                    [255; 3]
+                };
+                assert_eq!(canvas.pixel(x, y), expected, "{rotation}° at ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0039_i1_clipping_uses_the_intersection_and_survives_q_and_q() {
+    let pdf = page_geometry(
+        "",
+        "/CropBox [-5 20 14.5 26]",
+        "q 11 20 1 1 re W n Q 0 0 100 100 re f",
+    );
+    let doc = Document::parse(&pdf).unwrap();
+    let pages = doc
+        .pages_with_box(NonZeroUsize::MIN, PageBox::Trim)
+        .unwrap();
+    let canvas = render_page(&doc, &pages[0], 72).unwrap();
+    let expected = render_pdf(&page_pdf("10 20 15 26", "", "10 20 4.5 6 re f", &[]), 72).unwrap();
+    assert_eq!(canvas, expected);
+    assert_eq!(canvas.pixel(3, 2), [0; 3]);
+    assert_eq!(canvas.pixel(4, 2), [127; 3]);
 }
 
 #[test]
