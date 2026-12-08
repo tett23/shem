@@ -9,7 +9,9 @@ use crate::pdf::tests::build_pdf_bytes;
 use crate::raster::Canvas;
 use crate::render::render_page;
 
+mod metrics;
 mod opentype;
+mod programs;
 mod type1;
 mod type1c;
 

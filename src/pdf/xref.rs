@@ -24,13 +24,30 @@ impl Entry {
     }
 }
 
+/// The most entries of the xref sections of one document, all the
+/// sections together (docs/adr/0057).
+const MAX_XREF_ENTRIES: usize = 1 << 22;
+
+/// Counts `more` entries before they are put in a table: `read` is the
+/// number of the entries of all the sections of the document so far.
+fn count_entries(read: &mut usize, more: usize) -> Result<()> {
+    *read = read
+        .checked_add(more)
+        .filter(|&entries| entries <= MAX_XREF_ENTRIES)
+        .ok_or_else(|| Error::new(format!("more than {MAX_XREF_ENTRIES} xref entries")))?;
+    Ok(())
+}
+
 /// Read the latest revision and the earlier revisions it refers to.
 pub(super) fn read(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
     let mut visited = BTreeSet::new();
-    let (mut entries, trailer) = revision(data, at, &mut visited)?;
+    // The entries of the tables, of the streams, of their XRefStm
+    // supplements and of the sections that Prev leads to.
+    let mut read = 0;
+    let (mut entries, trailer) = revision(data, at, &mut visited, &mut read)?;
     let mut previous = position(&trailer, "Prev")?;
     while let Some(at) = previous {
-        let (older, older_trailer) = revision(data, at, &mut visited)?;
+        let (older, older_trailer) = revision(data, at, &mut visited, &mut read)?;
         for (num, entry) in older {
             entries.entry(num).or_insert(entry);
         }
@@ -39,12 +56,17 @@ pub(super) fn read(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
     Ok((entries, trailer))
 }
 
-fn revision(data: &[u8], at: usize, visited: &mut BTreeSet<usize>) -> Result<(Xref, Dict)> {
+fn revision(
+    data: &[u8],
+    at: usize,
+    visited: &mut BTreeSet<usize>,
+    read: &mut usize,
+) -> Result<(Xref, Dict)> {
     visit(data, at, visited)?;
     let mut lx = Lexer::new(data, at);
     let (mut entries, trailer) = match lx.next_token()? {
-        Some((_, Token::Keyword(b"xref"))) => table(&mut lx, data.len()),
-        Some((_, Token::Int(_))) => stream(data, at),
+        Some((_, Token::Keyword(b"xref"))) => table(&mut lx, data.len(), read),
+        Some((_, Token::Int(_))) => stream(data, at, read),
         _ => Err(Error::new("no xref section at the given offset")),
     }
     .map_err(|e| e.at_offset(at))?;
@@ -52,7 +74,7 @@ fn revision(data: &[u8], at: usize, visited: &mut BTreeSet<usize>) -> Result<(Xr
     if let Some(supplement) = position(&trailer, "XRefStm").map_err(|e| e.at_offset(at))? {
         visit(data, supplement, visited)?;
         let (extra, extra_trailer) =
-            stream(data, supplement).map_err(|e| e.at_offset(supplement))?;
+            stream(data, supplement, read).map_err(|e| e.at_offset(supplement))?;
         unencrypted(&extra_trailer).map_err(|e| e.at_offset(supplement))?;
         for (num, entry) in extra {
             entries.entry(num).or_insert(entry);
@@ -98,7 +120,7 @@ fn integer(lx: &mut Lexer<'_>, what: &str) -> Result<i64> {
     }
 }
 
-fn table(lx: &mut Lexer<'_>, file_len: usize) -> Result<(Xref, Dict)> {
+fn table(lx: &mut Lexer<'_>, file_len: usize, read: &mut usize) -> Result<(Xref, Dict)> {
     let mut entries = BTreeMap::new();
     loop {
         let at = lx.position();
@@ -116,6 +138,7 @@ fn table(lx: &mut Lexer<'_>, file_len: usize) -> Result<(Xref, Dict)> {
                     return Err(Error::new("object number out of range").at_offset(at));
                 }
                 for num in start..end {
+                    count_entries(read, 1).map_err(|e| e.at_offset(at))?;
                     let offset = integer(lx, "xref offset")?;
                     let generation = u16::try_from(integer(lx, "xref generation")?)
                         .map_err(|_| Error::new("generation out of range"))?;
@@ -160,7 +183,7 @@ fn required_position(dict: &Dict, key: &str) -> Result<usize> {
     position(dict, key)?.ok_or_else(|| Error::new(format!("stream without {key}")))
 }
 
-fn stream(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
+fn stream(data: &[u8], at: usize, read: &mut usize) -> Result<(Xref, Dict)> {
     let (owner, obj) = read_indirect(data, at, None, |dict| required_position(dict, "Length"))?;
     let Object::Stream(Stream {
         dict,
@@ -178,11 +201,12 @@ fn stream(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
     position(&dict, "Prev")?;
     let rows = filter::decode_direct(&dict, &encoded, MAX_STREAM_BYTES)
         .map_err(|e| e.at_object(owner.num))?;
-    let entries = stream_entries(&dict, &rows, data.len()).map_err(|e| e.at_object(owner.num))?;
+    let entries =
+        stream_entries(&dict, &rows, data.len(), read).map_err(|e| e.at_object(owner.num))?;
     Ok((entries, dict))
 }
 
-fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize) -> Result<Xref> {
+fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize, read: &mut usize) -> Result<Xref> {
     let Some([kind, first, second]) = dict.get(b"W".as_slice()).and_then(Object::as_array) else {
         return Err(Error::new("malformed xref stream W"));
     };
@@ -228,6 +252,7 @@ fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize) -> Result<Xref> {
         let section = rows
             .get(cursor..next)
             .ok_or_else(|| Error::new("truncated xref stream"))?;
+        count_entries(read, count)?;
         for (num, row) in (start..end).zip(section.chunks_exact(stride)) {
             entries.insert(num as u32, stream_entry(row, widths, file_len)?);
         }

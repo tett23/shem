@@ -1,6 +1,6 @@
 # ADR 0057: 色空間の辞書、幅の範囲、xref のエントリ、フォントのプログラムの仕事を抑える
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

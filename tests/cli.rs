@@ -1629,3 +1629,47 @@ fn nothing_is_written_when_an_image_of_a_later_page_is_broken() {
             assert!(files(&out).is_empty());
         });
 }
+
+/// A PDF whose xref stream has `rows` entries of one byte, encoded by the
+/// filters of `filter`.
+fn xref_stream_pdf(rows: usize, filter: &str, encoded: &[u8]) -> Vec<u8> {
+    let mut data = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+    let at = data.len();
+    data.extend(
+        format!(
+            "2 0 obj\n<< /Type /XRef /W [0 1 0] /Size {rows} /Root 1 0 R {filter} /Length {} >>\nstream\n",
+            encoded.len()
+        )
+        .bytes(),
+    );
+    data.extend(encoded);
+    data.extend(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").bytes());
+    data
+}
+
+#[test]
+fn adr0057_i3_a1_too_many_xref_entries_stop_before_writing() {
+    let dir = scratch("xref-entries");
+    let past = (1 << 22) + 1;
+    let bomb = shem::png::zlib(&shem::png::zlib(&vec![0u8; 1 << 26]));
+    let cases = [
+        ("past.pdf", xref_stream_pdf(past, "", &vec![0u8; past])),
+        (
+            "bomb.pdf",
+            xref_stream_pdf(1 << 26, "/Filter [/FlateDecode /FlateDecode]", &bomb),
+        ),
+    ];
+    cases.iter().for_each(|(name, data)| {
+        let input = write_pdf(&dir, name, data);
+        let out = dir.join(format!("out-{name}"));
+        let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+        assert_eq!(code, 1, "{stderr}");
+        assert_eq!(stdout, "");
+        assert!(
+            stderr.contains("more than 4194304 xref entries"),
+            "{stderr}"
+        );
+        assert!(files(&out).is_empty());
+        assert!(!out.exists());
+    });
+}

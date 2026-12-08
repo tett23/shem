@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::{Font, FontCache, Segment};
 use crate::pdf::Object;
-use crate::pdf::{Dict, Document, Page, Stream};
+use crate::pdf::{Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache};
 use crate::raster::{
     Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
@@ -328,6 +328,10 @@ struct Renderer<'a> {
     text_clip: Path,
     // The fonts of the resources, read once per page.
     fonts: BTreeMap<Vec<u8>, Arc<Font>>,
+    // The ColorSpace dictionaries of the resources of the page and of its
+    // forms that are indirect references, resolved once per page
+    // (docs/adr/0057).
+    color_spaces: BTreeMap<Ref, Result<ResolvedColorSpaces>>,
     // How many forms the content being drawn is within (docs/adr/0027).
     form_depth: usize,
     // The forms placed in the page so far and the bytes of their contents
@@ -1260,42 +1264,73 @@ impl Renderer<'_> {
         Ok(())
     }
 
+    /// The `ColorSpace` dictionary of the resources that an indirect
+    /// reference gives, resolved at the first use of the reference in the
+    /// page and then kept, whatever the number of the color operators and
+    /// of the forms with the same reference (docs/adr/0057).
+    fn resolved_color_spaces(&mut self, reference: Ref) -> &Result<ResolvedColorSpaces> {
+        let (doc, resources) = (self.doc, &self.resources);
+        self.color_spaces.entry(reference).or_insert_with(|| {
+            count_color_space_resolution();
+            let dict = doc.get_dict(resources, "ColorSpace")?;
+            let device = |device| {
+                dict.as_ref()
+                    .map_or(Ok(()), |spaces| without_default(doc, spaces, device))
+            };
+            let (gray, rgb, cmyk) = (
+                device(Device::Gray),
+                device(Device::Rgb),
+                device(Device::Cmyk),
+            );
+            Ok(ResolvedColorSpaces {
+                dict,
+                gray,
+                rgb,
+                cmyk,
+            })
+        })
+    }
+
     /// The color space of a name of the resources (`cs`, `CS`).
-    fn color_space(&self, name: &[u8]) -> Result<ColorSpace> {
+    fn color_space(&mut self, name: &[u8]) -> Result<ColorSpace> {
         if let Some(device) = Device::from_name(name) {
             return self.device_color_space(device);
         }
-        let spaces = self
-            .doc
-            .get_dict(&self.resources, "ColorSpace")?
-            .unwrap_or_default();
-        let space = spaces
-            .get(name)
-            .ok_or_else(|| Error::new("no such color space in the resources"))?;
-        ColorSpace::load(self.doc, space)
-    }
-
-    fn device_color_space(&self, device: Device) -> Result<ColorSpace> {
-        let default = match device {
-            Device::Gray => "DefaultGray",
-            Device::Rgb => "DefaultRGB",
-            Device::Cmyk => "DefaultCMYK",
-        };
-        let spaces = match self.resources.get(b"ColorSpace".as_slice()) {
-            Some(Object::Dict(dict)) => Some(Cow::Borrowed(dict)),
+        let space = match self.resources.get(b"ColorSpace".as_slice()) {
+            Some(Object::Dict(spaces)) => spaces.get(name).cloned(),
+            Some(Object::Ref(reference)) => {
+                let reference = *reference;
+                match self.resolved_color_spaces(reference) {
+                    Ok(spaces) => spaces.dict.as_ref().and_then(|d| d.get(name)).cloned(),
+                    Err(error) => return Err(error.clone()),
+                }
+            }
             Some(_) => self
                 .doc
                 .get_dict(&self.resources, "ColorSpace")?
-                .map(Cow::Owned),
+                .and_then(|spaces| spaces.get(name).cloned()),
             None => None,
         };
-        if let Some(spaces) = spaces
-            && let Some(value) = self.doc.get(&spaces, default)?
-        {
-            return Err(Error::new(format!(
-                "unsupported {default} {}",
-                value.describe()
-            )));
+        let space = space.ok_or_else(|| Error::new("no such color space in the resources"))?;
+        ColorSpace::load(self.doc, &space)
+    }
+
+    fn device_color_space(&mut self, device: Device) -> Result<ColorSpace> {
+        match self.resources.get(b"ColorSpace".as_slice()) {
+            Some(Object::Dict(spaces)) => without_default(self.doc, spaces, device)?,
+            Some(Object::Ref(reference)) => {
+                let reference = *reference;
+                match self.resolved_color_spaces(reference) {
+                    Ok(spaces) => spaces.device(device).clone()?,
+                    Err(error) => return Err(error.clone()),
+                }
+            }
+            Some(_) => {
+                if let Some(spaces) = self.doc.get_dict(&self.resources, "ColorSpace")? {
+                    without_default(self.doc, &spaces, device)?;
+                }
+            }
+            None => {}
         }
         Ok(ColorSpace::Device(device))
     }
@@ -1607,6 +1642,61 @@ pub struct Workspace {
     quad: Path,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread resolved the `ColorSpace` dictionary of
+    /// some resources through an indirect reference (docs/adr/0057).
+    pub(crate) static COLOR_SPACE_RESOLUTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Counts, for the tests, a resolution of an indirect `ColorSpace`.
+fn count_color_space_resolution() {
+    #[cfg(test)]
+    COLOR_SPACE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+}
+
+/// A `ColorSpace` dictionary of resources, resolved from an indirect
+/// reference (docs/adr/0057).
+struct ResolvedColorSpaces {
+    /// The dictionary; `None` if the reference gives null.
+    dict: Option<Dict>,
+    /// For each device color space, the error of the default color space
+    /// that the dictionary has for it.
+    gray: Result<()>,
+    rgb: Result<()>,
+    cmyk: Result<()>,
+}
+
+impl ResolvedColorSpaces {
+    /// Whether the device color space may be used with the dictionary.
+    fn device(&self, device: Device) -> &Result<()> {
+        match device {
+            Device::Gray => &self.gray,
+            Device::Rgb => &self.rgb,
+            Device::Cmyk => &self.cmyk,
+        }
+    }
+}
+
+/// An error if the color spaces have the default color space of a device
+/// (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`), which is outside the
+/// subset.
+fn without_default(doc: &Document, spaces: &Dict, device: Device) -> Result<()> {
+    let default = match device {
+        Device::Gray => "DefaultGray",
+        Device::Rgb => "DefaultRGB",
+        Device::Cmyk => "DefaultCMYK",
+    };
+    match doc.get(spaces, default)? {
+        Some(value) => Err(Error::new(format!(
+            "unsupported {default} {}",
+            value.describe()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// An empty `Vec` of operators of another content, in the allocation of
 /// `ops` when the standard library reuses it.
 fn recycle<'b>(mut ops: Vec<Op<'_>>) -> Vec<Op<'b>> {
@@ -1732,6 +1822,7 @@ fn interpret_ops<'c>(
         text: None,
         text_clip: std::mem::take(&mut ws.text_clip),
         fonts: BTreeMap::new(),
+        color_spaces: BTreeMap::new(),
         form_depth: 0,
     };
     renderer.stack.clear();
@@ -2072,3 +2163,6 @@ mod dynamic_annotation_tests;
 
 #[cfg(test)]
 mod fallback_tests;
+
+#[cfg(test)]
+mod color_space_tests;
