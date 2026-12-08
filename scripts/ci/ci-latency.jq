@@ -33,7 +33,11 @@ def timed_run:
     else null
     end;
 
-[.[] | select(.conclusion != "cancelled") | timed_run] as $timings
+($since | fromdateiso8601) as $since_time
+| [.[]
+   | select(.conclusion != "cancelled")
+   | select((.created_at | timestamp) as $created | $created == null or $created >= $since_time)
+   | timed_run] as $timings
 | [$timings[] | select(. != null)] | sort_by([.created, .id]) | reverse | .[:20] as $runs
 | ($runs | length) as $count
 | {
