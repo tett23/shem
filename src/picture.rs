@@ -1,6 +1,7 @@
 //! The images of `Do`: their dictionaries, their samples as 8-bit RGB
 //! with the opacity of an `SMask`, and their drawing by bilinear
-//! interpolation (docs/adr/0027).
+//! interpolation (docs/adr/0027), the colors weighted by the opacity of the
+//! samples (docs/adr/0061).
 //!
 //! [`load`] reads an image XObject and decodes it to the end, so that the
 //! check of a page finds every error of an image before anything is
@@ -33,6 +34,9 @@ pub struct Picture {
     /// `width × height × 3` bytes.
     pub rgb: Vec<u8>,
     pub mask: Option<Mask>,
+    /// The opacity of the mask at the center of each sample, `width ×
+    /// height` bytes, when the mask has another size (docs/adr/0061).
+    opacity: Option<Vec<u8>>,
 }
 
 /// The opacity of an `SMask`: `width × height` bytes, row by row from
@@ -45,9 +49,40 @@ pub struct Mask {
 }
 
 impl Picture {
-    /// The bytes of the samples and the mask.
+    /// The picture of `width × height` RGB samples and their mask, with
+    /// the opacity of each sample (docs/adr/0061).
+    pub fn new(width: usize, height: usize, rgb: Vec<u8>, mask: Option<Mask>) -> Picture {
+        let opacity = mask
+            .as_ref()
+            .filter(|m| (m.width, m.height) != (width, height))
+            .map(|m| opacity_at_centers(m, width, height));
+        Picture {
+            width,
+            height,
+            rgb,
+            mask,
+            opacity,
+        }
+    }
+
+    /// The bytes of the samples, the mask and the opacity of the samples.
     pub fn bytes(&self) -> usize {
-        self.rgb.len() + self.mask.as_ref().map_or(0, |m| m.alpha.len())
+        self.rgb.len()
+            + self.mask.as_ref().map_or(0, |m| m.alpha.len())
+            + self.opacity.as_ref().map_or(0, Vec::len)
+    }
+
+    /// The opacity `α(i, j)` of each sample, row by row from the top:
+    /// the mask itself when it has the size of the image, the table of
+    /// docs/adr/0061 when it has another, and `None` without a mask (every
+    /// sample opaque).
+    pub(crate) fn opacities(&self) -> Option<&[u8]> {
+        let mask = self.mask.as_ref()?;
+        if (mask.width, mask.height) == (self.width, self.height) {
+            Some(&mask.alpha)
+        } else {
+            self.opacity.as_deref()
+        }
     }
 }
 
@@ -309,6 +344,26 @@ fn bits_per_component(doc: &Document, dict: &Dict, allowed: &[i64]) -> Result<u3
     }
 }
 
+/// The opacity of `mask` at the center of each sample of a `width ×
+/// height` image: at `((2i + 1) MW / (2W), (2j + 1) MH / (2H))` truncated
+/// to 2^−16 sample of the mask, interpolated as the mask is when it is
+/// drawn (docs/adr/0061).
+fn opacity_at_centers(mask: &Mask, width: usize, height: usize) -> Vec<u8> {
+    let center = |k: usize, m: usize, n: usize| {
+        (((2 * k as u128 + 1) * m as u128) << 16).div_euclid(2 * n as u128) as i128
+    };
+    (0..height)
+        .flat_map(|j| (0..width).map(move |i| (i, j)))
+        .map(|(i, j)| {
+            sample_mask(
+                mask,
+                center(i, mask.width, width),
+                center(j, mask.height, height),
+            )
+        })
+        .collect()
+}
+
 /// Reads and decodes an image XObject (docs/adr/0027).
 pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let dict = &stream.dict;
@@ -399,12 +454,7 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
             Some(mask.map_err(|e| num.map_or(e.clone(), |n| e.at_object(n)))?)
         }
     };
-    Ok(Picture {
-        width,
-        height,
-        rgb,
-        mask,
-    })
+    Ok(Picture::new(width, height, rgb, mask))
 }
 
 /// Reads an 8-bit DeviceGray `SMask` using the byte filters.
@@ -457,8 +507,9 @@ fn load_mask_with(
 /// The decoded images of a document, by their object numbers, shared by
 /// the pages, the check and the rendering (docs/adr/0027). Whether an
 /// image comes from the cache changes nothing of the output. The cache
-/// holds at most [`PictureCache::BUDGET`] bytes of samples; an image
-/// beyond it is decoded again when it is placed.
+/// holds at most [`PictureCache::BUDGET`] bytes of samples and tables of
+/// opacity ([`Picture::bytes`], docs/adr/0061); an image beyond it is
+/// decoded again when it is placed.
 #[derive(Default)]
 pub struct PictureCache {
     table: Mutex<BTreeMap<u32, Arc<Picture>>>,
@@ -466,7 +517,7 @@ pub struct PictureCache {
 }
 
 impl PictureCache {
-    /// The most bytes of samples the cache keeps.
+    /// The most bytes of samples and tables of opacity the cache keeps.
     pub const BUDGET: usize = 1 << 28;
 
     pub fn new() -> PictureCache {
@@ -722,21 +773,42 @@ fn corners(
     )
 }
 
-/// The RGB of the image at `(u, v)` in 2^−16 sample units.
-fn sample(picture: &Picture, u: i128, v: i128) -> [u8; 3] {
+/// The RGB of the image at `(u, v)` in 2^−16 sample units, before it is
+/// composited, with the opacity `alpha` of each sample
+/// ([`Picture::opacities`]) (docs/adr/0061).
+pub(crate) fn sample(picture: &Picture, alpha: Option<&[u8]>, u: i128, v: i128) -> [u8; 3] {
     let (i0, i1, j0, j1, fx, fy) = corners(u, v, picture.width, picture.height);
-    let at = |i: usize, j: usize| (j * picture.width + i) * 3;
-    let (p00, p10, p01, p11) = (at(i0, j0), at(i1, j0), at(i0, j1), at(i1, j1));
+    let samples = [(i0, j0), (i1, j0), (i0, j1), (i1, j1)].map(|(i, j)| j * picture.width + i);
     let rgb = &picture.rgb;
+    let plain = || {
+        std::array::from_fn(|k| {
+            let [p00, p10, p01, p11] = samples.map(|n| rgb[n * 3 + k]);
+            bilinear(p00, p10, p01, p11, fx, fy)
+        })
+    };
+    let Some(alpha) = alpha.map(|a| samples.map(|n| u64::from(a[n]))) else {
+        return plain();
+    };
+    if alpha == [255; 4] {
+        return plain();
+    }
+    // The weights of docs/adr/0027 times the opacities: D < 2^40 and
+    // N < 2^48.
+    let (fx, fy) = (fx as u64, fy as u64);
+    let (gx, gy) = ((1 << 16) - fx, (1 << 16) - fy);
+    let weights = [gx * gy, fx * gy, gx * fy, fx * fy];
+    let weighted: [u64; 4] = std::array::from_fn(|n| weights[n] * alpha[n]);
+    let d: u64 = weighted.iter().sum();
+    if d == 0 {
+        return plain();
+    }
     std::array::from_fn(|k| {
-        bilinear(
-            rgb[p00 + k],
-            rgb[p10 + k],
-            rgb[p01 + k],
-            rgb[p11 + k],
-            fx,
-            fy,
-        )
+        let n: u64 = (0..4)
+            .map(|m| weighted[m] * u64::from(rgb[samples[m] * 3 + k]))
+            .sum();
+        let (q, r) = (n / d, n % d);
+        let up = 2 * r > d || (2 * r == d && q & 1 == 1);
+        (q + u64::from(up)) as u8
     })
 }
 
@@ -764,6 +836,7 @@ pub fn draw(
     }
     let (width, height) = (canvas.width, canvas.height);
     let pixels = &mut canvas.pixels;
+    let alpha = picture.opacities();
     visit_rows(
         path,
         FillRule::NonZero,
@@ -795,7 +868,7 @@ pub fn draw(
                     opacity = mul_alpha(opacity, clips[i]);
                 }
                 if opacity > 0 {
-                    let rgb = sample(picture, u.units(), v.units());
+                    let rgb = sample(picture, alpha, u.units(), v.units());
                     let p = &mut pixels[(y * width + x) * 3..][..3];
                     match opacity {
                         255 => p.copy_from_slice(&rgb),

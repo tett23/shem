@@ -152,3 +152,28 @@ fn a_cid_of_noto_serif_jp_is_mapped_by_the_charset() {
     assert!(cff.is_cid_keyed());
     assert_eq!(cff.gid(722).unwrap(), 466);
 }
+
+/// docs/adr/0061 A1: figure 9 on page 6 of figures.pdf is the 4 × 1 gray
+/// image of tRNS (0, 85, 170, 255 with the opacities 255, 255, 0, 255),
+/// placed by `300 0 0 75 62.8346 304.252 cm`. At 100 dpi a sample is
+/// 300 / 4 × 100 / 72 = 104.17 pixels wide from x = 87.27, so the center of
+/// the third column is at x = 347.69 and that of the fourth at x = 451.85;
+/// the image spans y = 300.03 to 404.21. Between the two centers, the gray
+/// 170 of the transparent sample must not tint the white 255.
+#[test]
+fn adr0061_a1_the_transparent_gray_does_not_tint_the_white_of_figure_9() {
+    let doc = Document::parse(&fixture("figures")).unwrap();
+    let page = &doc.pages().unwrap()[5];
+    let canvas = shem::render::render_page(&doc, page, 100).unwrap();
+    let tinted: Vec<(usize, usize, [u8; 3])> = (302..=402)
+        .flat_map(|y| (348..=451).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, canvas.pixel(x, y)))
+        .filter(|(_, _, p)| *p != [255; 3])
+        .collect();
+    assert!(
+        tinted.is_empty(),
+        "{} pixels are not white, the first {:?}",
+        tinted.len(),
+        tinted.first()
+    );
+}
