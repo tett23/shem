@@ -23,3 +23,5 @@ pub mod png;
 pub mod raster;
 pub mod render;
 pub mod wasm;
+
+// A test of the code path of the CI (docs/adr/0056 A2); not to be merged.
