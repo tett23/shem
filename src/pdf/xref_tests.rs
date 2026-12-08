@@ -311,3 +311,156 @@ fn adr0036_i1_cached_image_does_not_resolve_a_different_generation() {
         "page 2: object 6: offset 4: an XObject is not a stream"
     );
 }
+
+/// The most xref entries read for one document (docs/adr/0057).
+const MAX_XREF_ENTRIES: usize = 1 << 22;
+const TOO_MANY_XREF_ENTRIES: &str = "more than 4194304 xref entries";
+
+/// The start of a file whose catalog is object 1, at an offset that fits
+/// the one byte of a row of `W [0 1 0]`.
+fn catalog_at_a_small_offset() -> (Vec<u8>, u8) {
+    let mut data = b"%PDF-1.5\n".to_vec();
+    let offset = append_object(&mut data, 1, 0, b"<< /Type /Catalog >>");
+    (data, u8::try_from(offset).unwrap())
+}
+
+/// `count` rows of `W [0 1 0]`: objects in use at the offset 0, but for
+/// the object 1 of a section that starts at the object 0.
+fn small_rows(count: usize, catalog: Option<u8>) -> Vec<u8> {
+    let mut rows = vec![0u8; count];
+    if let Some(offset) = catalog {
+        rows[1] = offset;
+    }
+    rows
+}
+
+/// A file of one xref stream of `count` rows.
+fn one_xref_stream(count: usize) -> Vec<u8> {
+    let (mut data, catalog) = catalog_at_a_small_offset();
+    let at = append_stream(
+        &mut data,
+        2,
+        &format!("/Type /XRef /W [0 1 0] /Size {count} /Root 1 0 R"),
+        &small_rows(count, Some(catalog)),
+    );
+    finish(&mut data, at);
+    data
+}
+
+/// A file of an xref stream of `older` rows and of an update of one row
+/// for the object 1.
+fn two_xref_streams(older: usize) -> Vec<u8> {
+    let (mut data, catalog) = catalog_at_a_small_offset();
+    let previous = append_stream(
+        &mut data,
+        2,
+        &format!("/Type /XRef /W [0 1 0] /Size {older} /Root 1 0 R"),
+        &small_rows(older, None),
+    );
+    let at = append_stream(
+        &mut data,
+        3,
+        &format!("/Type /XRef /W [0 1 0] /Size {older} /Index [1 1] /Root 1 0 R /Prev {previous}"),
+        &[catalog],
+    );
+    finish(&mut data, at);
+    data
+}
+
+/// A hybrid file: a table of the one free entry of the object 0, and an
+/// `XRefStm` of `supplement` rows.
+fn table_and_xref_stream(supplement: usize) -> Vec<u8> {
+    let (mut data, catalog) = catalog_at_a_small_offset();
+    let stream = append_stream(
+        &mut data,
+        2,
+        &format!("/Type /XRef /W [0 1 0] /Size {supplement}"),
+        &small_rows(supplement, Some(catalog)),
+    );
+    let at = data.len();
+    data.extend(
+        format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size {supplement} /Root 1 0 R /XRefStm {stream} >>\n"
+        )
+        .bytes(),
+    );
+    finish(&mut data, at);
+    data
+}
+
+/// A file of a table of 1,000 entries, and of the xref stream of an
+/// older revision of `older` rows.
+fn table_after_an_xref_stream(older: usize) -> Vec<u8> {
+    let (mut data, catalog) = catalog_at_a_small_offset();
+    let previous = append_stream(
+        &mut data,
+        2,
+        &format!("/Type /XRef /W [0 1 0] /Size {older}"),
+        &small_rows(older, None),
+    );
+    let at = data.len();
+    data.extend(format!("xref\n0 1000\n0000000000 65535 f \n{catalog:010} 00000 n \n").bytes());
+    (2..1_000).for_each(|_| data.extend(b"0000000000 00000 f \n"));
+    data.extend(format!("trailer\n<< /Size {older} /Root 1 0 R /Prev {previous} >>\n").bytes());
+    finish(&mut data, at);
+    data
+}
+
+fn reads_its_catalog(data: &[u8]) {
+    let doc = Document::parse(data).unwrap();
+    assert!(matches!(resolve(&doc, 1, 0), Object::Dict(_)));
+}
+
+fn parse_error(data: &[u8]) -> String {
+    Document::parse(data).err().unwrap().to_string()
+}
+
+#[test]
+fn adr0057_i3_reads_exactly_the_limit_of_xref_entries() {
+    reads_its_catalog(&one_xref_stream(MAX_XREF_ENTRIES));
+}
+
+#[test]
+fn adr0057_i3_rejects_one_xref_entry_past_the_limit() {
+    let error = parse_error(&one_xref_stream(MAX_XREF_ENTRIES + 1));
+    assert!(error.contains(TOO_MANY_XREF_ENTRIES), "{error}");
+}
+
+#[test]
+fn adr0057_i3_counts_the_entries_of_the_previous_sections() {
+    reads_its_catalog(&two_xref_streams(MAX_XREF_ENTRIES - 1));
+    let error = parse_error(&two_xref_streams(MAX_XREF_ENTRIES));
+    assert!(error.contains(TOO_MANY_XREF_ENTRIES), "{error}");
+}
+
+#[test]
+fn adr0057_i3_counts_the_entries_of_a_table_and_of_its_xref_stream() {
+    reads_its_catalog(&table_and_xref_stream(MAX_XREF_ENTRIES - 1));
+    let error = parse_error(&table_and_xref_stream(MAX_XREF_ENTRIES));
+    assert!(error.contains(TOO_MANY_XREF_ENTRIES), "{error}");
+}
+
+#[test]
+fn adr0057_i3_counts_the_entries_of_a_table() {
+    reads_its_catalog(&table_after_an_xref_stream(MAX_XREF_ENTRIES - 1_000));
+    let error = parse_error(&table_after_an_xref_stream(MAX_XREF_ENTRIES - 999));
+    assert!(error.contains(TOO_MANY_XREF_ENTRIES), "{error}");
+}
+
+#[test]
+fn adr0057_a1_an_xref_stream_of_rows_inflated_twice_stops_at_the_limit() {
+    // The shape of the audit: 2^26 rows of one byte behind two Flate
+    // filters.
+    let rows = crate::png::zlib(&crate::png::zlib(&vec![0u8; 1 << 26]));
+    let mut data = b"%PDF-1.5\n".to_vec();
+    let at = append_stream(
+        &mut data,
+        1,
+        "/Type /XRef /W [0 1 0] /Size 67108864 /Root 1 0 R /Filter [/FlateDecode /FlateDecode]",
+        &rows,
+    );
+    finish(&mut data, at);
+    assert!(data.len() < 1 << 20, "{} bytes", data.len());
+    let error = parse_error(&data);
+    assert!(error.contains(TOO_MANY_XREF_ENTRIES), "{error}");
+}

@@ -159,6 +159,9 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜きは 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。`W`、`W*`、Form の `BBox`、ページボックスの初期クリップ、`ET` で適用した文字のクリップを含み、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)、[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)、[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 一つの JPEG の走査は 256 個までとし、超えれば `JPEG with more than 256 scans` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
+- 一つの文書で読む xref の項目は、すべての節を合計して 2^22（4,194,304）個までとする。
+  古典的な xref の表、xref ストリーム、混在形式の `XRefStm` のストリーム、`Prev` をたどった先の節を合計に含める。
+  項目を表に入れる前に数え、超えれば `more than 4194304 xref entries` のエラーにする（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
 
 ## 描画
 
@@ -230,6 +233,10 @@ CTM が特異なら資源を検査して描画を省く。
 
 フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
 
+埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で一度だけ伸長して読む。
+同じストリームを参照するフォントは、伸長したバイト列と、そこから読んだ表を共有する。
+共有するかどうかで、出力は変わらない（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
+
 ### Type 0 フォント
 
 - `Encoding` は ISO 32000-1 の表 118 の定義済み CMap、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。他の定義済み CMap には[同梱 CMap](#同梱-cmap)の規則を使う。
@@ -238,6 +245,9 @@ CTM が特異なら資源を検査して描画を省く。
 - `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
 - `CIDToGIDMap` を省略するか `/Identity` を指定すると、CID をそのままグリフ ID にする。ストリームの場合は、復号した先頭から CID 0、1、2 の順に 2 バイトのビッグエンディアン整数を読み、グリフ ID にする。復号後の長さは正の偶数で 131,072 バイトまでとする。使う CID の項目が欠ける場合は、埋め込み CMap で定めた代替規則を適用する。名前で指定した Identity での項目の欠落や、明示のグリフ ID がフォントの範囲外なら、描画前にエラーにする（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 - グリフ ID で選んだ輪郭は、同じグリフ ID を指す CID の間で共有する。横書きの幅と縦書きの位置ベクトル、字送りは各 CID の値を使う（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)）。
+- `W` と `W2` の範囲は、読んだときに、重ならない区間の並びに作りなおし、CID を二分探索で引く。
+  範囲が重なるところは、配列で先に書かれた範囲の値を使う。
+  始めが終わりより大きい範囲は、どの CID も含まない（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
 
 ### 文字の配置と描画モード
 
@@ -414,6 +424,10 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - `ICCBased` の色空間は、プロファイルを読まず、ストリームの `N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で RGB にする（[ADR 0027](adr/0027-images-and-figures.md)）。`Alternate` と `Range` は読まない。`N` がほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
 - Separation は、代替の色空間が DeviceCMYK か DeviceGray で、変換が `N` 1 の `FunctionType 2` のものだけを読む。濃度 `t` を `Domain` に切り詰め、`C0 + t × (C1 − C0)` を代替の色空間で RGB にする。`cs` の後の色は濃度 1 とする。色材の名前は使わない。
 - `cs` は塗りの色空間を、`CS` は線の色空間を、DeviceGray、DeviceRGB、DeviceCMYK、資源の `ICCBased` か Separation にする。組み込みの色空間と ICCBased を選んだ直後は黒とする。`g/G` と `rg/RG` は色空間と色を同時に設定する。デバイス色空間を明示して選ぶとき、対応する `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があればエラーにする（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- 資源の `ColorSpace` が間接参照なら、その辞書は、一つのページの描画と検査のそれぞれで、参照ごとに一度だけ解決する。
+  解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` があるかは、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
+  `ColorSpace` が資源の中の直接の辞書なら、その辞書をそのまま使う。
+  どちらでも、エラーと出力は同じである（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
 - `k` は塗りの色を、`K` は線の色を DeviceCMYK にする。`sc` は塗りの色を、`SC` は線の色を、その色空間の成分の数の数で指定する。色空間が `ICCBased` か Device のときだけ認め、成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>`、Separation なら `unsupported <演算子> with a Separation color space` のエラーにする。`scn` は塗りの色空間が Separation のときだけ認める。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
 - 塗りや線の色空間に Indexed を指定するとエラーにする。
 
@@ -445,7 +459,8 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 - CFF の charstring の引数のスタックは長さ 48 の固定の配列で、グリフのアウトラインはスレッドのバッファに解釈してから、キャッシュへ一度だけ写す。結合テスト `tests/allocations.rs` が、初めて解釈するグリフの割り当てがグリフあたり 4 回以下であることを確かめる。
 - スレッドは、検査と描画のすべてのページで一つの `Workspace` を使い回す。
 - 十進の数は、小数部が 19 桁以下なら一度の割り算と余りで丸める。20 桁以上は、小数部を 2 倍しては繰り上げて読む。どちらも、最も近い Q32.32 の値（同じ近さなら偶数）になる。
-- W と W2 は、範囲が昇順で重ならなければ二分探索で引き、そうでなければ先頭からたどる。どちらも、CID を含む最初の範囲を使う。
+- W と W2 は、範囲の並びによらず二分探索で引く。
+  引く値は、配列の先頭から探して最初に CID を含む範囲の値と同じである（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
 - 画素を描かない検査では、グリフの点をデバイス空間に写して桁あふれを確かめる。塗りだけの文字ではパスを作らない。文字の線やクリップを検査する場合は必要な輪郭を作る（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 塗りでは、パスの点の外接矩形から、画素を変えうるセル（画像の中の行と、列 −1 から画像の右端までの列）を求める。その数が 2^16 以下なら、セルを密な格子に足し込み、超えれば並べ替えて同じセルを足す。画像の左のセルは列 −1 にまとめ、右と上下のセルは捨てる。
 

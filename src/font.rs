@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
-use crate::pdf::{Dict, Document, Object, Ref};
-use cff::Cff;
+use crate::pdf::{Dict, Document, Object, Ref, Stream};
+use cff::{Cff, Type1cEncoding};
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
 use truetype::{SimpleEncoding, TrueType, opentype_cff, opentype_truetype};
@@ -28,11 +28,13 @@ pub enum Segment {
     Close,
 }
 
+/// The font program of a font. The fonts of one embedded stream share the
+/// program that was read from it (docs/adr/0057).
 enum Program {
-    Cff(Cff),
-    Type1(Box<Type1>),
+    Cff(Arc<Cff>),
+    Type1(Arc<Type1>),
     TrueType {
-        font: TrueType,
+        font: Arc<TrueType>,
         /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
         cid_to_gid: Option<Vec<u8>>,
     },
@@ -51,19 +53,74 @@ impl Program {
 /// Two bytes per CID, for the full range of 16-bit CIDs (docs/adr/0043).
 const MAX_CID_MAP_BYTES: usize = 2 * (u16::MAX as usize + 1);
 
+/// A range of CIDs of W or W2: the first CID, the last, and their values.
+type MetricRange = (u32, u32, Vec<Fixed>);
+
 /// Metrics of CIDs: ranges of CIDs and their values (W or W2, ISO 32000-1 9.7.4.3).
 struct Metrics {
-    ranges: Vec<(u32, u32, Vec<Fixed>)>,
-    /// Whether the ranges are in increasing order without overlaps, so that
-    /// a CID is searched by bisection (docs/adr/0014).
-    sorted: bool,
+    ranges: Vec<MetricRange>,
+    /// The CIDs that the ranges hold, as intervals in increasing order
+    /// that do not overlap: the first CID, the last, and the index of the
+    /// first range that holds them. A CID is searched by bisection
+    /// whatever the order of the ranges (docs/adr/0057).
+    intervals: Vec<(u32, u32, usize)>,
+}
+
+/// The intervals of [`Metrics`] for the ranges of an array: where ranges
+/// overlap, the one written first wins, and a range whose first CID is
+/// past its last holds no CID.
+fn first_ranges(ranges: &[MetricRange]) -> Vec<(u32, u32, usize)> {
+    // The CIDs that the ranges so far hold, as intervals that do not
+    // overlap: the first CID of each and its last. A range takes out the
+    // intervals it overlaps and puts one in, so the work of all the ranges
+    // is their number times its logarithm.
+    let mut held: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut intervals = Vec::new();
+    ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, (first, last, _))| first <= last)
+        .for_each(|(index, &(first, last, _))| {
+            // From the highest: the intervals do not overlap, so their
+            // ends decrease with their starts.
+            let overlapped: Vec<(u32, u32)> = held
+                .range(..=last)
+                .rev()
+                .take_while(|&(_, &end)| end >= first)
+                .map(|(&start, &end)| (start, end))
+                .collect();
+            // The CIDs of the range between the intervals are new. `next`
+            // is the first CID not seen yet, or None past the last CID,
+            // which only the last interval reaches.
+            let next = overlapped
+                .iter()
+                .rev()
+                .try_fold(first, |next, &(start, end)| {
+                    if next < start {
+                        intervals.push((next, start - 1, index));
+                    }
+                    end.checked_add(1)
+                });
+            if let Some(next) = next.filter(|&next| next <= last) {
+                intervals.push((next, last, index));
+            }
+            overlapped.iter().for_each(|(start, _)| {
+                held.remove(start);
+            });
+            let start = overlapped
+                .last()
+                .map_or(first, |&(start, _)| start.min(first));
+            let end = overlapped.first().map_or(last, |&(_, end)| end.max(last));
+            held.insert(start, end);
+        });
+    intervals.sort_unstable_by_key(|&(first, _, _)| first);
+    intervals
 }
 
 impl Metrics {
-    fn new(ranges: Vec<(u32, u32, Vec<Fixed>)>) -> Metrics {
-        let sorted =
-            ranges.iter().all(|(a, b, _)| a <= b) && ranges.windows(2).all(|w| w[0].1 < w[1].0);
-        Metrics { ranges, sorted }
+    fn new(ranges: Vec<MetricRange>) -> Metrics {
+        let intervals = first_ranges(&ranges);
+        Metrics { ranges, intervals }
     }
 
     /// Reads W (`per` = 1) or W2 (`per` = 3).
@@ -129,26 +186,36 @@ impl Metrics {
 
     /// The values of the first range that holds `cid`.
     fn get(&self, cid: u32) -> Option<&[Fixed]> {
-        let range = if self.sorted {
-            self.ranges
-                .binary_search_by(|(a, b, _)| {
-                    if *b < cid {
-                        std::cmp::Ordering::Less
-                    } else if *a > cid {
-                        std::cmp::Ordering::Greater
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .ok()
-                .map(|i| &self.ranges[i])
-        } else {
-            self.ranges
-                .iter()
-                .find(|(a, b, _)| (*a..=*b).contains(&cid))
-        };
-        range.map(|(_, _, v)| v.as_slice())
+        let at = self.intervals.partition_point(|&(_, last, _)| {
+            count_metric_probe();
+            last < cid
+        });
+        self.intervals
+            .get(at)
+            .filter(|&&(first, _, _)| first <= cid)
+            .map(|&(_, _, index)| self.ranges[index].2.as_slice())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many ranges of W and W2 this thread compared with a CID
+    /// (docs/adr/0057).
+    pub(crate) static METRIC_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many embedded font programs this thread decoded (docs/adr/0057).
+    pub(crate) static PROGRAM_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts, for the tests, a range compared with a CID.
+fn count_metric_probe() {
+    #[cfg(test)]
+    METRIC_PROBES.with(|count| count.set(count.get() + 1));
+}
+
+/// Counts, for the tests, the decoding of an embedded font program.
+fn count_program_decode() {
+    #[cfg(test)]
+    PROGRAM_DECODES.with(|count| count.set(count.get() + 1));
 }
 
 /// An outline in the cache, and its [`extent`].
@@ -235,6 +302,70 @@ fn opentype_error(error: Error) -> Error {
     Error::new(format!("FontFile3 Subtype OpenType: {error}"))
 }
 
+/// What was read from one embedded font stream, for the fonts that refer
+/// to it (docs/adr/0057): its decoded bytes, and the tables of each kind
+/// of program that a font read from them. Each is read at its first use;
+/// an error is kept too.
+#[derive(Default)]
+struct SharedProgram {
+    data: OnceLock<Result<Arc<Vec<u8>>>>,
+    truetype: OnceLock<Result<Arc<TrueType>>>,
+    cff: OnceLock<Result<Arc<Cff>>>,
+    type1c: OnceLock<Result<(Arc<Cff>, Arc<Type1cEncoding>)>>,
+    type1: OnceLock<Result<Arc<Type1>>>,
+}
+
+impl SharedProgram {
+    /// The decoded bytes of the stream, decoded once.
+    fn data(&self, doc: &Document, file: &Stream) -> Result<Arc<Vec<u8>>> {
+        self.data
+            .get_or_init(|| {
+                count_program_decode();
+                doc.stream_data(file).map(Arc::new)
+            })
+            .clone()
+    }
+}
+
+/// The embedded font programs of one document, keyed by the reference to
+/// the stream in the font descriptor (docs/adr/0057).
+#[derive(Default)]
+struct Programs {
+    table: Mutex<BTreeMap<Ref, Arc<SharedProgram>>>,
+}
+
+impl Programs {
+    /// The program of a stream. Without a reference, it is not kept.
+    fn of(&self, reference: Option<Ref>) -> Arc<SharedProgram> {
+        reference.map_or_else(Arc::default, |reference| {
+            self.table
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(reference)
+                .or_default()
+                .clone()
+        })
+    }
+}
+
+/// An embedded font stream: the stream and what is shared of its program.
+type FontFile = (Stream, Arc<SharedProgram>);
+
+/// The entry `key` of a font descriptor, resolved, and the program of its
+/// stream; `None` if the entry is absent or null.
+fn font_file(
+    doc: &Document,
+    descriptor: &Dict,
+    key: &str,
+    programs: &Programs,
+) -> Result<Option<(Object, Arc<SharedProgram>)>> {
+    let Some(entry) = descriptor.get(key.as_bytes()) else {
+        return Ok(None);
+    };
+    let (object, reference) = doc.resolve_with_ref(entry)?;
+    Ok((object != Object::Null).then(|| (object, programs.of(reference))))
+}
+
 fn dict_of(doc: &Document, obj: &Object, what: &str) -> Result<Dict> {
     doc.resolve(obj)?
         .as_dict()
@@ -244,14 +375,20 @@ fn dict_of(doc: &Document, obj: &Object, what: &str) -> Result<Dict> {
 
 impl Font {
     pub fn load(doc: &Document, obj: &Object) -> Result<Font> {
+        Self::load_with(doc, obj, &Programs::default())
+    }
+
+    /// [`Font::load`], with the font programs that the fonts of a
+    /// document share (docs/adr/0057).
+    fn load_with(doc: &Document, obj: &Object, programs: &Programs) -> Result<Font> {
         let font = dict_of(doc, obj, "the font")?;
         match doc.get(&font, "Subtype")? {
             Some(Object::Name(n)) if n == b"Type0" => {}
             Some(Object::Name(n)) if n == b"TrueType" => {
-                return Self::load_simple(doc, &font, SimpleFontKind::TrueType);
+                return Self::load_simple(doc, &font, SimpleFontKind::TrueType, programs);
             }
             Some(Object::Name(n)) if n == b"Type1" => {
-                return Self::load_simple(doc, &font, SimpleFontKind::Type1);
+                return Self::load_simple(doc, &font, SimpleFontKind::Type1, programs);
             }
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
@@ -293,7 +430,9 @@ impl Font {
                 doc,
                 &descriptor,
                 b"CIDFontType0C",
-                Cff::parse,
+                programs,
+                |program| &program.cff,
+                |data| Cff::parse(data).map(Arc::new),
             )?),
             Some(b"CIDFontType2") => {
                 let cid_to_gid = match doc.get(&descendant, "CIDToGIDMap")? {
@@ -317,7 +456,7 @@ impl Font {
                     Some(other) => return Err(unsupported("CIDToGIDMap", &other)),
                 };
                 Program::TrueType {
-                    font: TrueType::parse(&Self::truetype_data(doc, &descriptor, false)?)?,
+                    font: Self::truetype(doc, &descriptor, false, programs)?,
                     cid_to_gid,
                 }
             }
@@ -347,23 +486,41 @@ impl Font {
         })
     }
 
-    fn truetype_data(doc: &Document, descriptor: &Dict, simple: bool) -> Result<Vec<u8>> {
-        match doc.get(descriptor, "FontFile2")? {
-            Some(Object::Stream(file)) => doc.stream_data(&file),
-            Some(_) => Err(Error::new("font program not embedded: no FontFile2")),
-            None => {
-                let (data, _) = Self::fontfile3_data(doc, descriptor, None)?;
-                opentype_truetype(&data, simple).map_err(opentype_error)?;
-                Ok(data)
+    /// The TrueType program of a font descriptor, shared by the fonts of
+    /// its stream.
+    fn truetype(
+        doc: &Document,
+        descriptor: &Dict,
+        simple: bool,
+        programs: &Programs,
+    ) -> Result<Arc<TrueType>> {
+        let (program, data) = match font_file(doc, descriptor, "FontFile2", programs)? {
+            Some((Object::Stream(file), program)) => {
+                let data = program.data(doc, &file)?;
+                (program, data)
             }
-        }
+            Some(_) => return Err(Error::new("font program not embedded: no FontFile2")),
+            None => {
+                let ((file, program), _) = Self::fontfile3(doc, descriptor, None, programs)?;
+                let data = program.data(doc, &file)?;
+                opentype_truetype(&data, simple).map_err(opentype_error)?;
+                (program, data)
+            }
+        };
+        program
+            .truetype
+            .get_or_init(|| TrueType::parse_shared(data).map(Arc::new))
+            .clone()
     }
 
-    fn fontfile3_data(
+    /// The FontFile3 stream of a font descriptor and the kind of its
+    /// program.
+    fn fontfile3(
         doc: &Document,
         descriptor: &Dict,
         legacy_cff_subtype: Option<&[u8]>,
-    ) -> Result<(Vec<u8>, FontFile3Kind)> {
+        programs: &Programs,
+    ) -> Result<(FontFile, FontFile3Kind)> {
         let missing = || {
             Error::new(if legacy_cff_subtype.is_some() {
                 "font program not embedded: no FontFile3"
@@ -371,7 +528,9 @@ impl Font {
                 "font program not embedded: no FontFile2"
             })
         };
-        let Some(Object::Stream(file)) = doc.get(descriptor, "FontFile3")? else {
+        let Some((Object::Stream(file), program)) =
+            font_file(doc, descriptor, "FontFile3", programs)?
+        else {
             return Err(missing());
         };
         let kind = match doc.get(&file.dict, "Subtype")? {
@@ -388,33 +547,44 @@ impl Font {
             Some(other) => return Err(unsupported("FontFile3 Subtype", &other)),
             None => return Err(Error::new("unsupported FontFile3 without a Subtype")),
         };
-        Ok((doc.stream_data(&file)?, kind))
+        Ok(((file, program), kind))
     }
 
-    fn load_cff<T>(
+    /// The CFF program of a font descriptor, read by `parse` once for the
+    /// fonts of its stream and kept in the cell that `shared` chooses. The
+    /// Subtype of the stream fixes the kind of the program, so what a cell
+    /// keeps does not depend on the font that reads it first.
+    fn load_cff<T: Clone>(
         doc: &Document,
         descriptor: &Dict,
         legacy_subtype: &[u8],
+        programs: &Programs,
+        shared: impl FnOnce(&SharedProgram) -> &OnceLock<Result<T>>,
         parse: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T> {
-        let (data, kind) = Self::fontfile3_data(doc, descriptor, Some(legacy_subtype))?;
-        match kind {
-            FontFile3Kind::Cff => parse(&data),
-            FontFile3Kind::OpenType => opentype_cff(&data)
-                .and_then(|cff| {
-                    Cff::check_opentype_header(cff)?;
-                    parse(cff)
-                })
-                .map_err(opentype_error),
-        }
+        let ((file, program), kind) =
+            Self::fontfile3(doc, descriptor, Some(legacy_subtype), programs)?;
+        let data = program.data(doc, &file)?;
+        shared(&program)
+            .get_or_init(|| match kind {
+                FontFile3Kind::Cff => parse(&data),
+                FontFile3Kind::OpenType => opentype_cff(&data)
+                    .and_then(|cff| {
+                        Cff::check_opentype_header(cff)?;
+                        parse(cff)
+                    })
+                    .map_err(opentype_error),
+            })
+            .clone()
     }
 
     fn load_type1(
         doc: &Document,
         descriptor: &Dict,
         encoding: Option<PdfSimpleEncoding>,
+        programs: &Programs,
     ) -> Result<(Program, [u16; 256])> {
-        if let Some(file) = doc.get(descriptor, "FontFile")? {
+        if let Some((file, program)) = font_file(doc, descriptor, "FontFile", programs)? {
             let Object::Stream(file) = file else {
                 return Err(unsupported("FontFile", &file));
             };
@@ -427,13 +597,26 @@ impl Font {
                     })
             };
             let lengths = [length("Length1")?, length("Length2")?, length("Length3")?];
-            let font = Type1::parse(&doc.stream_data(&file)?, lengths)?;
+            let data = program.data(doc, &file)?;
+            let font = program
+                .type1
+                .get_or_init(|| Type1::parse(&data, lengths).map(Arc::new))
+                .clone()?;
             let gids = PdfSimpleEncoding::named_glyphs(encoding, font.builtin_gids(), |name| {
                 font.gid_by_name(name)
             });
-            Ok((Program::Type1(Box::new(font)), gids))
+            Ok((Program::Type1(font), gids))
         } else {
-            let (font, names) = Self::load_cff(doc, descriptor, b"Type1C", Cff::parse_type1c)?;
+            let (font, names) = Self::load_cff(
+                doc,
+                descriptor,
+                b"Type1C",
+                programs,
+                |program| &program.type1c,
+                |data| {
+                    Cff::parse_type1c(data).map(|(font, names)| (Arc::new(font), Arc::new(names)))
+                },
+            )?;
             let gids = PdfSimpleEncoding::named_glyphs(encoding, names.builtin_gids(), |name| {
                 names.gid_by_name(name)
             });
@@ -465,7 +648,12 @@ impl Font {
         }
     }
 
-    fn load_simple(doc: &Document, font: &Dict, kind: SimpleFontKind) -> Result<Self> {
+    fn load_simple(
+        doc: &Document,
+        font: &Dict,
+        kind: SimpleFontKind,
+        programs: &Programs,
+    ) -> Result<Self> {
         let descriptor = doc.get_dict(font, "FontDescriptor")?.ok_or_else(|| {
             Error::new(match kind {
                 SimpleFontKind::TrueType => "a simple TrueType font without a FontDescriptor",
@@ -505,15 +693,13 @@ impl Font {
         };
         let (program, gids) = match kind {
             SimpleFontKind::TrueType => {
-                let data = Self::truetype_data(doc, &descriptor, true)?;
-                let (font, gids) = match encoding {
-                    Some(PdfSimpleEncoding::Named(encoding)) => {
-                        TrueType::parse_simple(&data, encoding)?
-                    }
+                let font = Self::truetype(doc, &descriptor, true, programs)?;
+                let gids = match encoding {
+                    Some(PdfSimpleEncoding::Named(encoding)) => font.simple_gids(encoding)?,
                     Some(PdfSimpleEncoding::Dictionary(encoding)) => {
-                        TrueType::parse_simple_with_names(&data, &encoding.glyph_names())?
+                        font.simple_gids_with_names(&encoding.glyph_names())?
                     }
-                    None => TrueType::parse_simple_direct(&data)?,
+                    None => font.direct_gids()?,
                 };
                 (
                     Program::TrueType {
@@ -523,7 +709,7 @@ impl Font {
                     gids,
                 )
             }
-            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding)?,
+            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding, programs)?,
         };
         let glyphs = program.glyph_count();
         Ok(Self {
@@ -767,10 +953,13 @@ type FontCell = Arc<OnceLock<Result<Arc<Font>>>>;
 /// The fonts of one document, read once each and shared by the pages, the
 /// check and the rendering, and the threads (docs/adr/0011). A font is keyed
 /// by the reference to its Type 0 font dictionary; a font given directly
-/// in a resource dictionary is not kept.
+/// in a resource dictionary is not kept. The embedded font programs are
+/// kept apart, keyed by the reference to their stream, so the fonts of one
+/// stream, kept or not, read it once (docs/adr/0057).
 #[derive(Default)]
 pub struct FontCache {
     table: Mutex<BTreeMap<Ref, FontCell>>,
+    programs: Programs,
     loads: AtomicUsize,
 }
 
@@ -782,7 +971,7 @@ impl FontCache {
     /// The font of a resource: from the cache if it is an indirect reference.
     pub fn get(&self, doc: &Document, obj: &Object) -> Result<Arc<Font>> {
         let Object::Ref(r) = obj else {
-            return Font::load(doc, obj).map(Arc::new);
+            return Font::load_with(doc, obj, &self.programs).map(Arc::new);
         };
         // The lock is held only to take the cell; the font is read outside it.
         let cell = self
@@ -794,7 +983,7 @@ impl FontCache {
             .clone();
         cell.get_or_init(|| {
             self.loads.fetch_add(1, Ordering::Relaxed);
-            Font::load(doc, obj).map(Arc::new)
+            Font::load_with(doc, obj, &self.programs).map(Arc::new)
         })
         .clone()
     }

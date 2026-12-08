@@ -5,6 +5,8 @@ use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round};
 use std::collections::BTreeSet;
+use std::ops::Range;
+use std::sync::Arc;
 
 mod simple_encoding;
 mod simple_map;
@@ -39,7 +41,11 @@ pub struct TrueType {
     units_per_em: u16,
     /// The offsets of the glyphs in `glyf`, one more than the glyphs.
     loca: Vec<usize>,
-    glyf: Vec<u8>,
+    /// The font program, which the fonts of its stream share
+    /// (docs/adr/0057).
+    data: Arc<Vec<u8>>,
+    /// Where the `glyf` table is in `data`.
+    glyf: Range<usize>,
 }
 
 /// A point of a contour, in font units, and whether it is on the curve.
@@ -224,26 +230,41 @@ impl<'a> Tables<'a> {
     }
 
     fn entry_data(&self, entry: &[u8; 16]) -> Result<&'a [u8]> {
+        self.entry_range(entry).map(|range| &self.data[range])
+    }
+
+    /// Where the table of an entry is in the font program.
+    fn entry_range(&self, entry: &[u8; 16]) -> Result<Range<usize>> {
         let offset = u32_at(entry, 8)? as usize;
         let length = u32_at(entry, 12)? as usize;
         self.data
             .get(offset..)
             .and_then(|tail| tail.get(..length))
+            .map(|_| offset..offset + length)
             .ok_or_else(|| (self.malformed)("table past the end"))
     }
 
     fn get(&self, tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
+        Ok(self.range(tag)?.map(|range| &self.data[range]))
+    }
+
+    /// Where a table is in the font program.
+    fn range(&self, tag: &[u8; 4]) -> Result<Option<Range<usize>>> {
         self.entries
             .as_chunks::<16>()
             .0
             .iter()
             .find(|entry| &entry[..4] == tag)
-            .map(|entry| self.entry_data(entry))
+            .map(|entry| self.entry_range(entry))
             .transpose()
     }
 
     fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
-        self.get(tag)?
+        self.required_range(tag).map(|range| &self.data[range])
+    }
+
+    fn required_range(&self, tag: &[u8; 4]) -> Result<Range<usize>> {
+        self.range(tag)?
             .ok_or_else(|| (self.malformed)(&format!("no {} table", String::from_utf8_lossy(tag))))
     }
 }
@@ -266,36 +287,68 @@ pub(super) fn opentype_cff(data: &[u8]) -> Result<&[u8]> {
 }
 
 impl TrueType {
+    #[cfg(test)]
     pub(crate) fn parse_simple_with_names(
         data: &[u8],
         names: &[&[u8]; 256],
     ) -> Result<(Self, [u16; 256])> {
-        let tables = Tables::read(data)?;
-        let font = Self::parse_outlines(&tables)?;
-        let gids = simple_map::gids(&tables, font.glyph_count(), names)?;
+        let font = Self::parse(data)?;
+        let gids = font.simple_gids_with_names(names)?;
         Ok((font, gids))
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_simple_direct(data: &[u8]) -> Result<(Self, [u16; 256])> {
-        let tables = Tables::read(data)?;
-        let font = Self::parse_outlines(&tables)?;
-        let gids = simple_map::direct_gids(&tables)?;
+        let font = Self::parse(data)?;
+        let gids = font.direct_gids()?;
         Ok((font, gids))
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_simple(
         data: &[u8],
         encoding: SimpleEncoding,
     ) -> Result<(Self, [u16; 256])> {
+        let font = Self::parse(data)?;
+        let gids = font.simple_gids(encoding)?;
+        Ok((font, gids))
+    }
+
+    /// The glyph IDs of the codes of a simple font by the names of its
+    /// encoding. The font itself is the same for every encoding, so the
+    /// simple fonts of one stream share it (docs/adr/0057).
+    pub(crate) fn simple_gids_with_names(&self, names: &[&[u8]; 256]) -> Result<[u16; 256]> {
+        simple_map::gids(&Tables::read(&self.data)?, self.glyph_count(), names)
+    }
+
+    /// The glyph IDs of the codes of a symbolic simple font.
+    pub(crate) fn direct_gids(&self) -> Result<[u16; 256]> {
+        simple_map::direct_gids(&Tables::read(&self.data)?)
+    }
+
+    /// The glyph IDs of the codes of a simple font with a named encoding.
+    pub(crate) fn simple_gids(&self, encoding: SimpleEncoding) -> Result<[u16; 256]> {
         let names = std::array::from_fn(|code| encoding.glyph_name(code as u8).as_bytes());
-        Self::parse_simple_with_names(data, &names)
+        self.simple_gids_with_names(&names)
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {
-        Self::parse_outlines(&Tables::read(data)?)
+        Self::parse_shared(Arc::new(data.to_vec()))
     }
 
-    fn parse_outlines(tables: &Tables<'_>) -> Result<Self> {
+    /// Reads a font program without copying it: the font keeps `data`.
+    pub(crate) fn parse_shared(data: Arc<Vec<u8>>) -> Result<Self> {
+        let (units_per_em, loca, glyf) = Self::parse_outlines(&Tables::read(&data)?)?;
+        Ok(TrueType {
+            units_per_em,
+            loca,
+            data,
+            glyf,
+        })
+    }
+
+    /// unitsPerEm, the offsets of the glyphs and the place of `glyf`.
+    fn parse_outlines(tables: &Tables<'_>) -> Result<(u16, Vec<usize>, Range<usize>)> {
         let head = tables.required(b"head")?;
         let units_per_em = u16_at(head, 18)?;
         if units_per_em == 0 {
@@ -317,15 +370,11 @@ impl TrueType {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let glyf = tables.required(b"glyf")?.to_vec();
+        let glyf = tables.required_range(b"glyf")?;
         if loca.windows(2).any(|w| w[0] > w[1]) || loca.last().is_some_and(|&e| e > glyf.len()) {
             return Err(bad("loca"));
         }
-        Ok(TrueType {
-            units_per_em,
-            loca,
-            glyf,
-        })
+        Ok((units_per_em, loca, glyf))
     }
 
     pub fn units_per_em(&self) -> u16 {
@@ -357,7 +406,7 @@ impl TrueType {
         if g >= self.glyph_count() {
             return Err(Error::new(format!("glyph {gid} is not in the font")));
         }
-        let data = &self.glyf[self.loca[g]..self.loca[g + 1]];
+        let data = &self.data[self.glyf.clone()][self.loca[g]..self.loca[g + 1]];
         if data.is_empty() {
             return Ok(Vec::new());
         }
