@@ -1,5 +1,6 @@
-//! An embedded font program is decoded once for each stream, whatever the
-//! number of the fonts that refer to it (docs/adr/0057).
+//! An embedded font program is decoded once for each stream and each kind
+//! of program read from it, whatever the number of the fonts that refer to
+//! it (docs/adr/0057, docs/adr/0060).
 
 use super::{simple_truetype_font, square_font, stream};
 use crate::font::{FontCache, PROGRAM_DECODES};
@@ -26,11 +27,17 @@ impl Builder {
 
     /// A Type 0 font of a TrueType program in the stream `file`.
     fn type0(&mut self, file: usize) -> usize {
+        self.type0_of("/CIDFontType2", "/FontFile2", file)
+    }
+
+    /// A Type 0 font of a CIDFont of the given Subtype, whose descriptor
+    /// refers to the stream `file` by the given key.
+    fn type0_of(&mut self, subtype: &str, key: &str, file: usize) -> usize {
         let descriptor = self.add(format!(
-            "<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 {file} 0 R >>"
+            "<< /Type /FontDescriptor /FontName /X /Flags 4 {key} {file} 0 R >>"
         ));
         let descendant = self.add(format!(
-            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /FontDescriptor {descriptor} 0 R /W [1 [1000]] >>"
+            "<< /Type /Font /Subtype {subtype} /BaseFont /X /FontDescriptor {descriptor} 0 R /W [1 [1000]] >>"
         ));
         self.add(format!(
             "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] >>"
@@ -113,7 +120,7 @@ fn type0_fonts(fonts: usize, files: usize) -> Vec<u8> {
 }
 
 #[test]
-fn adr0057_i4_forty_type0_fonts_of_one_stream_decode_it_once() {
+fn adr0060_i2_forty_type0_fonts_of_one_stream_decode_it_once() {
     let (shared, decoded, loads) = draw(&type0_fonts(40, 1));
     assert_eq!((decoded, loads), (1, 40));
     let (separate, decoded, loads) = draw(&type0_fonts(40, 40));
@@ -125,19 +132,19 @@ fn adr0057_i4_forty_type0_fonts_of_one_stream_decode_it_once() {
 }
 
 #[test]
-fn adr0057_i4_two_type0_fonts_of_two_streams_decode_both() {
+fn adr0060_i2_two_type0_fonts_of_two_streams_decode_both() {
     let (_, decoded, loads) = draw(&type0_fonts(2, 2));
     assert_eq!((decoded, loads), (2, 2));
 }
 
 #[test]
-fn adr0057_i4_one_type0_font_decodes_its_stream_once() {
+fn adr0060_i2_one_type0_font_decodes_its_stream_once() {
     let (_, decoded, loads) = draw(&type0_fonts(1, 1));
     assert_eq!((decoded, loads), (1, 1));
 }
 
 #[test]
-fn adr0057_i4_direct_font_dictionaries_share_the_program_of_the_cache() {
+fn adr0060_i2_direct_font_dictionaries_share_the_program_of_the_cache() {
     let data = type0_fonts(1, 1);
     let doc = Document::parse(&data).unwrap();
     // Object 8 is the Type 0 font dictionary.
@@ -159,7 +166,7 @@ fn adr0057_i4_direct_font_dictionaries_share_the_program_of_the_cache() {
 }
 
 #[test]
-fn adr0057_i4_a_simple_and_a_type0_font_share_a_truetype_stream() {
+fn adr0060_i2_a_simple_and_a_type0_font_share_a_truetype_stream() {
     let pdf = |shared: bool| {
         let mut builder = Builder::new();
         let program = stream("", &simple_truetype_font(1));
@@ -185,7 +192,7 @@ fn adr0057_i4_a_simple_and_a_type0_font_share_a_truetype_stream() {
 }
 
 #[test]
-fn adr0057_i4_simple_fonts_of_different_encodings_share_a_type1c_stream() {
+fn adr0060_i2_simple_fonts_of_different_encodings_share_a_type1c_stream() {
     let pdf = |shared: bool| {
         let mut builder = Builder::new();
         let program = stream("/Subtype /Type1C", &super::type1c::font());
@@ -217,7 +224,7 @@ fn adr0057_i4_simple_fonts_of_different_encodings_share_a_type1c_stream() {
 }
 
 #[test]
-fn adr0057_i4_simple_fonts_share_a_type1_stream() {
+fn adr0060_i2_simple_fonts_share_a_type1_stream() {
     let pdf = |shared: bool| {
         let mut builder = Builder::new();
         // Object 7 of the Type 1 fixture is its FontFile.
@@ -269,7 +276,7 @@ fn load_errors(data: &[u8], fonts: &[usize]) -> (Vec<String>, usize) {
 }
 
 #[test]
-fn adr0057_i4_a_malformed_program_is_the_same_error_for_every_font() {
+fn adr0060_i2_a_malformed_program_is_the_same_error_for_every_font() {
     let pdf = |shared: bool| {
         let mut builder = Builder::new();
         let program = stream("", b"not a font program");
@@ -298,4 +305,182 @@ fn adr0057_a1_forty_type0_fonts_of_a_64_mib_stream_decode_it_once() {
     assert_eq!(decoded, 1);
     assert_eq!(errors.len(), 40);
     assert!(errors.iter().all(|error| *error == errors[0]), "{errors:?}");
+}
+
+/// The reference to the object `num`.
+fn reference(num: usize) -> Object {
+    Object::Ref(Ref {
+        num: u32::try_from(num).unwrap(),
+        generation: 0,
+    })
+}
+
+/// Code `code` shown in each of `fonts` fonts at 4 points, in rows of
+/// eight.
+fn shows(fonts: usize, code: &str) -> String {
+    (0..fonts)
+        .map(|i| {
+            format!(
+                "BT /F{i} 4 Tf 1 0 0 1 {} {} Tm <{code}> Tj ET ",
+                i % 8 * 5,
+                i / 8 * 5
+            )
+        })
+        .collect()
+}
+
+/// The FontFile stream of the Type 1 fixture.
+fn type1_stream() -> Vec<u8> {
+    // Object 7 of the Type 1 fixture is its FontFile.
+    super::type1::objects("", "", false).swap_remove(6)
+}
+
+/// A simple Type 1 font whose descriptor refers to the stream `file` by
+/// the given key.
+fn type1_font(builder: &mut Builder, key: &str, file: usize) -> usize {
+    builder.simple(
+        "/Subtype /Type1 /FirstChar 32 /LastChar 34 /Widths [400 900 0]",
+        &format!("/Flags 4 {key} {file} 0 R /MissingWidth 1200"),
+    )
+}
+
+/// After the cache read the font `font`, whether the decoded bytes of the
+/// stream `file` are still allocated.
+fn decoded_bytes_live(data: &[u8], font: usize, file: usize) -> bool {
+    let doc = Document::parse(data).unwrap();
+    let cache = FontCache::new();
+    let _font = cache.get(&doc, &reference(font)).unwrap();
+    cache.decoded_bytes_live(Ref {
+        num: u32::try_from(file).unwrap(),
+        generation: 0,
+    })
+}
+
+#[test]
+fn adr0060_i1_the_truetype_table_keeps_the_decoded_bytes() {
+    let mut builder = Builder::new();
+    let file = builder.add(stream("", &square_font()));
+    let font = builder.type0(file);
+    let data = builder.finish(&[font], "");
+    assert!(decoded_bytes_live(&data, font, file));
+}
+
+#[test]
+fn adr0060_i1_a_type1c_program_drops_the_decoded_bytes() {
+    let mut builder = Builder::new();
+    let file = builder.add(stream("/Subtype /Type1C", &super::type1c::font()));
+    let font = type1_font(&mut builder, "/FontFile3", file);
+    let data = builder.finish(&[font], "");
+    assert!(!decoded_bytes_live(&data, font, file));
+}
+
+#[test]
+fn adr0060_i1_a_type1_program_drops_the_decoded_bytes() {
+    let mut builder = Builder::new();
+    let file = builder.add(type1_stream());
+    let font = type1_font(&mut builder, "/FontFile", file);
+    let data = builder.finish(&[font], "");
+    assert!(!decoded_bytes_live(&data, font, file));
+}
+
+#[test]
+fn adr0060_i2_forty_type0_fonts_of_one_cff_stream_decode_it_once() {
+    let pdf = |files: usize| {
+        let mut builder = Builder::new();
+        let files: Vec<usize> = (0..files)
+            .map(|_| builder.add(stream("/Subtype /CIDFontType0C", &super::type1c::font())))
+            .collect();
+        let fonts: Vec<usize> = (0..40)
+            .map(|i| builder.type0_of("/CIDFontType0", "/FontFile3", files[i % files.len()]))
+            .collect();
+        builder.finish(&fonts, &shows(fonts.len(), "0001"))
+    };
+    let (shared, decoded, loads) = draw(&pdf(1));
+    assert_eq!((decoded, loads), (1, 40));
+    let (separate, decoded, _) = draw(&pdf(40));
+    assert_eq!(decoded, 40);
+    assert!(shared == separate);
+    assert!(shared.pixels.contains(&0));
+}
+
+#[test]
+fn adr0060_i2_forty_simple_fonts_of_one_type1_stream_decode_it_once() {
+    let pdf = |files: usize| {
+        let mut builder = Builder::new();
+        let files: Vec<usize> = (0..files).map(|_| builder.add(type1_stream())).collect();
+        let fonts: Vec<usize> = (0..40)
+            .map(|i| type1_font(&mut builder, "/FontFile", files[i % files.len()]))
+            .collect();
+        builder.finish(&fonts, &shows(fonts.len(), "22"))
+    };
+    let (shared, decoded, loads) = draw(&pdf(1));
+    assert_eq!((decoded, loads), (1, 40));
+    let (separate, decoded, _) = draw(&pdf(40));
+    assert_eq!(decoded, 40);
+    assert!(shared == separate);
+    assert!(shared.pixels.iter().any(|&p| p < 255));
+}
+
+#[test]
+fn adr0060_i2_an_opentype_stream_read_as_cff_and_type1c_decodes_at_most_twice() {
+    use super::opentype::{CFF, cff_tables, sfnt};
+    let pdf = |shared: bool| {
+        let mut builder = Builder::new();
+        let program = stream(
+            "/Subtype /OpenType",
+            &sfnt(CFF, &cff_tables(&super::type1c::font())),
+        );
+        let first = builder.add(program.clone());
+        let second = if shared { first } else { builder.add(program) };
+        let fonts = vec![
+            builder.type0_of("/CIDFontType0", "/FontFile3", first),
+            type1_font(&mut builder, "/FontFile3", second),
+        ];
+        builder.finish(
+            &fonts,
+            "BT /F0 4 Tf 1 0 0 1 2 2 Tm <0001> Tj /F1 4 Tf 1 0 0 1 12 2 Tm <22> Tj ET",
+        )
+    };
+    let (shared, decoded, loads) = draw(&pdf(true));
+    assert!(decoded <= 2, "{decoded} decodes");
+    assert_eq!(loads, 2);
+    let (separate, decoded, _) = draw(&pdf(false));
+    assert_eq!(decoded, 2);
+    assert!(shared == separate);
+    assert!(shared.pixels.contains(&0));
+}
+
+#[test]
+fn adr0060_i2_an_opentype_stream_read_as_truetype_by_forty_fonts_decodes_once() {
+    use super::opentype::truetype_opentype;
+    let mut builder = Builder::new();
+    let file = builder.add(stream(
+        "/Subtype /OpenType",
+        &truetype_opentype(&simple_truetype_font(1)),
+    ));
+    let fonts: Vec<usize> = (0..40)
+        .map(|i| {
+            if i % 2 == 0 {
+                builder.simple(
+                    "/Subtype /TrueType /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 65 /Widths [1000]",
+                    &format!("/Flags 32 /FontFile3 {file} 0 R"),
+                )
+            } else {
+                builder.type0_of("/CIDFontType2", "/FontFile3", file)
+            }
+        })
+        .collect();
+    let content: String = (0..fonts.len())
+        .map(|i| {
+            format!(
+                "BT /F{i} 4 Tf 1 0 0 1 {} {} Tm <{}> Tj ET ",
+                i % 8 * 5,
+                i / 8 * 5,
+                if i % 2 == 0 { "41" } else { "0001" }
+            )
+        })
+        .collect();
+    let (canvas, decoded, loads) = draw(&builder.finish(&fonts, &content));
+    assert_eq!((decoded, loads), (1, 40));
+    assert!(canvas.pixels.contains(&0));
 }

@@ -7,14 +7,17 @@
 //! allocator counts nothing of the other tests; its tests run one at a
 //! time, so that the peak is the one of the test that reads it.
 
-use shem::font::FontCache;
+use shem::font::{Font, FontCache};
 use shem::image::decode;
-use shem::pdf::Document;
+use shem::pdf::{Document, Object, Ref};
 use shem::png::{crc32, zlib};
 use shem::render::check_page_with;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "common/type1.rs"]
+mod type1;
 
 struct Peak;
 
@@ -76,19 +79,18 @@ fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (out, PEAK.load(Ordering::SeqCst) - base)
 }
 
-/// A PDF of one page whose content is `z`, Flate-compressed.
-fn flate_page_pdf(z: &[u8]) -> Vec<u8> {
-    let mut stream =
-        format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", z.len()).into_bytes();
-    stream.extend_from_slice(z);
-    stream.extend(b"\nendstream");
-    let objects: [Vec<u8>; 4] = [
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
-            .to_vec(),
-        stream,
-    ];
+/// The number of bytes still allocated, beyond those at the start, while
+/// the value that `f` gives is held. The caller holds [`one_at_a_time`].
+fn held_by<T>(f: impl FnOnce() -> T) -> usize {
+    let base = CURRENT.load(Ordering::SeqCst);
+    let out = f();
+    let held = CURRENT.load(Ordering::SeqCst).saturating_sub(base);
+    drop(out);
+    held
+}
+
+/// A PDF of the objects, numbered from 1.
+fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.6\n".to_vec();
     let offsets: Vec<usize> = objects
         .iter()
@@ -114,6 +116,30 @@ fn flate_page_pdf(z: &[u8]) -> Vec<u8> {
         .into_bytes(),
     );
     out
+}
+
+/// A stream object of the given entries and data.
+fn stream_object(entries: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< /Length {} {entries} >>\nstream\n", data.len()).into_bytes();
+    out.extend(data);
+    out.extend(b"\nendstream");
+    out
+}
+
+/// A PDF of one page whose content is `z`, Flate-compressed.
+fn flate_page_pdf(z: &[u8]) -> Vec<u8> {
+    let mut stream =
+        format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", z.len()).into_bytes();
+    stream.extend_from_slice(z);
+    stream.extend(b"\nendstream");
+    let objects: [Vec<u8>; 4] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
+            .to_vec(),
+        stream,
+    ];
+    pdf_of(&objects)
 }
 
 fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
@@ -236,31 +262,7 @@ fn fonts_of_one_program_pdf(fonts: usize, program: &[u8]) -> Vec<u8> {
             b"<< /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 5 0 R >>".to_vec(),
         );
     });
-    let mut out = b"%PDF-1.6\n".to_vec();
-    let offsets: Vec<usize> = objects
-        .iter()
-        .enumerate()
-        .map(|(i, body)| {
-            let at = out.len();
-            out.extend(format!("{} 0 obj\n", i + 1).into_bytes());
-            out.extend(body);
-            out.extend(b"\nendobj\n");
-            at
-        })
-        .collect();
-    let xref = out.len();
-    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
-    offsets
-        .iter()
-        .for_each(|o| out.extend(format!("{o:010} 00000 n \n").into_bytes()));
-    out.extend(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .into_bytes(),
-    );
-    out
+    pdf_of(&objects)
 }
 
 #[test]
@@ -283,5 +285,111 @@ fn adr0057_i5_forty_fonts_of_one_program_allocate_about_as_much_as_one() {
     assert!(
         forty < one + size,
         "{forty} bytes for forty fonts, {one} bytes for one"
+    );
+}
+
+/// A CFF INDEX of short entries.
+fn cff_index(entries: &[&[u8]]) -> Vec<u8> {
+    let mut out = (entries.len() as u16).to_be_bytes().to_vec();
+    out.push(1);
+    out.extend(entries.iter().scan(1u8, |offset, entry| {
+        let at = *offset;
+        *offset += entry.len() as u8;
+        Some(at)
+    }));
+    out.push(1 + entries.iter().map(|entry| entry.len() as u8).sum::<u8>());
+    entries.iter().for_each(|entry| out.extend(*entry));
+    out
+}
+
+/// A Type1C program of two empty glyphs, `.notdef` and `space`, followed
+/// by `padding` bytes that no table refers to.
+fn type1c(padding: usize) -> Vec<u8> {
+    let mut out = vec![1, 0, 4, 1];
+    out.extend(cff_index(&[b"X"]));
+    // The Top DICT INDEX has a five-byte header and two two-byte entries.
+    let charset_at = out.len() + 5 + 4 + 2 + 2;
+    let charset = [0, 0, 1]; // format 0: space
+    let chars_at = charset_at + charset.len();
+    out.extend(cff_index(&[&[
+        139 + charset_at as u8,
+        15,
+        139 + chars_at as u8,
+        17,
+    ]]));
+    out.extend([0, 0]); // empty String INDEX
+    out.extend([0, 0]); // empty Global Subr INDEX
+    out.extend(charset);
+    out.extend(cff_index(&[&[139, 14], &[139, 14]])); // 0 endchar
+    out.extend(vec![0; padding]);
+    out
+}
+
+/// The objects of a PDF whose object 5 is a simple Type 1 font of the
+/// font program in object 7, referred to by `key`.
+fn simple_font_objects(key: &str, program: Vec<u8>) -> Vec<Vec<u8>> {
+    vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream_object("", b"BT /F1 1 Tf (A) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor 6 0 R /FirstChar 32 /LastChar 32 /Widths [500] >>".to_vec(),
+        format!("<< /Type /FontDescriptor /FontName /X /Flags 4 {key} 7 0 R >>").into_bytes(),
+        program,
+    ]
+}
+
+#[test]
+fn adr0060_i3_a1_a_cache_holds_no_decoded_cff_or_type1_program() {
+    let _serial = one_at_a_time();
+    let size: usize = 1 << 20;
+    let (type1, [clear, cipher, trailer]) = type1::program(false, false);
+    let type1_padded = [type1, vec![b'0'; size]].concat();
+    let cases = [
+        (
+            "Type1C",
+            simple_font_objects(
+                "/FontFile3",
+                stream_object("/Subtype /Type1C", &type1c(size)),
+            ),
+        ),
+        (
+            "Type 1",
+            simple_font_objects(
+                "/FontFile",
+                stream_object(
+                    &format!(
+                        "/Length1 {clear} /Length2 {cipher} /Length3 {}",
+                        trailer + size
+                    ),
+                    &type1_padded,
+                ),
+            ),
+        ),
+    ];
+    let font = Object::Ref(Ref {
+        num: 5,
+        generation: 0,
+    });
+    let held: Vec<(&str, usize, usize)> = cases
+        .into_iter()
+        .map(|(name, objects)| {
+            let data = pdf_of(&objects);
+            let cached = held_by(|| {
+                let doc = Document::parse(&data).unwrap();
+                let cache = FontCache::new();
+                cache.get(&doc, &font).unwrap();
+                cache
+            });
+            let alone = held_by(|| {
+                let doc = Document::parse(&data).unwrap();
+                Font::load(&doc, &font).unwrap()
+            });
+            (name, cached, alone)
+        })
+        .collect();
+    assert!(
+        held.iter().all(|&(_, cached, alone)| cached < alone + size),
+        "bytes held by the cache and by the font alone: {held:?}"
     );
 }

@@ -6,9 +6,10 @@ mod encoding;
 pub mod truetype;
 mod type1;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
@@ -303,27 +304,37 @@ fn opentype_error(error: Error) -> Error {
 }
 
 /// What was read from one embedded font stream, for the fonts that refer
-/// to it (docs/adr/0057): its decoded bytes, and the tables of each kind
-/// of program that a font read from them. Each is read at its first use;
-/// an error is kept too.
+/// to it (docs/adr/0057): the tables of each kind of program that a font
+/// read from it, and the check of an OpenType font read as TrueType, for
+/// a simple font and for a CIDFont. Each is read at its first use; an
+/// error is kept too.
+///
+/// The decoded bytes are kept only while something else holds them, as
+/// the TrueType table does: the CFF and Type 1 tables copy what they
+/// need, and their bytes are dropped once read (docs/adr/0060).
 #[derive(Default)]
 struct SharedProgram {
-    data: OnceLock<Result<Arc<Vec<u8>>>>,
+    data: Mutex<Weak<Vec<u8>>>,
     truetype: OnceLock<Result<Arc<TrueType>>>,
+    /// [`opentype_truetype`] for a CIDFont and for a simple font.
+    opentype_truetype: OnceLock<[Result<()>; 2]>,
     cff: OnceLock<Result<Arc<Cff>>>,
     type1c: OnceLock<Result<(Arc<Cff>, Arc<Type1cEncoding>)>>,
     type1: OnceLock<Result<Arc<Type1>>>,
 }
 
 impl SharedProgram {
-    /// The decoded bytes of the stream, decoded once.
+    /// The decoded bytes of the stream: those still held, or decoded
+    /// again.
     fn data(&self, doc: &Document, file: &Stream) -> Result<Arc<Vec<u8>>> {
-        self.data
-            .get_or_init(|| {
-                count_program_decode();
-                doc.stream_data(file).map(Arc::new)
-            })
-            .clone()
+        let mut held = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(data) = held.upgrade() {
+            return Ok(data);
+        }
+        count_program_decode();
+        let data = Arc::new(doc.stream_data(file)?);
+        *held = Arc::downgrade(&data);
+        Ok(data)
     }
 }
 
@@ -494,22 +505,26 @@ impl Font {
         simple: bool,
         programs: &Programs,
     ) -> Result<Arc<TrueType>> {
-        let (program, data) = match font_file(doc, descriptor, "FontFile2", programs)? {
-            Some((Object::Stream(file), program)) => {
-                let data = program.data(doc, &file)?;
-                (program, data)
-            }
+        let ((file, program), opentype) = match font_file(doc, descriptor, "FontFile2", programs)? {
+            Some((Object::Stream(file), program)) => ((file, program), false),
             Some(_) => return Err(Error::new("font program not embedded: no FontFile2")),
-            None => {
-                let ((file, program), _) = Self::fontfile3(doc, descriptor, None, programs)?;
-                let data = program.data(doc, &file)?;
-                opentype_truetype(&data, simple).map_err(opentype_error)?;
-                (program, data)
-            }
+            None => (Self::fontfile3(doc, descriptor, None, programs)?.0, true),
         };
+        // The bytes are decoded at most once in this call, and only for a
+        // cell not yet filled (docs/adr/0060).
+        let held = OnceCell::new();
+        let data = || held.get_or_init(|| program.data(doc, &file)).clone();
+        if opentype {
+            program.opentype_truetype.get_or_init(|| match data() {
+                Ok(data) => [false, true]
+                    .map(|simple| opentype_truetype(&data, simple).map_err(opentype_error)),
+                Err(error) => [Err(error.clone()), Err(error)],
+            })[usize::from(simple)]
+            .clone()?;
+        }
         program
             .truetype
-            .get_or_init(|| TrueType::parse_shared(data).map(Arc::new))
+            .get_or_init(|| data().and_then(TrueType::parse_shared).map(Arc::new))
             .clone()
     }
 
@@ -564,16 +579,20 @@ impl Font {
     ) -> Result<T> {
         let ((file, program), kind) =
             Self::fontfile3(doc, descriptor, Some(legacy_subtype), programs)?;
-        let data = program.data(doc, &file)?;
+        // The bytes are decoded only to fill the cell, and dropped after
+        // (docs/adr/0060).
         shared(&program)
-            .get_or_init(|| match kind {
-                FontFile3Kind::Cff => parse(&data),
-                FontFile3Kind::OpenType => opentype_cff(&data)
-                    .and_then(|cff| {
-                        Cff::check_opentype_header(cff)?;
-                        parse(cff)
-                    })
-                    .map_err(opentype_error),
+            .get_or_init(|| {
+                let data = program.data(doc, &file)?;
+                match kind {
+                    FontFile3Kind::Cff => parse(&data),
+                    FontFile3Kind::OpenType => opentype_cff(&data)
+                        .and_then(|cff| {
+                            Cff::check_opentype_header(cff)?;
+                            parse(cff)
+                        })
+                        .map_err(opentype_error),
+                }
             })
             .clone()
     }
@@ -597,10 +616,16 @@ impl Font {
                     })
             };
             let lengths = [length("Length1")?, length("Length2")?, length("Length3")?];
-            let data = program.data(doc, &file)?;
+            // The bytes are decoded only to fill the cell, and dropped
+            // after (docs/adr/0060).
             let font = program
                 .type1
-                .get_or_init(|| Type1::parse(&data, lengths).map(Arc::new))
+                .get_or_init(|| {
+                    program
+                        .data(doc, &file)
+                        .and_then(|data| Type1::parse(&data, lengths))
+                        .map(Arc::new)
+                })
                 .clone()?;
             let gids = PdfSimpleEncoding::named_glyphs(encoding, font.builtin_gids(), |name| {
                 font.gid_by_name(name)
@@ -991,6 +1016,25 @@ impl FontCache {
     /// How many fonts were read into the cache.
     pub fn loads(&self) -> usize {
         self.loads.load(Ordering::Relaxed)
+    }
+
+    /// Whether the decoded bytes of the font program in the stream
+    /// `stream` are still allocated, for the tests (docs/adr/0060).
+    #[cfg(test)]
+    pub(crate) fn decoded_bytes_live(&self, stream: Ref) -> bool {
+        self.programs
+            .table
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&stream)
+            .is_some_and(|program| {
+                program
+                    .data
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .strong_count()
+                    > 0
+            })
     }
 }
 
