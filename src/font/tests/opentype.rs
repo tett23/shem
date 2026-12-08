@@ -8,9 +8,9 @@ use crate::pdf::Document;
 use crate::render::render_page;
 
 const TRUETYPE: &[u8; 4] = b"\0\x01\0\0";
-const CFF: &[u8; 4] = b"OTTO";
+pub(super) const CFF: &[u8; 4] = b"OTTO";
 
-fn sfnt(version: &[u8; 4], tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+pub(super) fn sfnt(version: &[u8; 4], tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut bytes = version.to_vec();
     bytes.extend((tables.len() as u16).to_be_bytes());
     bytes.extend([0; 6]);
@@ -62,7 +62,7 @@ fn stream_body(object: &[u8]) -> &[u8] {
     &object[start..object.len() - b"\nendstream".len()]
 }
 
-fn truetype_opentype(program: &[u8]) -> Vec<u8> {
+pub(super) fn truetype_opentype(program: &[u8]) -> Vec<u8> {
     let mut tables = truetype_tables(program);
     let mut hhea = [0; 36];
     hhea[..4].copy_from_slice(TRUETYPE);
@@ -301,7 +301,7 @@ fn adr0055_i1_a1_cid_truetype_preserves_the_gid_map_and_pdf_metrics() {
     );
 }
 
-fn cff_tables(cff: &[u8]) -> [(&[u8; 4], &[u8]); 2] {
+pub(super) fn cff_tables(cff: &[u8]) -> [(&[u8; 4], &[u8]); 2] {
     [(b"cmap", &[0; 4]), (b"CFF ", cff)]
 }
 

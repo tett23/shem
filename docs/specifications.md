@@ -233,9 +233,11 @@ CTM が特異なら資源を検査して描画を省く。
 
 フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
 
-埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で一度だけ伸長して読む。
-同じストリームを参照するフォントは、伸長したバイト列と、そこから読んだ表を共有する。
-共有するかどうかで、出力は変わらない（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
+埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で、プログラムの種類（TrueType、CFF、Type1C、Type 1）ごとに、多くとも一度伸長して読む。
+同じストリームを参照するフォントは、そこから読んだ表を共有する。
+TrueType の表は、伸長したバイト列をそのまま持つ。
+CFF、Type1C、Type 1 の表は、要るものを写して持ち、伸長したバイト列は表を読み終えた後に捨てる。
+共有するかどうかで、出力は変わらない（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)、[ADR 0060](adr/0060-keep-shared-font-programs-within-their-former-memory.md)）。
 
 ### Type 0 フォント
 
