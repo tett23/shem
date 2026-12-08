@@ -1,6 +1,6 @@
 # ADR 0056: CI の待ち時間を 300 秒に抑える
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A1 の計測のウィンドウ","by":["docs/adr/0059-measure-the-ci-budget-after-its-implementation.md"],"kind":"supplement"}]
 
 ## 文脈
 
