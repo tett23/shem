@@ -4,6 +4,8 @@
 use super::*;
 use crate::fixed::Fixed;
 
+mod adr0061;
+
 #[test]
 fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
     use crate::error::UnsupportedFeature::{CcittFax, Jbig2, Jpx};
@@ -241,12 +243,7 @@ fn the_mapping_refuses_entries_beyond_2_57() {
 
 fn picture_of(bytes: usize) -> Picture {
     // Zeroed memory that the test never touches, so it costs no pages.
-    Picture {
-        width: bytes / 3,
-        height: 1,
-        rgb: vec![0; bytes],
-        mask: None,
-    }
+    Picture::new(bytes / 3, 1, vec![0; bytes], None)
 }
 
 #[test]
