@@ -1,6 +1,6 @@
 # ADR 0005: 色の空間と、CMYK から RGB への変換
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0038-draw-pdf-path-aliases-and-device-colors.md"],"part":"演算子（cs の Device の名前のエラー）"}]
 
 ## 文脈
 

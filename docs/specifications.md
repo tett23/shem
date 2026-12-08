@@ -450,7 +450,7 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 - 内容のストリームの字句のキーワードと、`#` のない名前は、元のバイト列のスライスとして扱う。演算子 `cs`、`Tf`、`Do` の名前も、内容のバイト列を借りる。
 - `shem render` の PPM は、画素を間に別の `Vec` を作らずにファイルへ書く。
 - 結合テスト `tests/allocations.rs` が、同じグリフの 101 個と 1 個の割り当ての差がグリフあたり 4 回以下であることと、長方形、線分、曲線の数に比例しないことを確かめる。
-- 結合テスト `tests/kanikosen.rs` が、Golem の kanikosen の fixture のすべてのページを 72 dpi と 150 dpi で描き、PNG と PPM のバイト列が v0.1.0-rc2 と同じであることを確かめる。
+- 結合テスト `tests/golden.rs` が（比べる手順は `tests/common/images.rs`、[ADR 0058](adr/0058-record-later-changes-and-number-acceptance-tests.md)）、Golem の kanikosen の fixture のすべてのページを 72 dpi と 150 dpi で描き、PNG と PPM のバイト列が v0.1.0-rc2 と同じであることを確かめる。
 - 速さは、手動で起動するワークフロー Benchmark（`.github/workflows/benchmark.yml`）で、x86-64 の musl のビルドを ubuntu-24.04 で測る。
 
 その後、残った割り当てと、スレッドの数によらない CPU の時間を減らした（[ADR 0014](adr/0014-thread-workspaces-and-faster-check-and-fill.md)）。どれも出力のバイト列とエラーを変えない。
@@ -538,10 +538,10 @@ ADR の検査には adr-guard の v0.13.1 を使う（[ADR 0017](adr/0017-update
 PNG と Wasm の検査は、同じ CI がビルドした Linux x86-64 のネイティブバイナリを共用する。
 
 プルリクエストの CI は、開始待ちを含め、ワークフローの作成から最後の必須チェックの完了までを測る。
-取り消された試行を除き、作成時刻が新しい順に初回試行を 20 件取る。
+取り消された試行を除き、作成時刻が 2026-12-06T02:54:33Z（実装を main に入れたマージの時刻）以降の初回試行を、作成時刻が新しい順に 20 件取る。
 上限は、その第 95 百分位で 300 秒とする。
 時刻がそろう試行が 20 件に満たない場合は参考値を報告する。
-計測と報告はマージの必須チェックに加えない（[予算の一覧](budgets.md)、[ADR 0056](adr/0056-budget-ci-latency.md)）。
+計測と報告はマージの必須チェックに加えない（[予算の一覧](budgets.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 
 ## 破棄した ADR
 

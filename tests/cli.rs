@@ -1673,3 +1673,149 @@ fn adr0057_i3_a1_too_many_xref_entries_stop_before_writing() {
         assert!(!out.exists());
     });
 }
+
+/// Appends an update to a PDF: each object is replaced by a body, or
+/// deleted when it has none (docs/adr/0036).
+fn incremental_update(base: &[u8], changes: &[(u32, Option<&str>)], size: u32) -> Vec<u8> {
+    let start = base.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;
+    let previous: usize = std::str::from_utf8(&base[start..])
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut out = base.to_vec();
+    let entries: Vec<String> = changes
+        .iter()
+        .map(|&(number, body)| match body {
+            Some(body) => {
+                let at = out.len();
+                out.extend(format!("{number} 0 obj\n{body}\nendobj\n").into_bytes());
+                format!("{number} 1\n{at:010} 00000 n \n")
+            }
+            None => format!("{number} 1\n0000000000 00001 f \n"),
+        })
+        .collect();
+    let xref = out.len();
+    out.extend(
+        format!(
+            "xref\n{}trailer\n<< /Size {size} /Root 1 0 R /Prev {previous} >>\nstartxref\n{xref}\n%%EOF\n",
+            entries.concat()
+        )
+        .into_bytes(),
+    );
+    out
+}
+
+fn stream_object(dict: &str, content: &str) -> String {
+    format!(
+        "<< {dict} /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+/// Two pages; the second draws the Form 7.
+fn two_pages_with_a_form(form: &str) -> Vec<u8> {
+    pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>"
+            .into(),
+        stream_object("", "0 0 10 10 re f"),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
+         /Resources << /XObject << /X1 7 0 R >> >> /Contents 6 0 R >>"
+            .into(),
+        stream_object("", "/X1 Do"),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>",
+            form,
+        ),
+    ])
+}
+
+#[test]
+fn adr0036_a2_an_update_draws_the_latest_pages_and_a_broken_later_page_writes_nothing() {
+    let dir = scratch("incremental-update");
+    let base = two_pages_with_a_form("0 0 5 5 re f");
+    let red = stream_object("", "1 0 0 rg 0 0 10 10 re f");
+    // Page 1 gets a new content, and page 2 is deleted from the tree.
+    let latest = incremental_update(
+        &base,
+        &[
+            (2, Some("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (4, Some(&red)),
+            (5, None),
+        ],
+        8,
+    );
+    let input = write_pdf(&dir, "latest.pdf", &latest);
+    let out = dir.join("latest");
+    let (code, _, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    let fresh = write_pdf(
+        &dir,
+        "fresh.pdf",
+        &pdf(&["1 0 0 rg 0 0 10 10 re f"], "0 0 10 10"),
+    );
+    let expected = dir.join("fresh");
+    assert_eq!(shem(&["render", &fresh, expected.to_str().unwrap()]).0, 0);
+    assert_eq!(files(&out).len(), 1);
+    assert_eq!(contents(&out), contents(&expected));
+
+    // Page 1 is drawn as before, but the Form of page 2 is deleted.
+    let broken = incremental_update(&base, &[(4, Some(&red)), (7, None)], 8);
+    let input = write_pdf(&dir, "broken.pdf", &broken);
+    let out = dir.join("broken");
+    let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with(&format!("shem: {input}: page 2: ")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("not a stream"), "{stderr}");
+    assert!(files(&out).is_empty());
+}
+
+#[test]
+fn adr0037_a2_errors_of_marks_and_known_operators_on_a_later_page_write_nothing() {
+    let dir = scratch("later-marks");
+    [
+        (
+            pdf(&["0 0 1 1 re f", "/P BMC 0 0 1 1 re f"], "0 0 10 10"),
+            "page 2: offset ",
+            "not closed at the end of the content",
+        ),
+        (
+            pdf(&["0 0 1 1 re f", "BX /GS gs EX"], "0 0 10 10"),
+            "page 2: offset 7: ",
+            "unsupported operator gs",
+        ),
+        (
+            two_pages_with_a_form("BX /P BMC EX EMC"),
+            "page 2: object 7: offset ",
+            "EX",
+        ),
+        (
+            two_pages_with_a_form("BX /GS gs EX"),
+            "page 2: object 7: offset 7: ",
+            "unsupported operator gs",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    .for_each(|(i, (data, place, message))| {
+        let input = write_pdf(&dir, &format!("bad-{i}.pdf"), data);
+        let out = dir.join(format!("out-{i}"));
+        let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
+        assert_eq!(code, 1, "{i}");
+        assert_eq!(stdout, "");
+        assert!(
+            stderr.starts_with(&format!("shem: {input}: {place}")),
+            "{i}: {stderr}"
+        );
+        assert!(stderr.contains(message), "{i}: {stderr}");
+        assert!(files(&out).is_empty(), "{i}");
+    });
+}

@@ -1,6 +1,6 @@
 # ADR 0028: 画像と図版の ADR が決めていなかった細部
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"線（2 Tr の字の角を保たない CTM でのエラー）"}]
 
 ## 文脈
 

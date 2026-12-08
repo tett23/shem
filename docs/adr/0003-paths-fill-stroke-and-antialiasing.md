@@ -1,6 +1,6 @@
 # ADR 0003: パスの変換、塗り、線、アンチエイリアス
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0027-images-and-figures.md"],"part":"線（角を保たない CTM の線のエラー）"}]
 
 ## 文脈
 
