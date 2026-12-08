@@ -19,7 +19,7 @@ PDFs written by Golem, for the tests of the subset of PDF that shem reads
 
 Two lists record what shem read and wrote before the changes of docs/adr/0013:
 
-- `kanikosen.sha256`: the SHA-256 of every file of `shem render --dpi <72|150> --format <png|ppm>` of `kanikosen.pdf`, made with v0.1.0-rc2. `tests/kanikosen.rs` checks it.
+- `kanikosen.sha256`: the SHA-256 of every file of `shem render --dpi <72|150> --format <png|ppm>` of `kanikosen.pdf`, made with v0.1.0-rc2. `tests/golden.rs` checks it.
 - `operators.sha256`: the SHA-256 of the `Debug` form of the operators of every page of every PDF here. `tests/golem_fixtures.rs` checks it.
 
 Two more record the images and figures of docs/adr/0027:
@@ -27,6 +27,9 @@ Two more record the images and figures of docs/adr/0027:
 - `complex-horizontal.sha256` and `complex-vertical.sha256`: the SHA-256 of every file of `shem render --dpi <72|150|300> --format <png|ppm>` of the two books. `tests/golden.rs` checks them.
 
 To write them again after an intended change, run the tests with `SHEM_UPDATE_GOLDEN=1`.
+The comparisons of the goldens and of the lists of images are the functions
+of `tests/common/images.rs`, which one test of `tests/golden.rs` calls
+(docs/adr/0058).
 
 They were made by `make.sh` with Golem at commit
 `1254092a2ed5a7fd29bb6f1affb53806cf76c694` (`golem 0.1.0-rc3`), the commit
@@ -60,6 +63,28 @@ The PDFs embed subsets of these fonts, all under the SIL Open Font License
 
 - Noto Serif JP (Golem's `modules/golem-driver/test/fixtures/kanikosen/fonts/`): `LICENSE-NotoSerifJP.txt`
 - Source Sans Pro and Source Serif (variable), from the test data of HarfBuzz 14.6.0 (Golem's `modules/golem-font/test/fonts/`): `OFL-SourceSansPro-SourceSerif.txt`
+
+## opentype/
+
+One-page PDFs whose fonts are OpenType in `FontFile3` (docs/adr/0055), for
+the test of `wasm/test.ts` that compares the pixels of the Wasm module with
+those of the native shem (docs/adr/0058):
+
+| File | Contents |
+|---|---|
+| `truetype.pdf` | a simple TrueType font whose OpenType has TrueType outlines |
+| `cff.pdf` | a simple Type 1 font whose OpenType has CFF 1 outlines |
+
+The fonts are the small synthetic fonts that the unit tests of
+`src/font/tests/opentype.rs` build. The test
+`the_opentype_fixtures_are_the_bytes_of_their_builders` there checks that
+the files are the bytes that the builders write. To write them again, run
+
+```sh
+SHEM_UPDATE_GOLDEN=1 cargo test --lib the_opentype_fixtures_are_the_bytes_of_their_builders
+```
+
+Running it twice gives the same bytes.
 
 ## flate/
 

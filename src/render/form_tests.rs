@@ -502,6 +502,23 @@ fn adr0038_a1_form_inherits_flatness_and_draws_short_forms_and_device_colors() {
     assert_eq!(in_form, in_page);
 }
 
+#[test]
+fn adr0037_a1_marks_and_compatibility_sections_keep_the_pixels() {
+    let forms = |content| [form(&format!("/BBox [0 0 20 20] {NO_RESOURCES}"), content)];
+    let page = "1 0 0 rg 2 2 6 6 re f /X1 Do BT ET";
+    let shape = "0 0 1 rg 10 10 5 5 re f";
+    let marked_page = "/P BMC 1 0 0 rg EMC /P << /MCID 0 >> BDC 2 2 6 6 re f EMC \
+                       /P MP BX /X1 Do 1 /X Unknown EX BT /P BMC /P MP EMC ET";
+    let marked_shape = "/Q << >> DP /P BMC 0 0 1 rg BX 1 /X Unknown EX 10 10 5 5 re f EMC";
+    let expected = draw("0 0 20 20", page, &forms(shape));
+    assert_eq!(
+        draw("0 0 20 20", marked_page, &forms(marked_shape)),
+        expected
+    );
+    assert_eq!(expected.pixel(4, 14), [255, 0, 0]);
+    assert_eq!(expected.pixel(12, 7), [0, 0, 255]);
+}
+
 /// Builds one page with two distinct fonts and two Forms. Page /F draws
 /// a square; Form-local /F can select the narrower /N font instead.
 fn form_text_pdf(

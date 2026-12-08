@@ -1,6 +1,6 @@
 # ADR 0058: 後の ADR による変更の記録と、受けいれ条件のテストの番号
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

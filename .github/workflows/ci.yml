@@ -234,15 +234,18 @@ jobs:
         with:
           deno-version: v2.9.7
       - run: sh scripts/ci/build-wasm.sh "$RUNNER_TEMP/shem.wasm"
-      - name: Render kanikosen natively
+      - name: Render kanikosen and the OpenType fixtures natively
         run: |
           chmod +x "$RUNNER_TEMP/native-release/shem"
           "$RUNNER_TEMP/native-release/shem" render --dpi 144 --format ppm tests/fixtures/golem/kanikosen.pdf "$RUNNER_TEMP/ppm"
+          for name in truetype cff; do
+            "$RUNNER_TEMP/native-release/shem" render --dpi 144 --format ppm "tests/fixtures/opentype/$name.pdf" "$RUNNER_TEMP/opentype/$name"
+          done
       - run: deno fmt --check wasm/
       - run: deno lint wasm/
       - run: deno check wasm/test.ts
       - name: Test the module
-        run: SHEM_WASM="$RUNNER_TEMP/shem.wasm" SHEM_PPM="$RUNNER_TEMP/ppm" deno test --allow-read --allow-env wasm/test.ts
+        run: SHEM_WASM="$RUNNER_TEMP/shem.wasm" SHEM_PPM="$RUNNER_TEMP/ppm" SHEM_OPENTYPE_PPM="$RUNNER_TEMP/opentype" deno test --allow-read --allow-env wasm/test.ts
 
   # Check PNG structure and compare its decoded pixels with PPM (docs/adr/0007).
   png:

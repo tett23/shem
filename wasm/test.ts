@@ -1,14 +1,18 @@
 // The wasm module of shem, loaded as the browser loads it (docs/adr/0018).
 //
-//   SHEM_WASM=<shem.wasm> SHEM_PPM=<directory> deno test --allow-read --allow-env wasm/test.ts
+//   SHEM_WASM=<shem.wasm> SHEM_PPM=<directory> SHEM_OPENTYPE_PPM=<directory> deno test --allow-read --allow-env wasm/test.ts
 //
 // SHEM_PPM holds the pages of kanikosen that the native shem wrote with
-// `shem render --dpi 144 --format ppm`.
+// `shem render --dpi 144 --format ppm`. SHEM_OPENTYPE_PPM holds the
+// native renderings of the PDFs of tests/fixtures/opentype, written the same
+// way, each in a directory of its name (docs/adr/0058); the test of
+// docs/adr/0055 A2 fails without it.
 
 const root = new URL("..", import.meta.url).pathname;
 const wasmPath = Deno.env.get("SHEM_WASM") ??
   `${root}target/wasm32-unknown-unknown/release/shem.wasm`;
 const ppmDir = Deno.env.get("SHEM_PPM") ?? "";
+const opentypeDir = Deno.env.get("SHEM_OPENTYPE_PPM") ?? "";
 const kanikosen = `${root}tests/fixtures/golem/kanikosen.pdf`;
 
 type Exports = {
@@ -126,6 +130,41 @@ Deno.test("ADR 0046 A1: predefined and embedded CMaps paint the same pixels", as
     }
   } finally {
     ex.shem_close(doc);
+  }
+});
+
+Deno.test("ADR 0055 A2: OpenType fonts paint the native pixels", async () => {
+  // SHEM_OPENTYPE_PPM holds `shem render --dpi 144 --format ppm` of each
+  // fixture in a directory of its name.
+  assert(opentypeDir !== "", "SHEM_OPENTYPE_PPM is not set");
+  for (const name of ["truetype", "cff"]) {
+    const ex = await instance();
+    const pdf = await Deno.readFile(
+      `${root}tests/fixtures/opentype/${name}.pdf`,
+    );
+    const doc = open(ex, pdf, 144);
+    assert(doc >= 1, `${name}: ${error(ex)}`);
+    try {
+      assert(ex.shem_page_count(doc) === 1, `${name}: page count`);
+      assert(ex.shem_render(doc, 0) === 1, `${name}: ${error(ex)}`);
+      const { width, height, rgba } = image(ex, doc);
+      assert(width === 80 && height === 80, `${name}: ${width} × ${height}`);
+      const rgb = ppmPixels(
+        await Deno.readFile(`${opentypeDir}/${name}/page-0001.ppm`),
+      );
+      assert(rgb.length * 4 === rgba.length * 3, `${name}: length`);
+      assert(rgb.some((v) => v === 0), `${name}: the text must be painted`);
+      for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+        if (
+          rgba[i] !== rgb[j] || rgba[i + 1] !== rgb[j + 1] ||
+          rgba[i + 2] !== rgb[j + 2] || rgba[i + 3] !== 255
+        ) {
+          throw new Error(`${name}: pixel ${i / 4} differs`);
+        }
+      }
+    } finally {
+      ex.shem_close(doc);
+    }
   }
 });
 
