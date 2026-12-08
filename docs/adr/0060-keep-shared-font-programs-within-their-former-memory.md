@@ -1,6 +1,6 @@
 # ADR 0060: 共有するフォントのプログラムのメモリを、共有の前より大きくしない
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0057: 色空間の辞書、幅の範囲、xref のエントリ、フォントのプログラムの仕事を抑える
 
-Status: accepted
+Status: superseded [{"part":"トレードオフの三つ目の項目","by":["docs/adr/0060-keep-shared-font-programs-within-their-former-memory.md"],"kind":"replace"},{"part":"不変条件 I4","by":["docs/adr/0060-keep-shared-font-programs-within-their-former-memory.md"],"kind":"replace"}]
 
 ## 文脈
 
