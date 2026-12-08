@@ -302,7 +302,7 @@ fn adr0038_i3_flatness_zero_and_restored_are_default() {
 }
 
 #[test]
-fn adr0038_i4_affine_hairline_matches_device_space_stroke() {
+fn adr0038_i4_a2_affine_hairline_matches_device_space_stroke() {
     for (line, reference) in [
         (
             "2 0 0 1 0 0 cm 0 w 2 4.5 m 12 4.5 l S",
@@ -315,6 +315,10 @@ fn adr0038_i4_affine_hairline_matches_device_space_stroke() {
         (
             "2 0 0 1 0 0 cm 0 w [3 2] 1 d 2 4.5 m 12 4.5 l S",
             "0 w 4 4.5 m 8 4.5 l 12 4.5 m 18 4.5 l 22 4.5 m 24 4.5 l S",
+        ),
+        (
+            "1 .5 0 1 0 0 cm 0 w [3 2] 1 d 2 4.5 m 12 4.5 l S",
+            "0 w 2 5.5 m 4 6.5 l 6 7.5 m 9 9 l 11 10 m 12 10.5 l S",
         ),
     ] {
         assert_eq!(render("0 0 30 20", line), render("0 0 30 20", reference));

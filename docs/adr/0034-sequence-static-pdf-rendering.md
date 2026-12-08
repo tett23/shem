@@ -1,6 +1,6 @@
 # ADR 0034: 静的な PDF 描画の実装順
 
-Status: superseded [{"by":["docs/adr/0042-mark-dynamic-annotation-regions.md"],"part":"動的な注釈5種類の保存済み外観に対する代替表示の優先"}]
+Status: superseded [{"by":["docs/adr/0042-mark-dynamic-annotation-regions.md"],"part":"動的な注釈5種類の保存済み外観に対する代替表示の優先"},{"by":[],"kind":"note","note":"I1、I2、A1 は提案のレビューで、I3 と A2 は各段の実装用 ADR のテストで確かめる（[ADR 0058](0058-record-later-changes-and-number-acceptance-tests.md)）","part":"不変条件と受けいれ条件"}]
 
 ## 文脈
 

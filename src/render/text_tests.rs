@@ -15,7 +15,7 @@ fn draw(doc: &Document, text: &str) -> Result<Canvas> {
 }
 
 #[test]
-fn adr0040_i1_positioning_uses_separate_line_and_glyph_positions() {
+fn adr0040_i1_a1_positioning_uses_separate_line_and_glyph_positions() {
     let doc = sample(b"1.7");
     let initial = "BT /F1 20 Tf 1 0 0 1 20 70 Tm ";
     let placed = "1 0 0 1 20 70 Tm <73ed> Tj 1 0 0 1 25 50 Tm <73ed> Tj \
@@ -155,4 +155,18 @@ fn adr0040_i2_affine_glyphs_do_not_become_part_of_the_page_path() {
             assert_eq!(glyph.pixel(x, y), with_path.pixel(x, y), "at ({x}, {y})");
         }
     }
+}
+
+#[test]
+fn adr0058_i2_a_wide_text_stroke_under_a_skew_is_drawn() {
+    let doc = sample(b"1.7");
+    let glyph = "1 0 0.5 1 0 0 cm 1 w 1 0 0 RG BT /F2 20 Tf 1 0 0 1 20 50 Tm";
+    let stroked = draw(&doc, &format!("{glyph} 2 Tr <0005> Tj ET")).unwrap();
+    let filled = draw(&doc, &format!("{glyph} 0 Tr <0005> Tj ET")).unwrap();
+    let white = [255, 255, 255];
+    let outside = (0..stroked.height)
+        .flat_map(|y| (0..stroked.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| filled.pixel(x, y) == white && stroked.pixel(x, y) != white)
+        .count();
+    assert!(outside > 0, "no stroke pixels outside the glyph");
 }

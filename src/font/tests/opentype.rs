@@ -332,6 +332,47 @@ fn adr0055_i1_a1_simple_cff_preserves_differences_and_monochrome_outlines() {
     compare_page_and_form(&legacy, &open, expected);
 }
 
+/// The PDFs of tests/fixtures/opentype, which the Wasm module draws as the
+/// native shem does (docs/adr/0055 A2, docs/adr/0058): the simple TrueType
+/// and the simple CFF of the tests above, each with the OpenType font in
+/// `FontFile3`. With SHEM_UPDATE_GOLDEN, the test writes them again.
+#[test]
+fn the_opentype_fixtures_are_the_bytes_of_their_builders() {
+    let legacy = symbol_objects();
+    let mut truetype = legacy.clone();
+    truetype[6] = SYMBOL_DESCRIPTOR.to_vec();
+    truetype[7] = stream(
+        "/Subtype /OpenType",
+        &truetype_opentype(stream_body(&legacy[7])),
+    );
+    let legacy = type1c::objects(
+        "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [32 /A /Special] >>",
+        "",
+        SYMBOL_TEXT,
+    );
+    let mut cff = legacy.clone();
+    cff[6] = stream(
+        "/Subtype /OpenType",
+        &sfnt(CFF, &cff_tables(stream_body(&legacy[6]))),
+    );
+    for (name, objects) in [("truetype", truetype), ("cff", cff)] {
+        assert!(
+            draw_objects(&objects).unwrap().pixels.contains(&0),
+            "{name}"
+        );
+        let path = format!(
+            "{}/tests/fixtures/opentype/{name}.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = build_pdf_bytes(&objects, "");
+        if std::env::var_os("SHEM_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &bytes).unwrap();
+        } else {
+            assert!(std::fs::read(&path).unwrap() == bytes, "{path} differs");
+        }
+    }
+}
+
 fn cid_cff() -> Vec<u8> {
     let name = type1c::index(&[b"X"]);
     let strings = type1c::index(&[b"Adobe", b"Identity"]);
