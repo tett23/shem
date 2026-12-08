@@ -1,6 +1,6 @@
 # ADR 0029: 画像の XObject と Form の、ADR が決めていなかった細部
 
-Status: superseded [{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form の中の BT とそのエラー"}]
+Status: superseded [{"by":["docs/adr/0041-render-text-in-form-xobjects.md"],"part":"Form の中の BT とそのエラー"},{"part":"透明な標本の補間","by":["docs/adr/0061-interpolate-image-colors-weighted-by-opacity.md"],"kind":"replace"},{"part":"実装しないことの乗算済みの値での補間","by":["docs/adr/0061-interpolate-image-colors-weighted-by-opacity.md"],"kind":"replace"},{"part":"トレードオフの透明な標本の色のにじみ","by":["docs/adr/0061-interpolate-image-colors-weighted-by-opacity.md"],"kind":"replace"}]
 
 ## 文脈
 

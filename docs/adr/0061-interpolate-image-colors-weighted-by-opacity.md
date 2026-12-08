@@ -1,6 +1,6 @@
 # ADR 0061: 画像の色を、不透明度で重みを付けて補間する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
