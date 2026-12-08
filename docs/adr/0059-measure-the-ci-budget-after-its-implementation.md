@@ -1,6 +1,6 @@
 # ADR 0059: CI の 300 秒の予算を、実装の後の試行で測る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
