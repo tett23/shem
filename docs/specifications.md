@@ -21,7 +21,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -34,6 +34,7 @@ shem --help
 - `--pages`：`3`、`2-5`、`1,3,5-7` の形で、1 から数える。既定はすべてのページ。重なりは一つにまとめる。形が誤っていれば使い方の誤り、ページの数を超えればエラーとする。
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+- `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
@@ -82,6 +83,7 @@ shem --help
 - `shem::raster::Canvas::fill` は、パスの覆いを `Vec` に集めずに、掃きながら画像に重ねる。結果は、`coverage` を `Canvas::paint` したものと同じである（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
 - `shem::error::Error` は、場所（ページ、オブジェクト、位置）と文を `Box` の中に持ち、`page()`、`object()`、`offset()`、`message()` で読む（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。
 - `render_page` と `check_page` は、一つのページのための `Session` で描く。
+- `Document::parse_with_password(data, password)` は、暗号化した PDF をパスワードで開く。`Document::parse(data)` は、空のパスワードで開くのと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
 ## wasm のモジュール
@@ -96,13 +98,14 @@ shem --help
 | `shem_alloc` | `len` | ポインタ、確保できなければ 0 | `len` バイトの入力の場所を確保して、0 で埋める |
 | `shem_free` | `ptr` | なし | `shem_alloc` の場所を解放する |
 | `shem_open` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 入力の最初の `len` バイトを PDF として読み、ページの木と内容を読む |
+| `shem_open_with_password` | `ptr`、`len`、`dpi`、`password_ptr`、`password_len` | `shem_open` と同じ | `password_ptr` の入力の最初の `password_len` バイトを UTF-8 のパスワードとして、暗号化した PDF を開く。`shem_open` は空のパスワードと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)） |
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
 | `shem_close` | `doc` | なし | 文書と画像を解放する |
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの文の先頭のポインタと、バイト数 | UTF-8 |
 
-- 入力は、`shem_alloc` の返したポインタで探す。確保していないポインタか、確保した長さを超える長さなら、`shem_open` は失敗する。`shem_open` は入力を写して持つので、開いた後に `shem_free` してよい。
+- 入力は、`shem_alloc` の返したポインタで探す。確保していないポインタか、確保した長さを超える長さなら、`shem_open` は失敗する。パスワードの入力も同じで、UTF-8 でなければ `shem_open_with_password` は `the password is not UTF-8` で失敗する。`shem_open` は入力を写して持つので、開いた後に `shem_free` してよい。
 - `shem_alloc` は、`len` バイトを確保できなければトラップせずに 0 を返し、エラーの文を `cannot allocate <len> bytes` にする。確保した場所のポインタは 0 にならない（[ADR 0021](adr/0021-limits-on-hostile-input.md)）。
 - 画像の RGBA は、描いた RGB に不透明度 255 を足したもので、行は上から、画素は左からの順に並ぶ。画像は、同じ文書の次の `shem_render` か `shem_close` まで有効である。
 - `shem_render` は、描くページだけを検査して描く。`shem render` のように、すべてのページを先に検査することはしない。フォントは、文書ごとにページの間で使い回す。
@@ -120,7 +123,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 - 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - PDF の有効な版は、ヘッダーの版番号とカタログの `Version` の大きいほうとする。カタログに指定がなければ、ヘッダーの版を使う。版の各成分は符号なし 16 ビット整数で、不正な版番号はエラーにする。`Document::version()` はこの版を整数の組で返す（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
-- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。循環と `Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。文書を読む時点で見つかる参照位置の不整合は、エラーにせず、[相互参照の表の再構築](#相互参照の表の再構築)で表を作りなおす。描画の途中で見つかる参照位置の不整合はエラーにする（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
+- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。循環はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。trailer の `Encrypt` は、[暗号化](#暗号化)の節の決まりで読む（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。文書を読む時点で見つかる参照位置の不整合は、エラーにせず、[相互参照の表の再構築](#相互参照の表の再構築)で表を作りなおす。描画の途中で見つかる参照位置の不整合はエラーにする（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
 
 #### 相互参照の表の再構築
@@ -132,7 +135,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - trailer に `Root` が無い。
 - 型 1 の項目の位置が、その項目の番号と世代の `<番号> <世代> obj` のトークンの並びを指さない。各項目の位置のトークンを三つだけ読む。
 
-これらのほかの誤り（表の行の形の誤り、`XRefStm` の位置の誤り、循環、`Encrypt` など）は、今のとおりエラーにする。
+これらのほかの誤り（表の行の形の誤り、`XRefStm` の位置の誤り、循環など）は、今のとおりエラーにする。
 
 - ファイルの先頭から末尾まで一度だけ走査し、トークンの頭にある `<番号> <世代> obj` をオブジェクトの位置として集める。文字列とストリームの中身は字句の解析で読み飛ばす。ストリームの長さは、`Length` が直接の整数でファイルの中に収まればそれを使い、そうでなければ次の `endstream` までとする。走査の中では参照を引かない。
 - 同じ番号が二つ以上あれば、位置がファイルの後ろにあるものを使う。
@@ -149,9 +152,22 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 
+### 暗号化
+
+trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンドラーで復号して読む（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+
+- `Filter` が `Standard` で、`V` と `R` の組が 1 か 2 と 2 か 3（RC4、鍵は 40〜128 ビット）、4 と 4（暗号フィルタの `V2` の RC4 と `AESV2` の AES-128）、5 と 5 か 6（`AESV3` の AES-256）のものを読む。`Standard` 以外のハンドラーは `unsupported Encrypt Filter <名前>`、知らない `V` は `unsupported Encrypt V <値>`、`V` に合わない `R` は `unsupported Encrypt R <値>` のエラーにする。
+- `V` 4 と 5 の暗号フィルタは、`StmF`、`StrF`、`EFF` の名前で `CF` から引く。`Identity` と `CFM` の `None` は暗号化なしとする。フィルタの先頭の `Crypt` は、`DecodeParms` の `Name`（既定は `Identity`）の暗号フィルタでそのストリームを復号し、展開では何もしない。
+- 文字列とストリームを、オブジェクトの番号と世代から求めた鍵で、読むときに復号する。xref ストリームと、`Encrypt` の辞書の中の文字列は復号しない。オブジェクトストリームの中のオブジェクトは、オブジェクトストリームを復号した後に読み、個別に復号しない。`EncryptMetadata` が `false` なら、`/Type /Metadata` のストリームを復号しない。
+- AES は CBC で、先頭の 16 バイトを初期化ベクトルとし、末尾の PKCS#5 の詰め物を除く。長さが 16 の倍数でないか、詰め物が壊れていれば、`malformed AES padding in object <番号>` のエラーにする。空のデータは空とする。
+- パスワードが空なら、空の利用者のパスワードだけを試し、開けなければ `a password is required` のエラーにする。空でないパスワードは、利用者のパスワードとして、次に所有者のパスワードとして試し、どちらでもなければ `wrong password` のエラーにする。どれも、画像を書く前のエラーである。
+- `R` 2〜4 のパスワードは、すべての文字を PDFDocEncoding に直せればそのバイト列を、直せなければ UTF-8 のバイト列を使う。先頭の 32 バイトを使い、足りなければ規格の詰め物で埋める。`R` 5 と 6 は、UTF-8 のバイト列の先頭の 127 バイトを使い、SASLprep による正規化はしない。
+- 権限の `P` は鍵を求めるのに使い、描くかどうかには使わない。印刷を禁じた PDF も描く。
+- MD5、RC4、AES-128、AES-256、SHA-256、SHA-384、SHA-512 は、依存を足さずにクレートの中に書き、整数の演算だけを使う。
+
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
+解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn SCN BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `d0` と `d1` は、Type3 のフォントのグリフの手続きの最初の演算子としてだけ解釈し、ページと Form の内容では `unsupported operator d0` のようにエラーにする（[Type3 フォント](#type3-フォント)、[ADR 0075](adr/0075-type3-fonts.md)）。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
@@ -161,7 +177,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `J` は整数 1 で、0（butt）、1（round）、2（square）を認め、ほかの整数は `malformed J <値>` のエラーにする。
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
-- `sc` と `SC` は 1 個から 4 個の数を取る。`CS` は名前 1 を取る。
+- `sc` と `SC` は 1 個から 4 個の数を、`scn` と `SCN` は 1 個から 32 個の数を取る（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`CS` は名前 1 を取る。
 - `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。ただし、タグが `OC` で属性が名前の `BDC` の区間は、[オプショナルコンテンツ](#オプショナルコンテンツ)として、見えなければ塗らない（[ADR 0074](adr/0074-optional-content.md)）。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
 - テキストオブジェクトの中では `cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - テキストオブジェクトの中の `q` と `Q` は、有効な版が PDF 2.0 以降のときに使える。両方のテキスト行列をグラフィックス状態とともに保存し、同じテキストオブジェクトの中で復元する（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
@@ -260,7 +276,7 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 
 画素の中心を CTM の逆で利用者の空間に写し、軸上の位置または中心からの距離を 0 から 1 の割合にする。
 範囲の外は最寄りの端の色とする。
-色は `FunctionType 2` で線形補間するか、`FunctionType 3` の区間を選んでから線形補間する。
+色は `FunctionType 2` で補間するか、`FunctionType 3` の区間を選んでから補間する。`N` が 1 でなければ、割合を `N` の冪にしてから補間する（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。
 区間の境界では後ろの区間を選ぶ。
 補間は小数部が 32 ビットの固定小数点で行う。
 CTM が特異なら資源を検査して描画を省く。
@@ -442,11 +458,11 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`OC` は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、画像を復号して検査し、`Do` で描かない（[ADR 0074](adr/0074-optional-content.md)）。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
 - バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
-- 色空間は、`DeviceGray`、`DeviceCMYK`、`ICCBased`（`N` が 1、3、4）と、それらを基にする `Indexed` とする。名前の `DeviceRGB` を含むほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は文字列で、長さが `(hival + 1) × 基の色空間の成分の数` でなければエラーにする。`hival` は 0 から 255 とする。
+- 色空間は、[色](#色) の節の色空間のどれでもよい（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`Pattern` とほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は、[色](#色) の節と同じ規則で読む。`hival` は 0 から 255 とする。
 - `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
-- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`）か、すべての組を反転した配列 `[1 0 …]` だけを認め、反転なら 8 ビットにした後に `255 − v` とする。`Indexed` の反転と、ほかの配列は `unsupported Decode <配列>` のエラーにする。
-- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、`ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引き、表のバイトを 8 ビットの成分として基の色空間で RGB にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。
+- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`、CIE、Separation、DeviceN では各成分の既定の範囲）を認める。デバイス色空間と `ICCBased` では、すべての組を反転した配列 `[1 0 …]` も認め、反転なら 8 ビットにした後に `255 − v` とする。ほかの配列は `unsupported Decode <配列>` のエラーにする。
+- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB と `ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、Separation、DeviceN は、8 ビットの成分を各成分の範囲に線形に写してから変換し、同じ標本の色を一度だけ求める。色材の名前がどれも `None` の色空間の画像は、何も描かない。
 - `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
 
 ### JPEG
@@ -528,14 +544,29 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - DeviceCMYK は `R = 255 − min(255, C + K)`、`G = 255 − min(255, M + K)`、`B = 255 − min(255, Y + K)` とする（10.3.5）。
 - RGB は、各成分を同じ `round(x × 255)` で 0 から 255 にする（[ADR 0027](adr/0027-images-and-figures.md)）。
 - `ICCBased` の色空間は、プロファイルを読まず、ストリームの `N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で RGB にする（[ADR 0027](adr/0027-images-and-figures.md)）。`Alternate` と `Range` は読まない。`N` がほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
-- Separation は、代替の色空間が DeviceCMYK か DeviceGray で、変換が `N` 1 の `FunctionType 2` のものだけを読む。濃度 `t` を `Domain` に切り詰め、`C0 + t × (C1 − C0)` を代替の色空間で RGB にする。`cs` の後の色は濃度 1 とする。色材の名前は使わない。
-- `cs` は塗りの色空間を、`CS` は線の色空間を、DeviceGray、DeviceRGB、DeviceCMYK、資源の `ICCBased` か Separation にする。組み込みの色空間と ICCBased を選んだ直後は黒とする。`g/G` と `rg/RG` は色空間と色を同時に設定する。デバイス色空間を明示して選ぶとき、対応する `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があればエラーにする（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- 色空間は、デバイス色空間と `ICCBased` に加えて、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN を読む（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。変換は整数と固定小数点（Q32.32、途中は i128）だけで行い、最後に `round(x × 255)` で 8 ビットにする。
+- CalGray は `A^Gamma` を `WhitePoint` の X、Y、Z に掛けて、CalRGB は各成分を `Gamma` の冪にしてから `Matrix` で、Lab は成分を `Range`（省略時は `[−100 100 −100 100]`）に切り詰めてから CIE の式で、XYZ にする。XYZ は、Bradford の順応で `WhitePoint` から D65 に写し、IEC 61966-2-1 の行列と階調で sRGB にする。`WhitePoint` は X と Z が正で Y が 1 でなければならない。`BlackPoint` は読み、使わない。
+- Indexed は、塗り、線、画像のどれでも使える。基の色空間は Indexed と Pattern のほかのどれでもよい。`lookup` は文字列かストリームで、長さが `(hival + 1) × 基の色空間の成分の数` バイトでなければエラーにする。番号は丸めてから 0 から `hival` に切り詰める。
+- Separation と DeviceN は、濃度を関数（後述）で代替の色空間の色にする。代替の色空間は、Indexed、Separation、DeviceN、Pattern のほかのどれでもよい。関数の入力の数が色材の数と、出力の数が代替の色空間の成分の数と違えばエラーにする。Separation の名前が `All` なら、代替の色空間によらず、`[0 1]` に切り詰めた濃度 `t` を灰色 `1 − t` で描く。名前が `None` の Separation と、色材の名前がどれも `None` の DeviceN は、何も描かない。DeviceN の属性の辞書（`Colorants`、`Process`、`MixingHints`）は使わない。
+- `cs` は塗りの色空間を、`CS` は線の色空間を、組み込みのデバイス色空間か、資源の `ColorSpace` の色空間にする。`g/G`、`rg/RG`、`k/K` は色空間と色を同時に設定する。
+- 資源の `ColorSpace` に `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があれば、デバイス色の演算子と、デバイス色空間を名前で選ぶ `cs` と `CS` は、その色空間を代わりに使う（ISO 32000-2 8.6.5.6）。成分の数がデバイス色空間と違えば `<Default の名前> of <数> components` のエラーにする。画像とシェーディングのデバイス色空間には使わない。
 - 資源の `ColorSpace` が間接参照なら、その辞書は、一つのページの描画と検査のそれぞれで、参照ごとに一度だけ解決する。
-  解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` があるかは、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
+  解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` の色空間は、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
   `ColorSpace` が資源の中の直接の辞書なら、その辞書をそのまま使う。
   どちらでも、エラーと出力は同じである（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
-- `k` は塗りの色を、`K` は線の色を DeviceCMYK にする。`sc` は塗りの色を、`SC` は線の色を、その色空間の成分の数の数で指定する。色空間が `ICCBased` か Device のときだけ認め、成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>`、Separation なら `unsupported <演算子> with a Separation color space` のエラーにする。`scn` は塗りの色空間が Separation のときだけ認める。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
-- 塗りや線の色空間に Indexed を指定するとエラーにする。
+- `scn` は塗りの色を、`SCN` は線の色を、どの色空間でもその成分の数の数（1 個から 32 個）で指定する。`sc` と `SC` も同じだが、Separation と DeviceN では `unsupported <演算子> with a <Separation か DeviceN> color space` のエラーにする。成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>` のエラーにする。
+- 色空間を選んだ直後の色は、デバイス色空間と `ICCBased` では黒、CalGray と CalRGB では各成分 0、Lab では `[0 0 0]` を `Range` に切り詰めたもの、Indexed では 0、Separation と DeviceN では各成分 1 とする。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
+
+### 関数
+
+関数は、Separation と DeviceN の変換と、シェーディングの色に使う（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。入力を `Domain` に、出力を `Range` に切り詰める。数はすべて Q32.32 の固定小数点で持つ。
+
+- 型 0（標本）は、`Size`、`BitsPerSample`（1、2、4、8、12、16、24、32）、`Encode`、`Decode` を読み、多重線形補間する。`Order 3` は 1 と同じに扱う。
+- 型 2（指数）は、`C0 + x^N × (C1 − C0)` を求める。`N` は整数でなくてもよい。
+- 型 3（区間）は、`Bounds` で区間を選び、境界では後ろの区間を選び、`Encode` で写した値を下の関数に渡す。
+- 型 4（PostScript の計算機）は、ISO 32000-1 の 7.10.5 の演算子をすべて読み、整数と実数を区別せずに固定小数点の数と真偽値で計算する。`cvi` は 0 に向けて切り捨て、`idiv` と `mod` は被演算子を整数に切り捨ててから行う。0 での割り算と、負の数の対数のように値の無い演算は `undefined result in a PostScript function` のエラーにする。
+- 冪、指数、対数、平方根、三角関数は、クレートの中の固定小数点の関数で求め、結果を 2^−32 の単位に丸める。
+- 関数の入れ子は葉を含めて 8 段まで、型 4 の演算は一つの呼び出しで 2^16 個まで、型 0 の標本は 2^24 個までとし、超えれば `function too complex` のエラーにする。同じ間接参照の関数は、一つのページの描画で一度だけ読む。
 
 ## 決定性
 

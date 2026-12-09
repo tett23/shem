@@ -599,8 +599,9 @@ fn errors_of_images() {
     assert!(e.contains("unsupported Name"), "{e}");
     let e = one("/ColorSpace /DeviceGray /BitsPerComponent 3", &[0; 4]);
     assert!(e.contains("unsupported BitsPerComponent 3"), "{e}");
-    let e = one("/ColorSpace /DeviceRGB /BitsPerComponent 8", &[0; 12]);
-    assert!(e.contains("unsupported ColorSpace DeviceRGB"), "{e}");
+    // docs/adr/0065 reads DeviceRGB; Pattern is no space of an image.
+    let e = one("/ColorSpace /Pattern /BitsPerComponent 8", &[0; 4]);
+    assert!(e.contains("unsupported ColorSpace Pattern"), "{e}");
     let e = one(
         "/ColorSpace [/Indexed /DeviceGray 1 <40c0>] /BitsPerComponent 16",
         &[0; 8],

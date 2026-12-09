@@ -1,12 +1,19 @@
-//! Colors: DeviceGray, DeviceCMYK and Separation (docs/adr/0005), RGB and
-//! ICCBased by its number of components (docs/adr/0027).
+//! Colors: the device spaces (docs/adr/0005, 0027), ICCBased by its
+//! number of components (docs/adr/0027), and CalGray, CalRGB, Lab,
+//! Indexed, Separation and DeviceN (docs/adr/0065).
 //!
-//! Colors become 8-bit RGB by the conversions of ISO 32000-1 10.3, without
-//! ICC profiles.
+//! The device colors become 8-bit RGB by the conversions of ISO 32000-1
+//! 10.3, without ICC profiles; the CIE-based colors become sRGB.
 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, round_shift};
+use crate::function::{self, Function, interpolate};
 use crate::pdf::{Document, Object};
+use std::sync::Arc;
+
+mod cie;
+
+pub use cie::{Cie, srgb_encode};
 
 /// A component from 0 to 1 as 0 to 255: clamped, then `round(x × 255)`, ties to even.
 pub fn component(v: Fixed) -> u8 {
@@ -94,204 +101,408 @@ impl Device {
         }
     }
 
-    /// Reads the color space of an image (docs/adr/0027): the names
-    /// `DeviceGray` and `DeviceCMYK`, or `[/ICCBased stream]` by its `N`.
-    /// `DeviceRGB` and the other spaces are errors.
-    pub fn load(doc: &Document, obj: &Object) -> Result<Device> {
-        let space = doc.resolve(obj)?;
-        match &space {
-            Object::Name(n) if n == b"DeviceGray" => Ok(Device::Gray),
-            Object::Name(n) if n == b"DeviceCMYK" => Ok(Device::Cmyk),
-            Object::Array(_) => match ColorSpace::load(doc, &space)? {
-                ColorSpace::Device(d) => Ok(d),
-                ColorSpace::Separation(_) => {
-                    Err(Error::new("unsupported ColorSpace Separation of an image"))
-                }
-            },
-            other => Err(Error::new(format!(
-                "unsupported ColorSpace {}",
-                other.describe()
-            ))),
+    /// The name of the default color space of the device space
+    /// (ISO 32000-2 8.6.5.6).
+    pub fn default_name(self) -> &'static str {
+        match self {
+            Device::Gray => "DefaultGray",
+            Device::Rgb => "DefaultRGB",
+            Device::Cmyk => "DefaultCMYK",
         }
     }
 }
 
-/// A Separation color space with a Type 2 function of exponent 1.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Separation {
-    alternate: Device,
-    domain: (Fixed, Fixed),
-    c0: Vec<Fixed>,
-    c1: Vec<Fixed>,
+/// An Indexed space: a table of colors of a base space (8.6.6.3).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Indexed {
+    base: ColorSpace,
+    hival: u8,
+    /// The RGB of each entry of the table.
+    palette: Vec<[u8; 3]>,
 }
 
-impl Separation {
-    /// The RGB of a tint: `C0 + t × (C1 − C0)` in the alternate space (7.10.3).
-    pub fn rgb(&self, tint: Fixed) -> Result<[u8; 3]> {
-        let t = tint.clamp(self.domain.0, self.domain.1);
-        let values = self
-            .c0
-            .iter()
-            .zip(&self.c1)
-            .map(|(&a, &b)| a.checked_add(t.checked_mul(b.checked_sub(a)?)?))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(self.alternate.rgb(&values))
+impl Indexed {
+    /// The largest index.
+    pub fn hival(&self) -> u8 {
+        self.hival
     }
 
-    /// Reads `[/Separation name alternate function]` (8.6.6.4).
-    pub fn load(doc: &Document, obj: &Object) -> Result<Separation> {
-        match ColorSpace::load(doc, obj)? {
-            ColorSpace::Separation(s) => Ok(s),
-            ColorSpace::Device(_) => Err(Error::new("not a Separation color space")),
-        }
+    /// The RGB of an entry, which is at most [`Indexed::hival`].
+    pub fn entry(&self, index: usize) -> [u8; 3] {
+        self.palette[index]
     }
 
-    /// Reads the items of `[/Separation name alternate function]`.
-    fn load_items(doc: &Document, items: &[Object]) -> Result<Separation> {
-        let [_, _, alternate, function] = items else {
-            return Err(Error::new("malformed Separation color space"));
-        };
-        let alternate = match doc.resolve(alternate)?.as_name() {
-            Some(b"DeviceGray") => Device::Gray,
-            Some(b"DeviceCMYK") => Device::Cmyk,
-            _ => {
-                return Err(Error::new(format!(
-                    "unsupported alternate color space {}",
-                    doc.resolve(alternate)?.describe()
-                )));
-            }
-        };
-        let function = doc
-            .resolve(function)?
-            .as_dict()
-            .cloned()
-            .ok_or_else(|| Error::new("the tint transform is not a dictionary"))?;
-        match doc.get(&function, "FunctionType")? {
-            Some(Object::Int(2)) => {}
-            Some(other) => {
-                return Err(Error::new(format!(
-                    "unsupported FunctionType {}",
-                    other.describe()
-                )));
-            }
-            None => return Err(Error::new("the tint transform has no FunctionType")),
-        }
-        let exponent = doc
-            .get(&function, "N")?
-            .ok_or_else(|| Error::new("the tint transform has no N"))?;
-        if doc.number(&exponent)? != Fixed::ONE {
-            return Err(Error::new(format!("unsupported N {}", exponent.describe())));
-        }
-        let numbers = |key: &str, default: Fixed| -> Result<Vec<Fixed>> {
-            match doc.get(&function, key)? {
-                None => Ok(vec![default]),
-                Some(Object::Array(a)) => a.iter().map(|v| doc.number(v)).collect(),
-                Some(other) => Err(Error::new(format!(
-                    "{key} is not an array: {}",
-                    other.describe()
-                ))),
-            }
-        };
-        let c0 = numbers("C0", Fixed::ZERO)?;
-        let c1 = numbers("C1", Fixed::ONE)?;
-        let n = alternate.components();
-        if c0.len() != n || c1.len() != n {
-            return Err(Error::new(
-                "C0 or C1 does not have the components of the alternate color space",
+    /// The base space.
+    pub fn base(&self) -> &ColorSpace {
+        &self.base
+    }
+}
+
+/// The kind of the colorants of a Separation or a DeviceN space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Colorants {
+    /// Named colorants, through the alternate space.
+    Named,
+    /// The Separation `All`: the tint `t` is the gray `1 − t`.
+    All,
+    /// Every colorant is `None`: nothing is painted.
+    None,
+}
+
+/// A Separation or a DeviceN space: colorants of a tint transform into an
+/// alternate space (8.6.6.4, 8.6.6.5).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tint {
+    inputs: usize,
+    colorants: Colorants,
+    alternate: ColorSpace,
+    function: Arc<Function>,
+}
+
+impl Tint {
+    fn rgb(&self, values: &[Fixed]) -> Result<[u8; 3]> {
+        if self.colorants == Colorants::All {
+            return Ok(gray(
+                Fixed::ONE.checked_sub(values[0].clamp(Fixed::ZERO, Fixed::ONE))?,
             ));
         }
-        let domain = match numbers("Domain", Fixed::ZERO)?.as_slice() {
-            [lo, hi] => (*lo, *hi),
-            _ => {
-                return Err(Error::new(
-                    "the tint transform has no Domain of two numbers",
-                ));
-            }
-        };
-        Ok(Separation {
-            alternate,
-            domain,
-            c0,
-            c1,
-        })
+        self.alternate.rgb(&self.function.eval(values)?)
     }
 }
 
-/// A color space of the fill or the stroke, as shem reads it: a device
-/// space (DeviceGray, DeviceCMYK, or an ICCBased space by its number of
-/// components) or a Separation.
+/// A color space of the fill, the stroke, or an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorSpace {
     Device(Device),
-    Separation(Separation),
+    Cie(Arc<Cie>),
+    Indexed(Arc<Indexed>),
+    Separation(Arc<Tint>),
+    DeviceN(Arc<Tint>),
+}
+
+/// Where a color space is read: the spaces that may hold it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The resources, an image, or a default space: any space.
+    Any,
+    /// The base of an Indexed space: no Indexed.
+    Base,
+    /// The alternate of a Separation or a DeviceN: no special space.
+    Alternate,
+}
+
+fn malformed(what: &str) -> Error {
+    Error::new(format!("malformed {what} color space"))
 }
 
 impl ColorSpace {
-    /// Reads a color space of the resources: `[/ICCBased stream]` by the
-    /// `N` of the stream (docs/adr/0027), or `[/Separation …]`
-    /// (docs/adr/0005).
+    /// Reads a color space: a device name, or an array of a family
+    /// (docs/adr/0027, 0065).
     pub fn load(doc: &Document, obj: &Object) -> Result<ColorSpace> {
-        let space = doc.resolve(obj)?;
-        let items = match &space {
-            Object::Array(a) => a.as_slice(),
-            other => {
-                return Err(Error::new(format!(
-                    "unsupported ColorSpace {}",
-                    other.describe()
-                )));
-            }
-        };
-        let family = items.first().and_then(Object::as_name).unwrap_or_default();
-        match family {
-            b"Separation" => Separation::load_items(doc, items).map(ColorSpace::Separation),
-            b"ICCBased" => {
-                let [_, stream] = items else {
-                    return Err(Error::new("malformed ICCBased color space"));
-                };
-                let dict = match doc.resolve(stream)? {
-                    Object::Stream(s) => s.dict,
-                    _ => return Err(Error::new("malformed ICCBased color space")),
-                };
-                let n = doc
-                    .get(&dict, "N")?
-                    .ok_or_else(|| Error::new("an ICCBased color space without N"))?;
-                let device = n.as_int().and_then(Device::of_icc).ok_or_else(|| {
-                    Error::new(format!("unsupported ICCBased with N {}", n.describe()))
-                })?;
-                Ok(ColorSpace::Device(device))
-            }
-            _ => Err(Error::new(format!(
-                "unsupported ColorSpace {}",
-                String::from_utf8_lossy(family)
-            ))),
+        Self::load_cached(doc, obj, &mut function::Cache::default())
+    }
+
+    /// [`ColorSpace::load`] that reads each function object once.
+    pub fn load_cached(
+        doc: &Document,
+        obj: &Object,
+        cache: &mut function::Cache,
+    ) -> Result<ColorSpace> {
+        load(doc, obj, cache, Place::Any)
+    }
+
+    /// The number of components of a color.
+    pub fn components(&self) -> usize {
+        match self {
+            ColorSpace::Device(d) => d.components(),
+            ColorSpace::Cie(c) => c.components(),
+            ColorSpace::Indexed(_) => 1,
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.inputs,
         }
     }
 
-    /// The color after the space is selected: black (ISO 32000-1
-    /// 8.6.3), or the tint 1 of a Separation (8.6.6.4).
-    pub fn initial(&self) -> Result<[u8; 3]> {
+    /// The range of each component: `[0 1]`, but `[0 hival]` for Indexed
+    /// and the `Range` of Lab. An image's default `Decode` and a lookup
+    /// table map to it.
+    pub fn ranges(&self) -> Vec<[Fixed; 2]> {
         match self {
-            ColorSpace::Device(_) => Ok([0, 0, 0]),
-            ColorSpace::Separation(s) => s.rgb(Fixed::ONE),
+            ColorSpace::Cie(c) => c.ranges(),
+            ColorSpace::Indexed(i) => {
+                vec![[Fixed::ZERO, Fixed::from_raw(i64::from(i.hival) << 32)]]
+            }
+            _ => vec![[Fixed::ZERO, Fixed::ONE]; self.components()],
         }
     }
 
-    /// The RGB of the components of `sc` or `SC` (`op`), which must be as
-    /// many as the device space has (docs/adr/0027).
-    pub fn components(&self, op: &str, values: &[Fixed]) -> Result<[u8; 3]> {
+    /// Whether the space paints: not when its colorants are all `None`.
+    pub fn visible(&self) -> bool {
         match self {
-            ColorSpace::Device(d) if d.components() == values.len() => Ok(d.rgb(values)),
-            ColorSpace::Device(d) => Err(Error::new(format!(
+            ColorSpace::Indexed(i) => i.base.visible(),
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.colorants != Colorants::None,
+            _ => true,
+        }
+    }
+
+    /// The components of the color after the space is selected
+    /// (ISO 32000-2 8.6): 0, but 1 for Separation and DeviceN, and the
+    /// black of CMYK; Lab clamps them to its range.
+    pub fn initial_values(&self) -> Vec<Fixed> {
+        match self {
+            ColorSpace::Device(Device::Cmyk) => {
+                vec![Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE]
+            }
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => vec![Fixed::ONE; t.inputs],
+            _ => vec![Fixed::ZERO; self.components()],
+        }
+    }
+
+    /// The RGB of the components, which are as many as
+    /// [`ColorSpace::components`].
+    pub fn rgb(&self, values: &[Fixed]) -> Result<[u8; 3]> {
+        match self {
+            ColorSpace::Device(d) => Ok(d.rgb(values)),
+            ColorSpace::Cie(c) => c.rgb(values),
+            ColorSpace::Indexed(i) => {
+                let index = values[0].round().clamp(0, i64::from(i.hival));
+                Ok(i.palette[index as usize])
+            }
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.rgb(values),
+        }
+    }
+
+    /// The color that the components paint: none if the space does not
+    /// paint (docs/adr/0065).
+    pub fn paint(&self, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+        if !self.visible() {
+            return Ok(None);
+        }
+        self.rgb(values).map(Some)
+    }
+
+    /// The color after the space is selected.
+    pub fn initial(&self) -> Result<Option<[u8; 3]>> {
+        match self {
+            // Black, whatever the device (ISO 32000-1 8.6.3).
+            ColorSpace::Device(_) => Ok(Some([0, 0, 0])),
+            _ => self.paint(&self.initial_values()),
+        }
+    }
+
+    /// The color of `scn` or `SCN` (`op`): as many components as the
+    /// space has.
+    pub fn scn(&self, op: &str, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+        if values.len() != self.components() {
+            return Err(Error::new(format!(
                 "{op} with {} components for a color space of {}",
                 values.len(),
-                d.components()
-            ))),
-            ColorSpace::Separation(_) => Err(Error::new(format!(
-                "unsupported {op} with a Separation color space"
-            ))),
+                self.components()
+            )));
         }
+        self.paint(values)
     }
+
+    /// The color of `sc` or `SC` (`op`), which take no Separation and no
+    /// DeviceN (ISO 32000-2 8.6.8).
+    pub fn sc(&self, op: &str, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+        let family = match self {
+            ColorSpace::Separation(_) => "Separation",
+            ColorSpace::DeviceN(_) => "DeviceN",
+            _ => return self.scn(op, values),
+        };
+        Err(Error::new(format!(
+            "unsupported {op} with a {family} color space"
+        )))
+    }
+}
+
+fn load(
+    doc: &Document,
+    obj: &Object,
+    cache: &mut function::Cache,
+    place: Place,
+) -> Result<ColorSpace> {
+    let space = doc.resolve(obj)?;
+    let unsupported = |what: &str| {
+        let prefix = match place {
+            Place::Any => "unsupported ColorSpace",
+            Place::Base => "unsupported base color space",
+            Place::Alternate => "unsupported alternate color space",
+        };
+        Error::new(format!("{prefix} {what}"))
+    };
+    let items = match &space {
+        Object::Name(n) => {
+            return Device::from_name(n)
+                .map(ColorSpace::Device)
+                .ok_or_else(|| unsupported(&space.describe()));
+        }
+        Object::Array(a) => a.as_slice(),
+        other => return Err(unsupported(&other.describe())),
+    };
+    let family = items.first().and_then(Object::as_name).unwrap_or_default();
+    let family_name = String::from_utf8_lossy(family).into_owned();
+    match family {
+        b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" if items.len() == 1 => Ok(ColorSpace::Device(
+            Device::from_name(family).expect("a device name"),
+        )),
+        b"ICCBased" => {
+            let [_, stream] = items else {
+                return Err(malformed("ICCBased"));
+            };
+            let dict = match doc.resolve(stream)? {
+                Object::Stream(s) => s.dict,
+                _ => return Err(malformed("ICCBased")),
+            };
+            let n = doc
+                .get(&dict, "N")?
+                .ok_or_else(|| Error::new("an ICCBased color space without N"))?;
+            let device = n.as_int().and_then(Device::of_icc).ok_or_else(|| {
+                Error::new(format!("unsupported ICCBased with N {}", n.describe()))
+            })?;
+            Ok(ColorSpace::Device(device))
+        }
+        b"CalGray" | b"CalRGB" | b"Lab" => {
+            let [_, params] = items else {
+                return Err(malformed(&family_name));
+            };
+            Ok(ColorSpace::Cie(Arc::new(Cie::load(doc, family, params)?)))
+        }
+        b"Indexed" if place == Place::Any => {
+            let [_, base, hival, lookup] = items else {
+                return Err(malformed("Indexed"));
+            };
+            indexed(doc, base, hival, lookup, cache)
+        }
+        b"Separation" | b"DeviceN" if place != Place::Alternate => tint(doc, items, cache),
+        _ => Err(unsupported(&family_name)),
+    }
+}
+
+fn indexed(
+    doc: &Document,
+    base: &Object,
+    hival: &Object,
+    lookup: &Object,
+    cache: &mut function::Cache,
+) -> Result<ColorSpace> {
+    let base = load(doc, base, cache, Place::Base)?;
+    let hival = doc
+        .resolve(hival)?
+        .as_int()
+        .and_then(|h| u8::try_from(h).ok())
+        .ok_or_else(|| Error::new("malformed hival of an Indexed color space"))?;
+    let n = base.components();
+    let size = (usize::from(hival) + 1) * n;
+    let table = match doc.resolve(lookup)? {
+        Object::String(s) => s,
+        Object::Stream(s) => doc.stream_data(&s)?,
+        other => {
+            return Err(Error::new(format!(
+                "unsupported lookup table of an Indexed color space: {}",
+                other.describe()
+            )));
+        }
+    };
+    if table.len() != size {
+        return Err(Error::new(
+            "the lookup table of an Indexed color space does not have (hival + 1) × n bytes",
+        ));
+    }
+    let ranges = base.ranges();
+    let last = Fixed::from_int(255)?;
+    let palette = table[..size]
+        .chunks_exact(n)
+        .map(|entry| {
+            let values = entry
+                .iter()
+                .zip(&ranges)
+                .map(|(&b, &[lo, hi])| {
+                    interpolate(Fixed::from_int(i64::from(b))?, Fixed::ZERO, last, lo, hi)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            base.rgb(&values)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ColorSpace::Indexed(Arc::new(Indexed {
+        base,
+        hival,
+        palette,
+    })))
+}
+
+/// Reads `[/Separation name alternate tintTransform]` or
+/// `[/DeviceN names alternate tintTransform attributes?]`.
+fn tint(doc: &Document, items: &[Object], cache: &mut function::Cache) -> Result<ColorSpace> {
+    let device_n = items[0].as_name() == Some(b"DeviceN");
+    let family = if device_n { "DeviceN" } else { "Separation" };
+    let (names, alternate, function) = match items {
+        [_, names, alternate, function] => (names, alternate, function),
+        [_, names, alternate, function, attributes] if device_n => {
+            // The attributes (Colorants, Process, MixingHints) are read
+            // and not used.
+            if !matches!(doc.resolve(attributes)?, Object::Dict(_)) {
+                return Err(malformed(family));
+            }
+            (names, alternate, function)
+        }
+        _ => return Err(malformed(family)),
+    };
+    let names: Vec<Vec<u8>> = if device_n {
+        match doc.resolve(names)? {
+            Object::Array(a) if !a.is_empty() => a
+                .iter()
+                .map(|n| {
+                    doc.resolve(n)?
+                        .as_name()
+                        .map(<[u8]>::to_vec)
+                        .ok_or_else(|| malformed(family))
+                })
+                .collect::<Result<_>>()?,
+            _ => return Err(malformed(family)),
+        }
+    } else {
+        vec![
+            doc.resolve(names)?
+                .as_name()
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| malformed(family))?,
+        ]
+    };
+    let colorants = if names.iter().all(|n| n == b"None") {
+        Colorants::None
+    } else if !device_n && names[0] == b"All" {
+        Colorants::All
+    } else {
+        Colorants::Named
+    };
+    let alternate = load(doc, alternate, cache, Place::Alternate)?;
+    let function = Function::load_cached(doc, function, cache)?;
+    if function.inputs() != names.len() {
+        return Err(Error::new(format!(
+            "the tint transform does not take the {} components of the {family} color space",
+            names.len()
+        )));
+    }
+    if function.outputs() != alternate.components() {
+        return Err(Error::new(
+            "the tint transform does not have the components of the alternate color space",
+        ));
+    }
+    let space = Arc::new(Tint {
+        inputs: names.len(),
+        colorants,
+        alternate,
+        function,
+    });
+    Ok(if device_n {
+        ColorSpace::DeviceN(space)
+    } else {
+        ColorSpace::Separation(space)
+    })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod adr0065_tests;

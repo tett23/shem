@@ -335,7 +335,7 @@ fn adr0074_i4_broken_operators_fail_alike_when_hidden() {
     let shown = updated(&properties(""), &with_ocgs(&[]));
     let broken = [
         "[0.0001] 0 d 0 0 m 100 100 l S",
-        "0.5 scn",
+        "0.5 0.5 sc",
         "BT 4 Tr /F1 20 Tf <73ed> Tj 0 Tr ET",
         "/X9 Do",
         "/OC /missing BDC EMC",
