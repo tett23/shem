@@ -15,6 +15,7 @@ mod programs;
 mod substitute;
 mod type1;
 mod type1c;
+mod unicode;
 
 /// A TrueType font whose glyph 1 is the square from (0, 0) to (1000, 1000).
 fn square_font() -> Vec<u8> {

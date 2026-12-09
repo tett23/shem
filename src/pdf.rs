@@ -553,7 +553,7 @@ impl Document {
             .map_err(Clone::clone)
     }
 
-    fn catalog(&self) -> Result<Dict> {
+    pub(crate) fn catalog(&self) -> Result<Dict> {
         self.get_dict(&self.trailer, "Root")?
             .ok_or_else(|| Error::new("Root is not a dictionary"))
     }
