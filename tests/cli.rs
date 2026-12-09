@@ -987,7 +987,7 @@ const MARK_IMAGE: &str = "/Width 8 /Height 8 /ColorSpace /DeviceGray";
 const MARK_MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
                          /BitsPerComponent 8 /BitsPerFlag 2";
 const MARK_DECODE: &str = "/Decode [0 20 0 20 0 1 0 1 0 1]";
-const JPX: &str = "/BitsPerComponent 8 /Filter /JPXDecode";
+const JBIG2: &str = "/BitsPerComponent 1 /Filter /JBIG2Decode";
 const RED_PAGE: &str = "1 0 0 rg 0 0 20 20 re f";
 
 fn marker_pdf(pages: &[(&str, &str)], image: &str, mesh: &str) -> Vec<u8> {
@@ -1069,7 +1069,7 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
                 ),
                 ("", "0 0 1 rg 0 0 5 5 re f"),
             ],
-            &format!("{MARK_IMAGE} {JPX}"),
+            &format!("{MARK_IMAGE} {JBIG2}"),
             &format!("{MARK_MESH} {MARK_DECODE}"),
         ),
     );
@@ -1085,7 +1085,7 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
     assert_eq!(status, 1, "{stderr}");
     assert!(stdout.is_empty());
     assert!(
-        stderr.contains("page 2:") && stderr.contains("JPXDecode"),
+        stderr.contains("page 2:") && stderr.contains("JBIG2Decode"),
         "{stderr}"
     );
     assert!(!strict.exists());
@@ -1107,7 +1107,7 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
     assert_eq!(notices.len(), 2, "{stderr}");
     for (notice, (object, feature)) in notices
         .iter()
-        .zip([(10, "JPXDecode"), (11, "ShadingType 4")])
+        .zip([(10, "JBIG2Decode"), (11, "ShadingType 4")])
     {
         assert!(notice.contains("page 2:"), "{notice}");
         assert!(notice.contains(&format!("object {object}:")), "{notice}");
@@ -1136,13 +1136,10 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
 #[test]
 fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
     let dir = scratch("fallback-images");
-    for (codec, image) in [
-        (
-            "JPXDecode",
-            "/BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode]",
-        ),
-        ("JBIG2Decode", "/BitsPerComponent 1 /Filter /JBIG2Decode"),
-    ] {
+    for (codec, image) in [(
+        "JBIG2Decode",
+        "/BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
+    )] {
         let input = write_pdf(
             &dir,
             &format!("{codec}.pdf"),
@@ -1220,9 +1217,9 @@ fn adr0053_i2_an_empty_shading_box_has_no_marker_or_warning() {
 #[test]
 fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
     let dir = scratch("fallback-fatal");
-    let default_image = format!("{MARK_IMAGE} {JPX}");
+    let default_image = format!("{MARK_IMAGE} {JBIG2}");
     let broken_prefix =
-        format!("{MARK_IMAGE} /BitsPerComponent 8 /Filter [/FlateDecode /JPXDecode]");
+        format!("{MARK_IMAGE} /BitsPerComponent 1 /Filter [/FlateDecode /JBIG2Decode]");
     for (name, second, third, image, mesh, needle) in [
         (
             "same-page",
@@ -1268,7 +1265,7 @@ fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
             "sample-limit",
             "/Image Do",
             "",
-            "/Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode",
+            "/Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
             MARK_DECODE,
             "image larger than",
         ),
@@ -1877,7 +1874,7 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
             ("", "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh"),
             ("", "0 0 1 rg 0 0 5 5 re f"),
         ],
-        &format!("{MARK_IMAGE} {JPX}"),
+        &format!("{MARK_IMAGE} {JBIG2}"),
         &format!("{MARK_MESH} {MARK_DECODE}"),
     );
     let input = write_pdf(&dir, "rebuilt.pdf", &without_startxref(&original));
@@ -1907,6 +1904,6 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
         lines[0],
         format!("shem: {input}: warning: rebuilt the cross-reference table")
     );
-    assert!(lines[1].contains("JPXDecode"), "{}", lines[1]);
+    assert!(lines[1].contains("JBIG2Decode"), "{}", lines[1]);
     assert!(lines[2].contains("ShadingType 4"), "{}", lines[2]);
 }
