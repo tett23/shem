@@ -713,12 +713,16 @@ fn source_as_eight_bits(name: &str) -> Vec<u8> {
 #[test]
 fn adr0068_i6_arithmetic_coding_decodes_as_the_same_coefficients_in_huffman() {
     let huffman = decode(&fixture("arithmetic-huffman.jpg")).unwrap();
-    ["arithmetic.jpg", "arithmetic-progressive.jpg", "arithmetic-restart.jpg"]
-        .iter()
-        .for_each(|name| {
-            let image = decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(image == huffman, "{name}");
-        });
+    [
+        "arithmetic.jpg",
+        "arithmetic-progressive.jpg",
+        "arithmetic-restart.jpg",
+    ]
+    .iter()
+    .for_each(|name| {
+        let image = decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(image == huffman, "{name}");
+    });
     // The SOF of each file: SOF9, SOF10 and SOF9 with DRI.
     let sof = |name: &str| {
         segments(&fixture(name))
@@ -757,9 +761,14 @@ fn adr0068_i7_lossless_samples_are_the_source_reduced_by_div_round() {
 
 #[test]
 fn adr0068_i7_a_lossless_sample_of_precision_p_is_reduced_by_div_round() {
-    [(2u8, 1u16, 85u8), (16, 0x8000, 128), (16, 0xFFFF, 255), (10, 512, 128)]
-        .iter()
-        .for_each(|&(p, v, want)| assert_eq!(to_eight_bits(v, p), want, "{p} {v}"));
+    [
+        (2u8, 1u16, 85u8),
+        (16, 0x8000, 128),
+        (16, 0xFFFF, 255),
+        (10, 512, 128),
+    ]
+    .iter()
+    .for_each(|&(p, v, want)| assert_eq!(to_eight_bits(v, p), want, "{p} {v}"));
 }
 
 /// `baseline-444.jpg` with the height of its frame 0 and a DNL segment of

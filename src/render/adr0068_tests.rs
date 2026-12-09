@@ -68,7 +68,10 @@ fn xobject(before: &str, size: u32, dict: &str, data: &[u8]) -> Canvas {
             size,
             "/XObject << /X1 5 0 R >>",
             content.as_bytes(),
-            &[stream(&format!("/Type /XObject /Subtype /Image {dict}"), data)],
+            &[stream(
+                &format!("/Type /XObject /Subtype /Image {dict}"),
+                data,
+            )],
         ),
         72,
     )
@@ -194,7 +197,13 @@ fn adr0068_i2_inline_images_of_other_forms_draw_as_their_xobjects() {
     let got = render(
         6,
         "",
-        &inline("", 6, "/W 3 /H 4 /CS /G /BPC 4 /D [1 0]", &samples[..6], " EI"),
+        &inline(
+            "",
+            6,
+            "/W 3 /H 4 /CS /G /BPC 4 /D [1 0]",
+            &samples[..6],
+            " EI",
+        ),
         &[],
     );
     assert!(got == want);
@@ -506,10 +515,7 @@ fn adr0068_i5_matte_colors_are_brought_back_within_one() {
         .collect();
     // m / 255 to ten decimals.
     let ratio = |m: u8| format!("0.{:010}", (u128::from(m) * 10_000_000_000 + 127) / 255);
-    let matte_entry = format!(
-        "/Matte [{}]",
-        matte.map(ratio).join(" ")
-    );
+    let matte_entry = format!("/Matte [{}]", matte.map(ratio).join(" "));
     let got = with_smask(w, h, &premultiplied, &alpha, &matte_entry);
     let want = with_smask(w, h, &colors, &alpha, "");
     (0..h as usize).for_each(|y| {
