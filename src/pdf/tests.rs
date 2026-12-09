@@ -370,7 +370,7 @@ fn adr0042_i1_selects_dynamic_annotation_rectangles_without_loading_payloads() {
     assert!(document.load(9).is_err());
     let page = document.pages().unwrap().remove(0);
     assert_eq!(
-        page.dynamic_annotations,
+        page.dynamic_annotations(),
         [
             ["1", "2", "8", "9"].map(n),
             ["13", "4", "19", "10"].map(n),
@@ -404,14 +404,14 @@ fn adr0042_i1_ignores_hidden_and_malformed_dynamic_annotations() {
     );
     let document = Document::parse(&data).unwrap();
     let page = document.pages().unwrap().remove(0);
-    assert_eq!(page.dynamic_annotations, [["3", "3", "7", "7"].map(n)]);
+    assert_eq!(page.dynamic_annotations(), [["3", "3", "7", "7"].map(n)]);
 }
 
 #[test]
 fn adr0042_i4_treats_missing_or_nonarray_annots_as_empty() {
     for extra in ["", "/Annots null", "/Annots /Malformed", "/Annots 99 0 R"] {
         let doc = Document::parse(&one_page(extra, "")).unwrap();
-        assert!(doc.pages().unwrap()[0].dynamic_annotations.is_empty());
+        assert!(doc.pages().unwrap()[0].dynamic_annotations().is_empty());
     }
 }
 

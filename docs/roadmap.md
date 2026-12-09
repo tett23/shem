@@ -60,6 +60,7 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
 - **透明**：16 種類のブレンドモードと、isolated と knockout の 4 つの組のグループを並べた PDF を手で作り、shem と PDFKit で描いて並べる。色と重なりが PDFKit と合うこと（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md) の A2）。ページの直下の `Normal` でないブレンドモードと、CMYK のグループの合成は、違ってよい。
+- **注釈の外観**：Preview でテキストの注釈、スタンプ、図形を付け、フォームに記入した PDF を手で作り、shem と PDFKit で描いて並べる。保存済みの外観の位置、大きさ、向き、重なりの順が PDFKit と合うこと（[ADR 0076](adr/0076-annotation-appearances.md) の A2）。`NoZoom` と `NoRotate` の注釈と、外観を持たない注釈は、違ってよい。
 
 ## 未決事項
 
