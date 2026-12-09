@@ -15,7 +15,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。対応する埋め込みフォントは Form 内でも使える（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
-表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。ほかの注釈は、保存済みの外観を描く（[ADR 0076](adr/0076-annotation-appearances.md)）。
+表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。ほかの注釈は、保存済みの外観を描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -763,7 +763,7 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 
 ## 注釈
 
-ページを描いた後で、ページの `Annots` の注釈を配列の順に重ねる。`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の動的な注釈には代替表示を描き、ほかの注釈には保存済みの外観を描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0076](adr/0076-annotation-appearances.md)）。`mark` でページ全体を代替画像にした場合、代替表示も外観も描かない（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+ページを描いた後で、ページの `Annots` の注釈を配列の順に重ねる。`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の動的な注釈には代替表示を描き、ほかの注釈には保存済みの外観を描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0076](adr/0076-stored-annotation-appearances.md)）。`mark` でページ全体を代替画像にした場合、代替表示も外観も描かない（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 
 - `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、`Rect` が得られないときは、該当する配列または注釈だけを読み飛ばす。
 - どちらも、ページの初期 CTM（`--dpi` の倍率とページの回転を含む）で描く。ページの内容が変更した CTM、クリップ、グラフィックス状態は使わない。`F` の `NoZoom` と `NoRotate` は読まない。
@@ -778,7 +778,7 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 
 ### 保存済みの外観
 
-動的でない注釈は、`AP` の `N`（通常の外観）のフォームを描く（[ADR 0076](adr/0076-annotation-appearances.md)、ISO 32000-2 12.5.5）。外観を持たない注釈の外観は作らない。`Link` の枠、`NeedAppearances` に頼るフォームのフィールド、`AP` の無い `Highlight` などは描かない。
+動的でない注釈は、`AP` の `N`（通常の外観）のフォームを描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)、ISO 32000-2 12.5.5）。外観を持たない注釈の外観は作らない。`Link` の枠、`NeedAppearances` に頼るフォームのフィールド、`AP` の無い `Highlight` などは描かない。
 
 - 次の注釈は描かない。`Popup`。`Subtype` が ISO 32000-2 の注釈の種類の表に無く、`F` の `Invisible`（1）が立っているもの。`OC` が[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えないもの。`AP` が辞書でないもの、`N` を持たないもの。
 - `N` がストリームならそれを使う。`N` が辞書（状態ごとの外観）なら、注釈の `AS` の名前で引く。`AS` が無いか、引いた値がストリームでなければ描かない。`R`（ロールオーバー）と `D`（押した状態）の外観は使わない。カタログの `AcroForm` の `NeedAppearances` は読まない。
