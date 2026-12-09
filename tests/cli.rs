@@ -441,16 +441,28 @@ fn adr0055_i3_unsupported_opentype_on_the_last_page_writes_no_images() {
         CFF2\0\0\0\0\0\0\0\x2c\0\0\0\x04\
         cmap\0\0\0\0\0\0\0\x30\0\0\0\x04\x02\0\0\0\0\0\0\0";
     let collection = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10";
+    // CFF2 and fvar are read since docs/adr/0067; these two programs are
+    // malformed, and still stop the rendering.
     for (name, program, descendant, diagnostic) in [
         ("mismatch", &empty_otto[..], &cidfont_type2, "sfnt version"),
-        ("cff2", &cff2[..], &cidfont_type0, "CFF2"),
+        (
+            "cff2",
+            &cff2[..],
+            &cidfont_type0,
+            "FontFile3 Subtype OpenType",
+        ),
         (
             "collection",
             &collection[..],
             &cidfont_type2,
             "sfnt version",
         ),
-        ("variable", &fvar[..], &cidfont_type2, "fvar"),
+        (
+            "variable",
+            &fvar[..],
+            &cidfont_type2,
+            "FontFile3 Subtype OpenType",
+        ),
         (
             "pdf-1.5",
             &empty_otto[..],
@@ -1905,6 +1917,65 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
     );
     assert!(lines[1].contains("ShadingType 4"), "{}", lines[1]);
     assert!(lines[2].contains("ShadingType 4"), "{}", lines[2]);
+}
+
+/// A page whose fonts are not embedded: two simple fonts and a CJK font.
+fn substituted_page(content: &str) -> Vec<Vec<u8>> {
+    let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+    [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 4 0 R >>".to_string(),
+        stream(content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Ryumin-Light /Encoding /UniJIS-UCS2-H /DescendantFonts [8 0 R] >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /#82l#82r#20#96#BE#92#A9 /FirstChar 65 /LastChar 65 /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 9 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ryumin-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /FontDescriptor 9 0 R >>".to_string(),
+        "<< /Type /FontDescriptor /FontName /X /Flags 6 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /Font << /F1 5 0 R >> >> /Contents 11 0 R >>".to_string(),
+        stream("BT /F1 10 Tf 2 2 Td (A) Tj ET"),
+    ]
+    .map(String::into_bytes)
+    .to_vec()
+}
+
+#[test]
+fn adr0067_i2_the_cli_warns_of_each_substitution_once_in_the_order_of_use() {
+    let dir = scratch("substituted");
+    let content = "BT /F2 10 Tf 2 20 Td <3042> Tj /F1 10 Tf 2 2 Td (A) Tj /F3 10 Tf (A) Tj /F2 10 Tf <3042> Tj ET";
+    let input = write_pdf(
+        &dir,
+        "substituted.pdf",
+        &pdf_of_byte_objects(&substituted_page(content)),
+    );
+    let runs: Vec<_> = ["1", "8"]
+        .iter()
+        .map(|jobs| {
+            let out = dir.join(format!("out-{jobs}"));
+            let (code, stdout, stderr) = shem(&[
+                "render",
+                "--dpi",
+                "72",
+                "--jobs",
+                jobs,
+                &input,
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+            (stderr, contents(&out))
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(
+        runs[0].0,
+        [
+            "substituted NotoSerifCJKjp-Regular for Ryumin-Light",
+            "substituted LiberationSans-Regular.ttf for Helvetica",
+            "substituted LiberationSerif-Regular.ttf for #82l#82r#20#96#BE#92#A9",
+        ]
+        .map(|warning| format!("shem: {input}: warning: {warning}\n"))
+        .concat()
+    );
 }
 
 /// A PDF whose page fills with `[/ICCBased 5 0 R]`, the stream of `profile`

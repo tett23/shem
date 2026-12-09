@@ -28,7 +28,7 @@ pub(super) fn sfnt(version: &[u8; 4], tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     bytes
 }
 
-fn truetype_tables(program: &[u8]) -> Vec<(&[u8; 4], &[u8])> {
+pub(super) fn truetype_tables(program: &[u8]) -> Vec<(&[u8; 4], &[u8])> {
     let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
     program[12..12 + 16 * count]
         .as_chunks::<16>()

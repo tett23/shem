@@ -33,6 +33,45 @@ pub(super) fn gids(
     Ok(gids)
 }
 
+/// The glyph IDs of the names of a substitute: by the Adobe Glyph List and
+/// the `(3, 1)` subtable, 0 for a name without one (docs/adr/0067).
+pub(super) fn substitute_gids(tables: &Tables<'_>, names: &[&[u8]; 256]) -> Result<[u16; 256]> {
+    let cmap = CmapDirectory::read(tables.required(b"cmap")?)?
+        .get(3, 1)?
+        .ok_or_else(|| Error::new("a substitute without a (3,1) cmap"))?;
+    Ok(names.map(|name| {
+        std::str::from_utf8(name)
+            .ok()
+            .and_then(unicode)
+            .map_or(0, |code| cmap.gid(code))
+    }))
+}
+
+/// The Unicode `cmap` of a font: its format 12 subtable `(3, 10)`, or its
+/// subtable `(3, 1)` (docs/adr/0067).
+pub(crate) struct UnicodeMap<'a>(Cmap<'a>);
+
+impl<'a> UnicodeMap<'a> {
+    pub(crate) fn read(tables: &Tables<'a>) -> Result<Self> {
+        let directory = CmapDirectory::read(tables.required(b"cmap")?)?;
+        if let Some(full) = directory
+            .get(3, 10)?
+            .filter(|cmap| matches!(cmap, Cmap::Groups(_)))
+        {
+            return Ok(Self(full));
+        }
+        directory
+            .get(3, 1)?
+            .map(Self)
+            .ok_or_else(|| Error::new("a font without a Unicode cmap"))
+    }
+
+    /// The glyph of a Unicode value, or 0.
+    pub(crate) fn gid(&self, code: u32) -> u16 {
+        self.0.gid32(code)
+    }
+}
+
 pub(super) fn direct_gids(tables: &Tables<'_>) -> Result<[u16; 256]> {
     let directory = CmapDirectory::read(tables.required(b"cmap")?)?;
     let (cmap, base) = if let Some(windows) = directory.get(3, 0)? {
@@ -101,8 +140,13 @@ impl<'a> CmapDirectory<'a> {
 
 enum Cmap<'a> {
     Bytes(&'a [u8]),
-    Trimmed { first: u16, glyphs: &'a [u8] },
+    Trimmed {
+        first: u16,
+        glyphs: &'a [u8],
+    },
     Segments(Vec<CmapSegment<'a>>),
+    /// The groups of format 12, 12 bytes each (docs/adr/0067).
+    Groups(&'a [u8]),
 }
 
 struct CmapSegment<'a> {
@@ -115,6 +159,9 @@ struct CmapSegment<'a> {
 impl<'a> Cmap<'a> {
     fn read(tail: &'a [u8]) -> Result<Self> {
         let format = u16_at(tail, 0)?;
+        if format == 12 {
+            return Self::read_groups(tail);
+        }
         if !matches!(format, 0 | 4 | 6) {
             return Err(Error::new(format!(
                 "unsupported TrueType cmap format {format}"
@@ -142,8 +189,56 @@ impl<'a> Cmap<'a> {
         }
     }
 
+    /// Format 12: the groups, in increasing order of their codes.
+    fn read_groups(tail: &'a [u8]) -> Result<Self> {
+        let length = u32_at(tail, 4)? as usize;
+        let table = tail
+            .get(..length)
+            .ok_or_else(|| bad("truncated cmap subtable"))?;
+        let count = u32_at(table, 12)? as usize;
+        let groups = table
+            .get(16..)
+            .and_then(|groups| groups.get(..count.checked_mul(12)?))
+            .ok_or_else(|| bad("truncated cmap format 12 groups"))?;
+        let ranges: Vec<(u32, u32)> = groups
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|group| Ok((u32_at(group, 0)?, u32_at(group, 4)?)))
+            .collect::<Result<_>>()?;
+        if ranges.iter().any(|&(start, end)| start > end)
+            || ranges.windows(2).any(|w| w[0].1 >= w[1].0)
+        {
+            return Err(bad("invalid cmap format 12 group order"));
+        }
+        Ok(Self::Groups(groups))
+    }
+
+    /// The glyph of a code of any width; a subtable of 16-bit codes has
+    /// no glyph past U+FFFF.
+    fn gid32(&self, code: u32) -> u16 {
+        match self {
+            Self::Groups(groups) => {
+                let groups = groups.as_chunks::<12>().0;
+                let field = |group: &[u8; 12], at: usize| {
+                    u32::from_be_bytes([group[at], group[at + 1], group[at + 2], group[at + 3]])
+                };
+                let index = groups.partition_point(|group| field(group, 4) < code);
+                groups
+                    .get(index)
+                    .filter(|group| field(group, 0) <= code)
+                    .and_then(|group| {
+                        u16::try_from(field(group, 8).checked_add(code - field(group, 0))?).ok()
+                    })
+                    .unwrap_or(0)
+            }
+            _ => u16::try_from(code).map_or(0, |code| self.gid(code)),
+        }
+    }
+
     fn gid(&self, code: u16) -> u16 {
         match self {
+            Self::Groups(_) => self.gid32(u32::from(code)),
             Self::Bytes(glyphs) => glyphs
                 .get(usize::from(code))
                 .map_or(0, |&gid| u16::from(gid)),
@@ -175,7 +270,7 @@ impl<'a> Cmap<'a> {
 
     fn symbol_base(&self) -> Result<u16> {
         let (start, len, segments): (u16, usize, &[CmapSegment<'_>]) = match self {
-            Self::Bytes(_) => return Ok(0),
+            Self::Bytes(_) | Self::Groups(_) => return Ok(0),
             Self::Trimmed { first, glyphs } => (*first, glyphs.len() / 2, &[]),
             Self::Segments(segments) => (0, 0, segments),
         };

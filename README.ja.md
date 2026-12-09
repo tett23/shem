@@ -42,6 +42,8 @@ TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding`、`MacRoman
 Type1C または `FontFile` のフォントプログラムを埋め込んだ単純 Type 1 フォントは、フォント内蔵のエンコーディング、PDF の名前付きエンコーディング、エンコーディング辞書を使って文字を描ける。`FontFile` では基本的な輪郭、局所サブルーチン、`seac` による合成グリフ、Flex の曲線、ヒント置換を扱う。
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
+また、`MMType1` のフォントを Type 1 として読み、`FontFile2` の CFF の輪郭、TrueType Collection、二つ以上のフォントを持つ CFF を読み、可変フォントと CFF2 のフォントを既定のインスタンスで描く。
+PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。CLI は、使った代替ごとに警告を書く。埋め込まない `Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、ほかの CIDFont は、今までどおりエラーにする。
 Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
 
 オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
@@ -197,3 +199,6 @@ SHEM_WASM=target/shem.wasm deno test --allow-read --allow-env wasm/test.ts
 JPEG の復号器は、Independent JPEG Group の libjpeg の整数の式を書き直して計算する。[NOTICE](NOTICE) を参照。
 同梱の CJK CMap は、[Adobe CMap Resources のライセンス](LICENSE-Adobe-CMaps.md)に従って配布する。
 同梱のグリフ名の対応表は、[Adobe Glyph List のライセンス](LICENSE-Adobe-AGL.md)に従って配布する。
+同梱の Liberation フォント（Copyright (c) 2012 Red Hat, Inc.; digitized data copyright (c) 2010 Google Corporation）は、SIL Open Font License 1.1（[fonts/liberation/LICENSE](fonts/liberation/LICENSE)）に従って配布する。
+同梱の Noto Sans CJK（Copyright 2014-2021 Adobe）と Noto Serif CJK（Copyright 2017-2024 Adobe）のフォントは、SIL Open Font License 1.1（[fonts/noto-cjk/LICENSE](fonts/noto-cjk/LICENSE)）に従って配布する。
+フォントは、バイナリと `shem.wasm` をおよそ 100 MB 大きくする。

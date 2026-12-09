@@ -5,12 +5,17 @@ use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round};
 use std::collections::BTreeSet;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
+mod collection;
+mod gsub;
 mod simple_encoding;
 mod simple_map;
+pub(crate) use collection::{collection_directory, is_collection};
+pub(crate) use gsub::vertical_substitutes;
 pub(crate) use simple_encoding::SimpleEncoding;
+pub(crate) use simple_map::UnicodeMap;
 
 fn bad(what: &str) -> Error {
     Error::new(format!("malformed TrueType font: {what}"))
@@ -37,13 +42,41 @@ const MAX_DEPTH: usize = 8;
 /// its composites (docs/adr/0021).
 const MAX_GLYPHS: usize = 256;
 
+/// The bytes of a font program: decoded from a stream and shared by the
+/// fonts of the stream (docs/adr/0057), or bundled in the binary
+/// (docs/adr/0067).
+#[derive(Clone)]
+pub(crate) enum FontBytes {
+    Shared(Arc<Vec<u8>>),
+    Static(&'static [u8]),
+}
+
+impl Deref for FontBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Shared(data) => data,
+            Self::Static(data) => data,
+        }
+    }
+}
+
+/// Whether the font at `directory` has CFF outlines (`OTTO`).
+pub(crate) fn has_cff_outlines(data: &[u8], directory: usize) -> bool {
+    data.get(directory..directory + 4) == Some(b"OTTO".as_slice())
+}
+
 pub struct TrueType {
     units_per_em: u16,
     /// The offsets of the glyphs in `glyf`, one more than the glyphs.
     loca: Vec<usize>,
     /// The font program, which the fonts of its stream share
     /// (docs/adr/0057).
-    data: Arc<Vec<u8>>,
+    data: FontBytes,
+    /// Where the table directory of the font is in `data`: 0, or the
+    /// offset of a font of a collection (docs/adr/0067).
+    directory: usize,
     /// Where the `glyf` table is in `data`.
     glyf: Range<usize>,
 }
@@ -171,28 +204,41 @@ fn transform(segments: Vec<Segment>, m: &Matrix) -> Result<Vec<Segment>> {
         .collect()
 }
 
-struct Tables<'a> {
+pub(crate) struct Tables<'a> {
     data: &'a [u8],
     entries: &'a [u8],
     malformed: fn(&str) -> Error,
 }
 
 impl<'a> Tables<'a> {
-    fn read(data: &'a [u8]) -> Result<Self> {
-        match data.get(..4) {
+    /// The tables of the TrueType font whose directory is at `directory`.
+    fn read(data: &'a [u8], directory: usize) -> Result<Self> {
+        match data.get(directory..directory + 4) {
             Some([0, 1, 0, 0]) | Some(b"true") => {}
-            Some(b"OTTO") => return Err(Error::new("unsupported FontFile2 with CFF outlines")),
-            Some(b"ttcf") => return Err(Error::new("unsupported TrueType collection")),
             _ => return Err(bad("sfnt version")),
         }
-        Self::read_directory(data, bad)
+        Self::read_directory(data, directory, bad)
     }
 
-    fn read_directory(data: &'a [u8], malformed: fn(&str) -> Error) -> Result<Self> {
-        let count = u16_at(data, 4).map_err(|_| malformed("unexpected end"))?;
-        let end = 12 + usize::from(count) * 16;
+    /// The tables of a font with TrueType or CFF outlines (docs/adr/0067).
+    pub(crate) fn read_any(data: &'a [u8], directory: usize) -> Result<Self> {
+        match data.get(directory..directory + 4) {
+            Some([0, 1, 0, 0]) | Some(b"true") | Some(b"OTTO") => {}
+            _ => return Err(bad("sfnt version")),
+        }
+        Self::read_directory(data, directory, bad)
+    }
+
+    fn read_directory(
+        data: &'a [u8],
+        directory: usize,
+        malformed: fn(&str) -> Error,
+    ) -> Result<Self> {
+        let count = u16_at(data, directory + 4).map_err(|_| malformed("unexpected end"))?;
+        let start = directory + 12;
+        let end = start + usize::from(count) * 16;
         let entries = data
-            .get(12..end)
+            .get(start..end)
             .ok_or_else(|| malformed("table directory past the end"))?;
         Ok(Self {
             data,
@@ -208,7 +254,7 @@ impl<'a> Tables<'a> {
         if data.first_chunk() != Some(version) {
             return Err(malformed("sfnt version"));
         }
-        let tables = Self::read_directory(data, malformed)?;
+        let tables = Self::read_directory(data, 0, malformed)?;
         let mut tags = BTreeSet::new();
         for entry in tables.entries.as_chunks::<16>().0 {
             let tag = &entry[..4];
@@ -220,12 +266,8 @@ impl<'a> Tables<'a> {
             }
             tables.entry_data(entry)?;
         }
-        if tags.contains(b"fvar".as_slice()) {
-            return Err(Error::new("unsupported variable OpenType font (fvar)"));
-        }
-        if tags.contains(b"CFF2".as_slice()) {
-            return Err(Error::new("unsupported CFF2 in OpenType font"));
-        }
+        // A variable font is drawn at its default instance: `fvar`,
+        // `gvar` and `HVAR` are not read (docs/adr/0067).
         Ok(tables)
     }
 
@@ -244,7 +286,7 @@ impl<'a> Tables<'a> {
             .ok_or_else(|| (self.malformed)("table past the end"))
     }
 
-    fn get(&self, tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
+    pub(crate) fn get(&self, tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
         Ok(self.range(tag)?.map(|range| &self.data[range]))
     }
 
@@ -259,7 +301,7 @@ impl<'a> Tables<'a> {
             .transpose()
     }
 
-    fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
+    pub(crate) fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
         self.required_range(tag).map(|range| &self.data[range])
     }
 
@@ -280,10 +322,41 @@ pub(super) fn opentype_truetype(data: &[u8], simple: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn opentype_cff(data: &[u8]) -> Result<&[u8]> {
+/// The CFF outlines of an OpenType font: its `CFF ` table, or its `CFF2`
+/// table and `true` (docs/adr/0067).
+pub(super) fn opentype_cff(data: &[u8]) -> Result<(&[u8], bool)> {
     let tables = Tables::read_opentype(data, b"OTTO")?;
     tables.required(b"cmap")?;
-    tables.required(b"CFF ")
+    cff_table(&tables)
+}
+
+/// The CFF outlines of the font at `directory` of a program with CFF
+/// outlines, as [`opentype_cff`] (docs/adr/0067).
+pub(crate) fn sfnt_cff(data: &[u8], directory: usize) -> Result<(&[u8], bool)> {
+    cff_table(&Tables::read_any(data, directory)?)
+}
+
+fn cff_table<'a>(tables: &Tables<'a>) -> Result<(&'a [u8], bool)> {
+    match tables.get(b"CFF ")? {
+        Some(cff) => Ok((cff, false)),
+        None => tables.required(b"CFF2").map(|cff2| (cff2, true)),
+    }
+}
+
+/// The glyph IDs of the codes of a simple font with CFF outlines in an
+/// sfnt (docs/adr/0067): by the names of its encoding, or, without one,
+/// directly.
+pub(crate) fn sfnt_simple_gids(
+    data: &[u8],
+    directory: usize,
+    glyph_count: usize,
+    names: Option<&[&[u8]; 256]>,
+) -> Result<[u16; 256]> {
+    let tables = Tables::read_any(data, directory)?;
+    match names {
+        Some(names) => simple_map::gids(&tables, glyph_count, names),
+        None => simple_map::direct_gids(&tables),
+    }
 }
 
 impl TrueType {
@@ -318,12 +391,31 @@ impl TrueType {
     /// encoding. The font itself is the same for every encoding, so the
     /// simple fonts of one stream share it (docs/adr/0057).
     pub(crate) fn simple_gids_with_names(&self, names: &[&[u8]; 256]) -> Result<[u16; 256]> {
-        simple_map::gids(&Tables::read(&self.data)?, self.glyph_count(), names)
+        simple_map::gids(&self.tables()?, self.glyph_count(), names)
     }
 
     /// The glyph IDs of the codes of a symbolic simple font.
     pub(crate) fn direct_gids(&self) -> Result<[u16; 256]> {
-        simple_map::direct_gids(&Tables::read(&self.data)?)
+        simple_map::direct_gids(&self.tables()?)
+    }
+
+    /// The glyph IDs of the names of a substitute, by the Adobe Glyph List
+    /// and the Unicode `cmap`; 0 for a name without a glyph
+    /// (docs/adr/0067).
+    pub(crate) fn substitute_gids(&self, names: &[&[u8]; 256]) -> Result<[u16; 256]> {
+        simple_map::substitute_gids(&self.tables()?, names)
+    }
+
+    /// The advance width of a glyph in `hmtx`, in font units.
+    pub(crate) fn advance(&self, gid: u16) -> Result<u16> {
+        let tables = self.tables()?;
+        let metrics = usize::from(u16_at(tables.required(b"hhea")?, 34)?);
+        let last = metrics.checked_sub(1).ok_or_else(|| bad("hhea"))?;
+        u16_at(tables.required(b"hmtx")?, 4 * usize::from(gid).min(last))
+    }
+
+    fn tables(&self) -> Result<Tables<'_>> {
+        Tables::read(&self.data, self.directory)
     }
 
     /// The glyph IDs of the codes of a simple font with a named encoding.
@@ -338,11 +430,18 @@ impl TrueType {
 
     /// Reads a font program without copying it: the font keeps `data`.
     pub(crate) fn parse_shared(data: Arc<Vec<u8>>) -> Result<Self> {
-        let (units_per_em, loca, glyf) = Self::parse_outlines(&Tables::read(&data)?)?;
+        Self::parse_at(FontBytes::Shared(data), 0)
+    }
+
+    /// Reads the font whose table directory is at `directory`, without
+    /// copying the program (docs/adr/0067).
+    pub(crate) fn parse_at(data: FontBytes, directory: usize) -> Result<Self> {
+        let (units_per_em, loca, glyf) = Self::parse_outlines(&Tables::read(&data, directory)?)?;
         Ok(TrueType {
             units_per_em,
             loca,
             data,
+            directory,
             glyf,
         })
     }
@@ -430,11 +529,6 @@ impl TrueType {
                     "unsupported composite glyph that matches points",
                 ));
             }
-            if flags & 0x0800 != 0 {
-                return Err(Error::new(
-                    "unsupported composite glyph with SCALED_COMPONENT_OFFSET",
-                ));
-            }
             let (dx, dy) = if flags & 0x0001 != 0 {
                 let v = (i16_at(data, i)?, i16_at(data, i + 2)?);
                 i += 4;
@@ -461,8 +555,16 @@ impl TrueType {
             } else {
                 (Fixed::ONE, Fixed::ZERO, Fixed::ZERO, Fixed::ONE)
             };
-            // x' = xscale x + scale10 y + dx, y' = scale01 x + yscale y + dy
-            let m = Matrix::new([a, b, c, d, Fixed::from_int(dx)?, Fixed::from_int(dy)?]);
+            // x' = xscale x + scale10 y + dx, y' = scale01 x + yscale y + dy;
+            // SCALED_COMPONENT_OFFSET transforms the offset too
+            // (docs/adr/0067).
+            let (dx, dy) = (Fixed::from_int(dx)?, Fixed::from_int(dy)?);
+            let (dx, dy) = if flags & 0x0800 != 0 {
+                Matrix::new([a, b, c, d, Fixed::ZERO, Fixed::ZERO]).apply(dx, dy)?
+            } else {
+                (dx, dy)
+            };
+            let m = Matrix::new([a, b, c, d, dx, dy]);
             out.extend(transform(self.glyph(component, depth + 1, read)?, &m)?);
             if flags & 0x0020 == 0 {
                 return Ok(out);

@@ -12,6 +12,7 @@ use crate::render::render_page;
 mod metrics;
 mod opentype;
 mod programs;
+mod substitute;
 mod type1;
 mod type1c;
 

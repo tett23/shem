@@ -328,7 +328,12 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     // The profiles that cannot be read, by the numbers of their objects:
     // the same whatever the pages that read them first (docs/adr/0066).
     doc.icc_warnings().iter().for_each(|warning| warn(warning));
-    notices.iter().for_each(|notice| warn(&notice.to_string()));
+    // The substitutes and the notices of the mark mode, by page
+    // (docs/adr/0067).
+    session
+        .page_warnings(&indices, &notices)
+        .iter()
+        .for_each(|warning| warn(warning));
     Ok(())
 }
 
