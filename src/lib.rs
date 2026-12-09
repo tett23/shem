@@ -10,6 +10,7 @@ pub mod cli;
 pub mod clip;
 pub mod color;
 pub mod content;
+pub(crate) mod crypto;
 pub mod diff;
 pub mod error;
 pub mod fixed;

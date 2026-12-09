@@ -4,6 +4,7 @@
 //! of object streams (docs/adr/0036). A broken xref is rebuilt by scanning
 //! the file (docs/adr/0062).
 
+mod encrypt;
 pub(crate) mod filter;
 pub mod lexer;
 pub(crate) mod mark;
@@ -155,12 +156,10 @@ pub struct Document {
     trailer: Dict,
     version: (u16, u16),
     object_streams: Mutex<BTreeMap<u32, Arc<ObjectStream>>>,
+    /// The decryption of an encrypted PDF (docs/adr/0063).
+    security: Option<encrypt::Security>,
     /// The warnings of reading the document (docs/adr/0062).
     warnings: Vec<String>,
-}
-
-fn unsupported(key: &str, value: &Object) -> Error {
-    Error::new(format!("unsupported {key} {}", value.describe()))
 }
 
 fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
@@ -200,7 +199,17 @@ fn cross_references(data: &[u8]) -> std::result::Result<(Xref, Dict), Failure> {
 }
 
 impl Document {
+    /// Reads a PDF; an encrypted one opens with the empty user password
+    /// (docs/adr/0063).
     pub fn parse(data: &[u8]) -> Result<Document> {
+        Document::parse_with_password(data, "")
+    }
+
+    /// Reads a PDF, opening an encrypted one with `password` as the user
+    /// password and then as the owner password. The empty password is no
+    /// password: only the empty user password is tried. A PDF that is not
+    /// encrypted ignores the password (docs/adr/0063).
+    pub fn parse_with_password(data: &[u8], password: &str) -> Result<Document> {
         let header = data
             .strip_prefix(b"%PDF-")
             .ok_or_else(|| Error::new("not a PDF: no %PDF- header"))?;
@@ -215,6 +224,7 @@ impl Document {
             trailer: Dict::new(),
             version,
             object_streams: Mutex::new(BTreeMap::new()),
+            security: None,
             warnings: Vec::new(),
         };
         let mut document = match cross_references(data) {
@@ -226,6 +236,13 @@ impl Document {
             Err(Failure::Broken) => rebuild::rebuild(unread)?,
             Err(Failure::Fatal(error)) => return Err(error),
         };
+        document.security = document.security(password)?;
+        // Object streams read while opening the encryption are not decrypted.
+        document
+            .object_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         if let Some(value) = document.get(&document.catalog()?, "Version")? {
             let catalog_version = value
                 .as_name()
@@ -234,6 +251,30 @@ impl Document {
             document.version = version.max(catalog_version);
         }
         Ok(document)
+    }
+
+    /// The standard security handler of the trailer's `Encrypt`, opened
+    /// with the password, if the PDF is encrypted (docs/adr/0063).
+    fn security(&self, password: &str) -> Result<Option<encrypt::Security>> {
+        let Some(value) = self.trailer.get(b"Encrypt".as_slice()) else {
+            return Ok(None);
+        };
+        let dictionary = match value {
+            Object::Ref(r) => Some(r.num),
+            _ => None,
+        };
+        let Object::Dict(encrypt) = self.resolve(value)? else {
+            return Err(Error::new("Encrypt is not a dictionary"));
+        };
+        let id = match self.get(&self.trailer, "ID")? {
+            Some(Object::Array(ids)) => match ids.first().map(|o| self.resolve(o)).transpose()? {
+                Some(Object::String(s)) => s,
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let password = (!password.is_empty()).then_some(password);
+        encrypt::Security::open(&encrypt, &id, dictionary, password, &|o| self.resolve(o)).map(Some)
     }
 
     /// The effective PDF version (major, minor) from the header and catalog.
@@ -285,7 +326,10 @@ impl Document {
                     Some(Ref { num, generation }),
                     |dict| self.stream_length(dict, chain),
                 )?;
-                Ok(value)
+                match &self.security {
+                    Some(security) => security.decrypt(value, Ref { num, generation }),
+                    None => Ok(value),
+                }
             }
             Some(Entry::Compressed { stream, index }) => {
                 self.object_stream(stream, chain)?.load(num, index)
