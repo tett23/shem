@@ -255,10 +255,13 @@ fn adr0050_i4_rejects_a_name_index_offset_past_the_end_on_32_bit() {
 
 #[test]
 fn adr0050_i4_limits_input_to_a_single_name_keyed_font_without_postscript() {
-    for extra_dict in [&[139, 12, 21][..], &[139, 139, 139, 12, 30], &[139, 12, 20]] {
+    for extra_dict in [&[139, 139, 139, 12, 30][..], &[139, 12, 20]] {
         let input = font(Section::Default, Section::Default, &[], 2, extra_dict);
         assert!(Cff::parse_type1c(&input).is_err());
     }
+    // PostScript in the Top DICT is skipped since docs/adr/0067.
+    let input = font(Section::Default, Section::Default, &[], 2, &[139, 12, 21]);
+    assert!(Cff::parse_type1c(&input).is_ok());
     let mut input = font(Section::Default, Section::Default, &[], 2, &[]);
     input[0] = 2;
     assert!(Cff::parse_type1c(&input).is_err());

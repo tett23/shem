@@ -41,6 +41,8 @@ Type 0 fonts can read one- to four-byte character codes in horizontal or vertica
 Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
+It also reads `MMType1` fonts as Type 1, CFF outlines in `FontFile2`, TrueType Collections, CFF files with more than one font, and variable and CFF2 fonts at their default instance.
+Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation Serif, Sans, and Mono for simple fonts, and Noto Sans CJK and Noto Serif CJK for CIDFonts of the Adobe Japan1, GB1, CNS1, and Korea1 character collections. The CLI writes a warning for each substitute it uses. `Symbol`, `ZapfDingbats`, other symbolic fonts, and other CIDFonts that are not embedded remain errors.
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
@@ -193,3 +195,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made.
 The JPEG decoder computes with the integer formulas of the Independent JPEG Group's libjpeg, written again here; see [NOTICE](NOTICE).
 The bundled CJK CMaps are distributed under the [Adobe CMap Resources license](LICENSE-Adobe-CMaps.md).
 The bundled glyph-name mappings are distributed under the [Adobe Glyph List license](LICENSE-Adobe-AGL.md).
+The bundled Liberation fonts (Copyright (c) 2012 Red Hat, Inc.; digitized data copyright (c) 2010 Google Corporation) are distributed under the SIL Open Font License 1.1 ([fonts/liberation/LICENSE](fonts/liberation/LICENSE)).
+The bundled Noto Sans CJK (Copyright 2014-2021 Adobe) and Noto Serif CJK (Copyright 2017-2024 Adobe) fonts are distributed under the SIL Open Font License 1.1 ([fonts/noto-cjk/LICENSE](fonts/noto-cjk/LICENSE)).
+The fonts add about 100 MB to the binary and to `shem.wasm`.

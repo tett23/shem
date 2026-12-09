@@ -46,6 +46,12 @@ impl CMap {
             .map(|(_, cmap)| cmap)
     }
 
+    /// The bytes of a predefined CMap, for the CJK substitutes
+    /// (docs/adr/0067).
+    pub(super) fn predefined_data(name: &[u8]) -> Option<&'static [u8]> {
+        predefined::data(name)
+    }
+
     pub(super) fn load_predefined(doc: &Document, name: &[u8], cidfont: &Dict) -> Result<Self> {
         let data = predefined::data(name).ok_or_else(|| {
             Error::new(format!(

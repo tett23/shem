@@ -139,15 +139,16 @@ fn adr0055_i2_i3_opentype_cff_uses_the_exact_table_range() {
         &[(b"CFF ", cff.clone()), (b"cmap", vec![]), (b"zzzz", vec![])],
     );
     data[..4].copy_from_slice(b"OTTO");
-    assert_eq!(opentype_cff(&data).unwrap(), cff);
+    assert_eq!(opentype_cff(&data).unwrap(), (cff.as_slice(), false));
     assert!(opentype_truetype(&data, false).is_err());
 
+    // CFF2 and fvar are read since docs/adr/0067.
     data[12..16].copy_from_slice(b"CFF2");
-    assert!(opentype_cff(&data).is_err());
+    assert_eq!(opentype_cff(&data).unwrap(), (cff.as_slice(), true));
     data[12..16].copy_from_slice(b"CFF ");
     let last = 12 + 16 * 6;
     data[last..last + 4].copy_from_slice(b"fvar");
-    assert!(opentype_cff(&data).is_err());
+    assert_eq!(opentype_cff(&data).unwrap(), (cff.as_slice(), false));
 }
 
 #[test]
@@ -320,7 +321,7 @@ fn flags_repeat_and_short_coordinates() {
     );
 }
 
-fn component(flags: u16, glyph: u16, args: &[u8], transform: &[u8]) -> Vec<u8> {
+pub(crate) fn component(flags: u16, glyph: u16, args: &[u8], transform: &[u8]) -> Vec<u8> {
     let mut out = flags.to_be_bytes().to_vec();
     out.extend(glyph.to_be_bytes());
     out.extend(args);
@@ -328,7 +329,7 @@ fn component(flags: u16, glyph: u16, args: &[u8], transform: &[u8]) -> Vec<u8> {
     out
 }
 
-fn composite(components: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn composite(components: &[Vec<u8>]) -> Vec<u8> {
     let mut out = be16(-1).to_vec();
     out.extend([0u8; 8]);
     components.iter().for_each(|c| out.extend(c));
@@ -425,13 +426,8 @@ fn unsupported_composites() {
         1000,
     ))
     .unwrap();
-    assert!(
-        scaled_offset
-            .outline(2)
-            .unwrap_err()
-            .to_string()
-            .contains("SCALED_COMPONENT_OFFSET")
-    );
+    // SCALED_COMPONENT_OFFSET is drawn since docs/adr/0067.
+    assert!(scaled_offset.outline(2).is_ok());
     // a composite that refers to itself
     let cycle = TrueType::parse(&font(
         &[vec![], composite(&[component(XY, 1, &[0, 0], &[])])],

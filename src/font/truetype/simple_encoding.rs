@@ -166,6 +166,11 @@ impl SimpleEncoding {
         }
     }
 
+    /// The glyph name of each code.
+    pub(crate) fn glyph_names(self) -> [&'static [u8]; 256] {
+        std::array::from_fn(|code| self.glyph_name(code as u8).as_bytes())
+    }
+
     pub(crate) fn glyph_name(self, code: u8) -> &'static str {
         match (self, code) {
             (_, 0..32) => "",

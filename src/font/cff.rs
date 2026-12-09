@@ -1,16 +1,35 @@
 //! The Compact Font Format (Adobe TN 5176) and Type 2 charstrings (TN 5177).
 //!
 //! Reads one CFF font with Type 2 charstrings without hints, as
-//! `FontFile3 /CIDFontType0C` or `FontFile3 /Type1C` (ADRs 0004 and 0050).
+//! `FontFile3 /CIDFontType0C` or `FontFile3 /Type1C` (ADRs 0004 and 0050),
+//! the font that a name chooses of a CFF of several, and the default
+//! instance of a CFF2 font (docs/adr/0067).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::Segment;
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
 
+mod cff2;
 mod type1c;
 pub(crate) use type1c::Type1cEncoding;
+
+/// A charstring or a subroutine: copied from a decoded stream, or
+/// borrowed from a bundled font (docs/adr/0067).
+pub(crate) type Bytes = Cow<'static, [u8]>;
+
+/// How the items of a font program are kept.
+type Keep<'a> = fn(&'a [u8]) -> Bytes;
+
+fn owned(item: &[u8]) -> Bytes {
+    Cow::Owned(item.to_vec())
+}
+
+fn borrowed(item: &'static [u8]) -> Bytes {
+    Cow::Borrowed(item)
+}
 
 fn bad(what: &str) -> Error {
     Error::new(format!("malformed CFF: {what}"))
@@ -120,6 +139,12 @@ pub fn parse_dict(data: &[u8]) -> Result<BTreeMap<u16, Vec<Fixed>>> {
 }
 
 fn parse_dict_inner(data: &[u8], strict: bool) -> Result<BTreeMap<u16, Vec<Fixed>>> {
+    parse_dict_with(data, strict, 21)
+}
+
+/// A DICT whose operators are 0 to `last` and the escaped ones: 21 in
+/// CFF, 24 in CFF2, which adds `vsindex`, `blend` and `vstore`.
+fn parse_dict_with(data: &[u8], strict: bool, last: u8) -> Result<BTreeMap<u16, Vec<Fixed>>> {
     let mut dict = BTreeMap::new();
     let mut operands = Vec::new();
     let mut i = 0;
@@ -127,7 +152,7 @@ fn parse_dict_inner(data: &[u8], strict: bool) -> Result<BTreeMap<u16, Vec<Fixed
         let b0 = data[i];
         let int = |v: i64| Fixed::from_int(v);
         match b0 {
-            0..=21 => {
+            _ if b0 <= last => {
                 let op = if b0 == 12 {
                     i += 1;
                     1200 + u16::from(u8_at(data, i)?)
@@ -268,29 +293,31 @@ pub fn bias(count: usize) -> i64 {
 }
 
 const MAX_STACK: usize = 48;
+/// The argument stack of a CFF2 charstring (OpenType 1.9 CFF2 4.3).
+const MAX_CFF2_STACK: usize = 513;
 const MAX_DEPTH: usize = 10;
 /// A glyph is interpreted in at most this many steps, a number or an
 /// operator each, in its charstring and the subroutines it calls
 /// (docs/adr/0021).
 const MAX_STEPS: usize = 65_536;
 
-/// The argument stack of a charstring, of at most MAX_STACK numbers, on the
+/// The argument stack of a charstring, of at most N numbers, on the
 /// stack of the thread: an operator takes the arguments without
 /// allocating (docs/adr/0014).
 #[derive(Clone, Copy)]
-struct Stack {
-    items: [i64; MAX_STACK],
+struct Stack<const N: usize> {
+    items: [i64; N],
     len: usize,
 }
 
-impl Stack {
-    const EMPTY: Stack = Stack {
-        items: [0; MAX_STACK],
+impl<const N: usize> Stack<N> {
+    const EMPTY: Stack<N> = Stack {
+        items: [0; N],
         len: 0,
     };
 
     fn push(&mut self, v: i64) -> Result<()> {
-        if self.len >= MAX_STACK {
+        if self.len >= N {
             return Err(Error::new("charstring stack overflow"));
         }
         self.items[self.len] = v;
@@ -311,9 +338,30 @@ impl Stack {
         self.items.copy_within(1..self.len, 0);
         self.len -= 1;
     }
+
+    /// `blend` of the default instance (OpenType 1.9 CFF2 4.5): of the
+    /// n×(k+1) operands under the count n, the n default values stay and
+    /// the n×k deltas are dropped (docs/adr/0067).
+    fn blend(&mut self, regions: usize) -> Result<()> {
+        let n = self
+            .pop()
+            .map(|n| n >> 16)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                Error::new("wrong number of arguments of the charstring operator blend")
+            })?;
+        let operands = n
+            .checked_mul(regions + 1)
+            .filter(|&operands| operands <= self.len)
+            .ok_or_else(|| {
+                Error::new("wrong number of arguments of the charstring operator blend")
+            })?;
+        self.len = self.len - operands + n;
+        Ok(())
+    }
 }
 
-impl std::ops::Deref for Stack {
+impl<const N: usize> std::ops::Deref for Stack<N> {
     type Target = [i64];
 
     fn deref(&self) -> &[i64] {
@@ -321,11 +369,22 @@ impl std::ops::Deref for Stack {
     }
 }
 
-/// The interpreter of a Type 2 charstring. Numbers are 16.16 fixed point.
-struct Interpreter<'a, 'o> {
-    global: &'a [Vec<u8>],
-    local: &'a [Vec<u8>],
-    stack: Stack,
+/// The variations of a CFF2 charstring: the number of regions of each
+/// item variation data, and the one that `vsindex` chose
+/// (docs/adr/0067).
+#[derive(Clone, Copy)]
+struct Blend<'a> {
+    regions: &'a [u16],
+    vsindex: usize,
+}
+
+/// The interpreter of a Type 2 charstring, or of a CFF2 charstring with
+/// `blend`. Numbers are 16.16 fixed point.
+struct Interpreter<'a, 'o, const N: usize> {
+    global: &'a [Bytes],
+    local: &'a [Bytes],
+    stack: Stack<N>,
+    blend: Option<Blend<'a>>,
     x: i64,
     y: i64,
     out: &'o mut Vec<Segment>,
@@ -344,7 +403,7 @@ fn fixed16(v: i64) -> Result<Fixed> {
         .ok_or_else(Error::overflow)
 }
 
-impl Interpreter<'_, '_> {
+impl<const N: usize> Interpreter<'_, '_, N> {
     fn point(&self) -> Result<(Fixed, Fixed)> {
         Ok((fixed16(self.x)?, fixed16(self.y)?))
     }
@@ -402,7 +461,7 @@ impl Interpreter<'_, '_> {
     }
 
     /// Takes the arguments, and leaves the stack empty.
-    fn args(&mut self) -> Stack {
+    fn args(&mut self) -> Stack<N> {
         std::mem::replace(&mut self.stack, Stack::EMPTY)
     }
 
@@ -431,7 +490,7 @@ impl Interpreter<'_, '_> {
         while i < code.len() {
             self.step()?;
             let b0 = code[i];
-            let push = |v: i64, stack: &mut Stack| stack.push(v);
+            let push = |v: i64, stack: &mut Stack<N>| stack.push(v);
             match b0 {
                 32..=246 => {
                     push((i64::from(b0) - 139) << 16, &mut self.stack)?;
@@ -488,12 +547,13 @@ impl Interpreter<'_, '_> {
                                         "call of a charstring subroutine that does not exist",
                                     )
                                 })?;
-                            self.run(&subrs[n], depth + 1)?;
+                            self.run(subrs[n].as_ref(), depth + 1)?;
                             if self.ended {
                                 return Ok(());
                             }
                         }
                         11 => return Ok(()),
+                        15 | 16 if self.blend.is_some() => self.variation(b0)?,
                         14 => {
                             self.width(self.stack.len() % 2 == 1);
                             if self.stack.len() >= 4 {
@@ -512,6 +572,34 @@ impl Interpreter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// `vsindex` and `blend` of a CFF2 charstring.
+    fn variation(&mut self, op: u8) -> Result<()> {
+        let Some(blend) = self.blend.as_mut() else {
+            return Err(Error::new(format!("unsupported charstring operator {op}")));
+        };
+        if op == 15 {
+            let index = self
+                .stack
+                .pop()
+                .map(|v| v >> 16)
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|&v| v < blend.regions.len())
+                .ok_or_else(|| {
+                    Error::new("vsindex of an item variation data that does not exist")
+                })?;
+            blend.vsindex = index;
+            self.stack.clear();
+            return Ok(());
+        }
+        let regions = usize::from(
+            *blend
+                .regions
+                .get(blend.vsindex)
+                .ok_or_else(|| Error::new("blend without an item variation data"))?,
+        );
+        self.stack.blend(regions)
     }
 
     fn operator(&mut self, op: u8) -> Result<()> {
@@ -681,23 +769,25 @@ pub fn charstring_outline(
     global: &[Vec<u8>],
     local: &[Vec<u8>],
 ) -> Result<Vec<Segment>> {
+    let kept = |subrs: &[Vec<u8>]| subrs.iter().map(|s| owned(s)).collect::<Vec<_>>();
     let mut out = Vec::new();
-    charstring_outline_into(code, global, local, &mut out)?;
+    charstring_outline_into(code, &kept(global), &kept(local), &mut out)?;
     Ok(out)
 }
 
 /// [`charstring_outline`] into `out`, which is cleared first.
-pub fn charstring_outline_into(
+pub(crate) fn charstring_outline_into(
     code: &[u8],
-    global: &[Vec<u8>],
-    local: &[Vec<u8>],
+    global: &[Bytes],
+    local: &[Bytes],
     out: &mut Vec<Segment>,
 ) -> Result<()> {
     out.clear();
-    let mut it = Interpreter {
+    let mut it = Interpreter::<MAX_STACK> {
         global,
         local,
         stack: Stack::EMPTY,
+        blend: None,
         x: 0,
         y: 0,
         out,
@@ -714,16 +804,55 @@ pub fn charstring_outline_into(
     Ok(())
 }
 
-/// A CFF font.
+/// The outline of a CFF2 charstring at the default instance: without a
+/// width, and ended by its end (docs/adr/0067).
+fn cff2_outline_into(
+    code: &[u8],
+    global: &[Bytes],
+    local: &[Bytes],
+    blend: Blend<'_>,
+    out: &mut Vec<Segment>,
+) -> Result<()> {
+    out.clear();
+    let mut it = Interpreter::<MAX_CFF2_STACK> {
+        global,
+        local,
+        stack: Stack::EMPTY,
+        blend: Some(blend),
+        x: 0,
+        y: 0,
+        out,
+        open: false,
+        stems: 0,
+        width_seen: true,
+        ended: false,
+        steps: 0,
+    };
+    it.run(code, 0)?;
+    it.close();
+    Ok(())
+}
+
+/// A CFF font, or a CFF2 font (docs/adr/0067).
 pub struct Cff {
-    charstrings: Vec<Vec<u8>>,
-    global: Vec<Vec<u8>>,
+    charstrings: Vec<Bytes>,
+    global: Vec<Bytes>,
     /// The local subroutines of each Font DICT (one for a font that is not CID-keyed).
-    local: Vec<Vec<Vec<u8>>>,
+    local: Vec<Vec<Bytes>>,
     /// The Font DICT of each glyph, for a CID-keyed font.
-    fd_select: Option<Vec<u8>>,
+    fd_select: Option<Vec<u16>>,
     /// CID to glyph ID, for a CID-keyed font.
     cid_to_gid: Option<BTreeMap<u16, u16>>,
+    /// The variations of a CFF2 font.
+    variations: Option<Variations>,
+}
+
+/// The variations of a CFF2 font: the number of regions of each item
+/// variation data, and the `vsindex` of the Private DICT of each Font
+/// DICT.
+struct Variations {
+    regions: Vec<u16>,
+    vsindex: Vec<usize>,
 }
 
 fn dict_offset(dict: &BTreeMap<u16, Vec<Fixed>>, op: u16, index: usize) -> Result<Option<usize>> {
@@ -735,7 +864,11 @@ fn dict_offset(dict: &BTreeMap<u16, Vec<Fixed>>, op: u16, index: usize) -> Resul
 }
 
 /// The local subroutines of a Private DICT given as `[size offset]`.
-fn local_subrs(data: &[u8], dict: &BTreeMap<u16, Vec<Fixed>>) -> Result<Vec<Vec<u8>>> {
+fn local_subrs<'a>(
+    data: &'a [u8],
+    dict: &BTreeMap<u16, Vec<Fixed>>,
+    keep: Keep<'a>,
+) -> Result<Vec<Bytes>> {
     let (Some(size), Some(offset)) = (dict_offset(dict, 18, 0)?, dict_offset(dict, 18, 1)?) else {
         return Ok(Vec::new());
     };
@@ -748,7 +881,7 @@ fn local_subrs(data: &[u8], dict: &BTreeMap<u16, Vec<Fixed>>) -> Result<Vec<Vec<
         Some(subrs) => Ok(parse_index(data, offset + subrs)?
             .0
             .into_iter()
-            .map(<[u8]>::to_vec)
+            .map(keep)
             .collect()),
     }
 }
@@ -764,14 +897,51 @@ fn font_matrix(dict: &BTreeMap<u16, Vec<Fixed>>) -> Result<Option<crate::fixed::
 }
 
 impl Cff {
+    #[cfg(test)]
     pub(crate) fn parse_type1c(data: &[u8]) -> Result<(Self, Type1cEncoding)> {
-        let (cff, encoding) = Self::parse_inner(data, true)?;
+        Self::parse_type1c_named(data, None)
+    }
+
+    /// [`Cff::parse_type1c`] of the font named `name` of the CFF, or of
+    /// its first font (docs/adr/0067).
+    pub(crate) fn parse_type1c_named(
+        data: &[u8],
+        name: Option<&[u8]>,
+    ) -> Result<(Self, Type1cEncoding)> {
+        let (cff, encoding) = Self::parse_inner(data, true, name, owned)?;
         let encoding = encoding.ok_or_else(|| bad("missing Type1C encoding"))?;
         Ok((cff, encoding))
     }
 
     pub fn parse(data: &[u8]) -> Result<Cff> {
-        Self::parse_inner(data, false).map(|(cff, _)| cff)
+        Self::parse_named(data, None)
+    }
+
+    /// [`Cff::parse`] of the font named `name` of the CFF, or of its
+    /// first font (docs/adr/0067).
+    pub(crate) fn parse_named(data: &[u8], name: Option<&[u8]>) -> Result<Cff> {
+        Self::parse_inner(data, false, name, owned).map(|(cff, _)| cff)
+    }
+
+    /// [`Cff::parse`] of a bundled font, whose charstrings and
+    /// subroutines are borrowed, not copied (docs/adr/0067).
+    pub(crate) fn parse_static(data: &'static [u8]) -> Result<Cff> {
+        Self::parse_inner(data, false, None, borrowed).map(|(cff, _)| cff)
+    }
+
+    /// The default instance of a CFF2 font (docs/adr/0067).
+    pub(crate) fn parse_cff2(data: &[u8]) -> Result<Cff> {
+        cff2::parse(data, owned)
+    }
+
+    /// The CFF or CFF2 table of an sfnt: `cff2` tells which.
+    pub(crate) fn parse_table(data: &[u8], cff2: bool, name: Option<&[u8]>) -> Result<Cff> {
+        if cff2 {
+            Self::parse_cff2(data)
+        } else {
+            Self::check_opentype_header(data)?;
+            Self::parse_named(data, name)
+        }
     }
 
     pub(super) fn check_opentype_header(data: &[u8]) -> Result<()> {
@@ -785,32 +955,34 @@ impl Cff {
         Ok(())
     }
 
-    fn parse_inner(data: &[u8], type1c: bool) -> Result<(Self, Option<Type1cEncoding>)> {
+    fn parse_inner<'a>(
+        data: &'a [u8],
+        type1c: bool,
+        name: Option<&[u8]>,
+        keep: Keep<'a>,
+    ) -> Result<(Self, Option<Type1cEncoding>)> {
         let header_size = usize::from(u8_at(data, 2)?);
         if type1c {
             Self::check_cff1_header(data, header_size, "Type1C")?;
         }
         let (names, at) = parse_index(data, header_size)?;
-        if names.len() != 1 {
-            return Err(Error::new("unsupported CFF with more than one font"));
-        }
-        if type1c && names[0].is_empty() {
+        // The font that the name chooses, or the first (docs/adr/0067).
+        let index = name
+            .and_then(|name| names.iter().position(|&n| n == name))
+            .unwrap_or(0);
+        if type1c && names.get(index).is_none_or(|name| name.is_empty()) {
             return Err(bad("Type1C requires a font name"));
         }
         let (tops, at) = parse_index(data, at)?;
-        if type1c && tops.len() != 1 {
-            return Err(bad("Type1C requires one Top DICT"));
+        if type1c && tops.len() != names.len() {
+            return Err(bad("Type1C requires one Top DICT for each font"));
         }
         let (strings, at) = parse_index(data, at)?;
         let (global, _) = parse_index(data, at)?;
-        let top = parse_dict_inner(tops.first().ok_or_else(|| bad("no Top DICT"))?, type1c)?;
-        if type1c {
-            if top.contains_key(&1221) {
-                return Err(Error::new("unsupported PostScript in Type1C Top DICT"));
-            }
-            if top.contains_key(&1230) || top.contains_key(&1220) {
-                return Err(bad("Type1C requires a single name-keyed font"));
-            }
+        let top = parse_dict_inner(tops.get(index).ok_or_else(|| bad("no Top DICT"))?, type1c)?;
+        // PostScript in the Top DICT is not read (docs/adr/0067).
+        if type1c && (top.contains_key(&1230) || top.contains_key(&1220)) {
+            return Err(bad("Type1C requires a single name-keyed font"));
         }
         if let Some(t) = top.get(&1206).and_then(|v| v.first())
             && *t != Fixed::from_int(2)?
@@ -818,10 +990,10 @@ impl Cff {
             return Err(Error::new(format!("unsupported CharstringType {t}")));
         }
         let charstrings_at = dict_offset(&top, 17, 0)?.ok_or_else(|| bad("no CharStrings"))?;
-        let charstrings: Vec<Vec<u8>> = parse_index(data, charstrings_at)?
+        let charstrings: Vec<Bytes> = parse_index(data, charstrings_at)?
             .0
             .into_iter()
-            .map(<[u8]>::to_vec)
+            .map(keep)
             .collect();
         let glyphs = charstrings.len();
         let type1c_encoding = type1c
@@ -845,7 +1017,7 @@ impl Cff {
                 ))
             }
         };
-        let global: Vec<Vec<u8>> = global.into_iter().map(<[u8]>::to_vec).collect();
+        let global: Vec<Bytes> = global.into_iter().map(keep).collect();
         let cff = if top.contains_key(&1230) {
             // CID-keyed: ROS, charset, FDArray and FDSelect
             let charset_at = dict_offset(&top, 15, 0)?
@@ -870,7 +1042,7 @@ impl Cff {
             })?;
             let local = fds
                 .iter()
-                .map(|fd| local_subrs(data, fd))
+                .map(|fd| local_subrs(data, fd, keep))
                 .collect::<Result<Vec<_>>>()?;
             let fd_select_at = dict_offset(&top, 1237, 0)?.ok_or_else(|| bad("no FDSelect"))?;
             let fd_select = parse_fd_select(data, fd_select_at, glyphs)?;
@@ -881,18 +1053,20 @@ impl Cff {
                 charstrings,
                 global,
                 local,
-                fd_select: Some(fd_select),
+                fd_select: Some(fd_select.into_iter().map(u16::from).collect()),
                 cid_to_gid: Some(cid_to_gid),
+                variations: None,
             }
         } else {
             check_matrix(top_matrix)?;
-            let local = vec![local_subrs(data, &top)?];
+            let local = vec![local_subrs(data, &top, keep)?];
             Cff {
                 charstrings,
                 global,
                 local,
                 fd_select: None,
                 cid_to_gid: None,
+                variations: None,
             }
         };
         Ok((cff, type1c_encoding))
@@ -941,7 +1115,19 @@ impl Cff {
             .get(g)
             .ok_or_else(|| Error::new(format!("glyph {gid} is not in the font")))?;
         let fd = self.fd_select.as_ref().map_or(0, |s| usize::from(s[g]));
-        charstring_outline_into(code, &self.global, &self.local[fd], out)
+        match &self.variations {
+            None => charstring_outline_into(code, &self.global, &self.local[fd], out),
+            Some(variations) => cff2_outline_into(
+                code,
+                &self.global,
+                &self.local[fd],
+                Blend {
+                    regions: &variations.regions,
+                    vsindex: variations.vsindex[fd],
+                },
+                out,
+            ),
+        }
     }
 }
 

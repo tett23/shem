@@ -333,6 +333,9 @@ struct Renderer<'a> {
     text_clip: Path,
     // The fonts of the resources, read once per page.
     fonts: BTreeMap<Vec<u8>, Arc<Font>>,
+    // The warnings of the fonts drawn with a substitute, with the operator
+    // that chose them (docs/adr/0067).
+    substitutions: Vec<(usize, String)>,
     // The ColorSpace dictionaries of the resources of the page and of its
     // forms that are indirect references, resolved once per page
     // (docs/adr/0057).
@@ -762,8 +765,17 @@ impl Renderer<'_> {
             .get(name)
             .ok_or_else(|| Error::new("no such font in the resources"))?;
         let font = self.cache.get(self.doc, obj)?;
+        self.note_substitution(&font);
         self.fonts.insert(name.to_vec(), font.clone());
         Ok(font)
+    }
+
+    /// Keeps the warning of a font drawn with a substitute (docs/adr/0067).
+    fn note_substitution(&mut self, font: &Font) {
+        if let Some(warning) = font.substitution() {
+            self.substitutions
+                .push((self.op_number, warning.to_string()));
+        }
     }
 
     /// Sets the entries of a graphics state dictionary of the resources
@@ -788,7 +800,9 @@ impl Renderer<'_> {
         let settings = ext_gstate::settings(self.doc, &dict)?;
         settings.ops.iter().try_for_each(|op| self.op(op))?;
         if let Some((font, size)) = settings.font {
-            self.state.font = Some(self.cache.get(self.doc, &Object::Ref(font))?);
+            let font = self.cache.get(self.doc, &Object::Ref(font))?;
+            self.note_substitution(&font);
+            self.state.font = Some(font);
             self.state.font_size = size;
         }
         Ok(())
@@ -1823,6 +1837,8 @@ pub struct Workspace {
     /// The masks of the clips of the last page (docs/adr/0027).
     pub(crate) clips: ClipStack,
     quad: Path,
+    /// The warnings of the substitutes of the last page (docs/adr/0067).
+    substitutions: Vec<(usize, String)>,
 }
 
 #[cfg(test)]
@@ -2012,6 +2028,11 @@ fn interpret_ops<'c>(
         text: None,
         text_clip: std::mem::take(&mut ws.text_clip),
         fonts: BTreeMap::new(),
+        substitutions: {
+            let mut substitutions = std::mem::take(&mut ws.substitutions);
+            substitutions.clear();
+            substitutions
+        },
         color_spaces: BTreeMap::new(),
         functions: Default::default(),
         form_depth: 0,
@@ -2046,6 +2067,7 @@ fn interpret_ops<'c>(
     ws.user_strokes = renderer.user_strokes;
     ws.clips = renderer.clips;
     ws.quad = renderer.quad;
+    ws.substitutions = renderer.substitutions;
     *marking = renderer.marking;
     result
 }
@@ -2066,6 +2088,14 @@ pub struct Session<'a> {
     /// rendered; only for pages borrowed by [`Session::from_pages`], whose
     /// contents outlive the session (docs/adr/0015).
     parsed: Vec<Mutex<Option<PreparedPage<'a>>>>,
+    /// The warnings of the substitutes of each page that the check read,
+    /// with their operators (docs/adr/0067).
+    substitutions: Vec<Mutex<Vec<(usize, String)>>>,
+}
+
+/// One empty list of warnings for each page.
+fn no_warnings(pages: usize) -> Vec<Mutex<Vec<(usize, String)>>> {
+    (0..pages).map(|_| Mutex::new(Vec::new())).collect()
 }
 
 struct PreparedPage<'a> {
@@ -2105,9 +2135,11 @@ impl<'a> Session<'a> {
     /// [`Session::new`], with the contents of the pages decoded on at most
     /// `jobs` threads ([`Document::pages_with`]).
     pub fn with_jobs(doc: &'a Document, dpi: u32, jobs: NonZeroUsize) -> Result<Session<'a>> {
+        let pages = doc.pages_with(jobs)?;
         Ok(Session {
             doc,
-            pages: Pages::Owned(doc.pages_with(jobs)?),
+            substitutions: no_warnings(pages.len()),
+            pages: Pages::Owned(pages),
             dpi,
             fonts: FontCache::new(),
             pictures: PictureCache::new(),
@@ -2127,6 +2159,7 @@ impl<'a> Session<'a> {
             fonts: FontCache::new(),
             pictures: PictureCache::new(),
             parsed: pages.iter().map(|_| Mutex::new(None)).collect(),
+            substitutions: no_warnings(pages.len()),
         }
     }
 
@@ -2139,6 +2172,7 @@ impl<'a> Session<'a> {
             fonts: FontCache::new(),
             pictures: PictureCache::new(),
             parsed: Vec::new(),
+            substitutions: no_warnings(1),
         }
     }
 
@@ -2174,14 +2208,16 @@ impl<'a> Session<'a> {
     /// Checks one page in the buffers of `ws`.
     pub fn check_with(&self, ws: &mut Workspace, page: usize) -> Result<()> {
         let Pages::Borrowed(pages) = self.pages else {
-            return interpret(
+            interpret(
                 self.doc,
                 self.page(page)?,
                 self.dpi,
                 false,
                 (&self.fonts, &self.pictures),
                 ws,
-            );
+            )?;
+            self.keep_substitutions(ws, page);
+            return Ok(());
         };
         let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
         let mut ops = Vec::new();
@@ -2195,11 +2231,43 @@ impl<'a> Session<'a> {
             &mut Marking::Strict,
         )
         .map_err(|e| e.at_page(p.index + 1))?;
+        self.keep_substitutions(ws, page);
         let mut slot = self.parsed[page].lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(PreparedPage { ops, plan: None });
         }
         Ok(())
+    }
+
+    /// Keeps the warnings of the substitutes of the page that `ws` checked.
+    fn keep_substitutions(&self, ws: &mut Workspace, page: usize) {
+        if let Some(slot) = self.substitutions.get(page) {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut ws.substitutions);
+        }
+    }
+
+    /// The warnings of the checked pages, in the order of `pages`: on a
+    /// page, the substitutes (docs/adr/0067) and the `notices` of the mark
+    /// mode, in the order of their operators (docs/adr/0062).
+    pub(crate) fn page_warnings(&self, pages: &[usize], notices: &[FallbackNotice]) -> Vec<String> {
+        pages
+            .iter()
+            .flat_map(|&page| {
+                let mut warnings: Vec<(usize, String)> = self
+                    .substitutions
+                    .get(page)
+                    .map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .unwrap_or_default();
+                warnings.extend(
+                    notices
+                        .iter()
+                        .filter(|notice| notice.page == page)
+                        .map(|notice| (notice.operation, notice.to_string())),
+                );
+                warnings.sort_by_key(|&(operation, _)| operation);
+                warnings.into_iter().map(|(_, warning)| warning)
+            })
+            .collect()
     }
 
     /// Renders one page in the buffers of `ws`; the image stays in `ws`
@@ -2272,6 +2340,7 @@ impl<'a> Session<'a> {
                 &mut marking,
             )
             .map_err(|e| e.at_page(page.index + 1))?;
+            self.keep_substitutions(ws, index);
             let Marking::Collect(plan) = marking else {
                 unreachable!("preflight returns its collection")
             };
@@ -2286,7 +2355,7 @@ impl<'a> Session<'a> {
         for &index in pages {
             let slot = self.parsed[index].lock().unwrap_or_else(|e| e.into_inner());
             if let Some(plan) = slot.as_ref().and_then(|prepared| prepared.plan.as_ref()) {
-                notices.extend(plan.notices(source[index].index + 1));
+                notices.extend(plan.notices(source[index].index + 1, index));
             }
         }
         Ok(notices)

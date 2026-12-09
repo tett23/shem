@@ -11,3 +11,11 @@ license in LICENSE-Adobe-CMaps.md.
 
 The bundled Adobe Glyph List is distributed under the license in
 LICENSE-Adobe-AGL.md.
+
+The bundled Liberation fonts 2.1.5 in fonts/liberation (Copyright (c) 2012
+Red Hat, Inc.; Digitized data copyright (c) 2010 Google Corporation) are
+distributed under the SIL Open Font License 1.1 in fonts/liberation/LICENSE.
+
+The bundled Noto Sans CJK fonts (Copyright 2014-2021 Adobe) and Noto Serif
+CJK fonts (Copyright 2017-2024 Adobe) in fonts/noto-cjk are distributed
+under the SIL Open Font License 1.1 in fonts/noto-cjk/LICENSE.

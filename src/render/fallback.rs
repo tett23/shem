@@ -47,6 +47,10 @@ enum Area {
 pub(crate) struct FallbackNotice {
     diagnostic: Error,
     whole_page: bool,
+    /// The page of the session and the operator, which order the notice
+    /// among the other warnings of the page (docs/adr/0067).
+    pub(super) page: usize,
+    pub(super) operation: usize,
 }
 
 impl fmt::Display for FallbackNotice {
@@ -67,7 +71,11 @@ impl Plan {
         }
     }
 
-    pub(super) fn notices(&self, page: usize) -> impl Iterator<Item = FallbackNotice> + '_ {
+    pub(super) fn notices(
+        &self,
+        page: usize,
+        index: usize,
+    ) -> impl Iterator<Item = FallbackNotice> + '_ {
         self.replacements
             .iter()
             .filter(|event| !matches!(event.area, Area::Empty))
@@ -81,6 +89,8 @@ impl Plan {
                 FallbackNotice {
                     diagnostic,
                     whole_page: self.whole_page,
+                    page: index,
+                    operation: event.operation,
                 }
             })
     }

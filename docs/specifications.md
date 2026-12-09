@@ -40,7 +40,7 @@ shem --help
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
 - 検査と描画は、ページを単位に並列に行う。一つのページは一つのスレッドで描く。ページの番号は小さい順に配り、エラーが出たら新しいページを配らず、実行中のページは最後まで処理する。報告するのは、エラーになったページのうち番号の最も小さいものとする。描画か書き出しのエラーでは、それまでに書いたファイルは残る（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - 標準出力には何も書かない。エラーは標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行で書く。
-- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)）は、すべてのページの検査と描画を終えた後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
+- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)と[埋め込まないフォントの代替](#埋め込まないフォントの代替)）は、すべてのページの検査と描画を終えた後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - 終了コードは、成功が 0、入力が範囲の外か壊れているか出力に失敗したときが 1、使い方の誤りが 64 とする。
 
 ### 静的コンテンツの代替表示
@@ -284,7 +284,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントと、グリフを内容の手続きで描く Type3 フォント（[Type3 フォント](#type3-フォント)）を扱う。ほかの `Subtype` は `unsupported font Subtype <値>` のエラーにする。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントと、グリフを内容の手続きで描く Type3 フォント（[Type3 フォント](#type3-フォント)）を扱う。`MMType1` は `Type1` と同じに読む。プログラムを埋め込まないフォントは、同梱の代替で描くか、エラーにする（[埋め込まないフォントの代替](#埋め込まないフォントの代替)）。ほかの `Subtype` は `unsupported font Subtype <値>` のエラーにする。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)、[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
 
 埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で、プログラムの種類（TrueType、CFF、Type1C、Type 1）ごとに、多くとも一度伸長して読む。
 同じストリームを参照するフォントは、そこから読んだ表を共有する。
@@ -295,9 +295,10 @@ CFF、Type1C、Type 1 の表は、要るものを写して持ち、伸長した�
 ### Type 0 フォント
 
 - `Encoding` は ISO 32000-1 の表 118 の定義済み CMap、または埋め込み CMap のストリームを扱う。名前で指定した Identity では、文字列を 2 バイトずつの CID とし、長さが奇数ならエラーにする。他の定義済み CMap には[同梱 CMap](#同梱-cmap)の規則を使う。
-- `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
+- `CIDFontType0` は `FontFile3 /Subtype /CIDFontType0C` の裸の CFF を読む。CFF が二つ以上のフォントを持てば、Name INDEX の名前が `BaseFont`（接頭辞 `ABCDEF+` を除いたもの）と合うフォントを、無ければ最初のフォントを使う（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。Top DICT に `ROS` があれば charset（形式 0、1、2）で CID からグリフ ID を引き、なければ CID をグリフ ID とする。CID-keyed の CFF は `FDArray` と `FDSelect`（形式 0、3）で局所のサブルーチンを選ぶ。`FontMatrix` は `[0.001 0 0 0.001 0 0]` だけを認める。
 - Type 2 charstring は、パスの演算子、`endchar`、サブルーチンの呼び出し、ヒントの演算子（数えるだけ）を解釈する。算術と記憶の演算子、`random`、`seac` の形の `endchar` はエラーにする。スタックは 48、呼び出しの深さは 10 までとする。
-- `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせと `SCALED_COMPONENT_OFFSET` をエラーにし、入れ子は 8 段までとする。
+- `CIDFontType2` は `FontFile2` の `head`、`maxp`、`loca`、`glyf` を読む。2 次の曲線は 3 次に直す。複合のグリフは、点の合わせをエラーにし、入れ子は 8 段までとする。`SCALED_COMPONENT_OFFSET` の部品は、位置 (dx, dy) にも部品の 2×2 の変換を掛けてから足す（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
+- TrueType Collection と CFF の輪郭（`OTTO`）の `FontFile2` は、[埋め込み OpenType](#埋め込み-opentype) の規則で読む（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
 - `CIDToGIDMap` を省略するか `/Identity` を指定すると、CID をそのままグリフ ID にする。ストリームの場合は、復号した先頭から CID 0、1、2 の順に 2 バイトのビッグエンディアン整数を読み、グリフ ID にする。復号後の長さは正の偶数で 131,072 バイトまでとする。使う CID の項目が欠ける場合は、埋め込み CMap で定めた代替規則を適用する。名前で指定した Identity での項目の欠落や、明示のグリフ ID がフォントの範囲外なら、描画前にエラーにする（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 - グリフ ID で選んだ輪郭は、同じグリフ ID を指す CID の間で共有する。横書きの幅と縦書きの位置ベクトル、字送りは各 CID の値を使う（[ADR 0043](adr/0043-read-stream-cid-to-gid-maps.md)）。
 - `W` と `W2` の範囲は、読んだときに、重ならない区間の並びに作りなおし、CID を二分探索で引く。
@@ -337,6 +338,7 @@ ISO 32000-1 の表 118 のうち、Identity 以外の 59 種をネイティブ�
 ### 単純 TrueType フォント
 
 `/Subtype /TrueType` で、`FontDescriptor` の `FontFile2` に埋め込んだ TrueType を使う。`Flags` は符号なし 32 ビットの整数とし、`Symbolic` と `Nonsymbolic` の一方が設定されていることを求める（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0048](adr/0048-render-symbolic-simple-truetype-fonts.md)）。
+TrueType Collection と CFF の輪郭（`OTTO`）の `FontFile2` は、[埋め込み OpenType](#埋め込み-opentype) の規則で読む（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
 
 文字列は一文字につき 1 バイトとし、横書きで描く。`FirstChar` と `LastChar` は 0〜255 の整数とする。`Widths` の配列には `FirstChar` から `LastChar` までのコードの幅が順に一つずつ必要である。その範囲外のコードの幅は `MissingWidth` を使う。省略時は 0 とする。同じグリフ ID を指すコードの輪郭は共有し、幅と `Tw` の適用は元のコードで決める。
 
@@ -358,7 +360,7 @@ PDF の対応で得たグリフ名からフォント内のグリフを選ぶ。T
 
 ### 単純 Type 1 フォントの Type1C
 
-`/Subtype /Type1` の `FontDescriptor` から `FontFile3 /Subtype /Type1C` を読み、CFF 1 の名前付きフォントを一つ使う。Type 2 charstring と `FontMatrix` には CIDFont と同じ輪郭の規則を適用する。Top DICT に PostScript があれば描画前にエラーにする（[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)）。
+`/Subtype /Type1` の `FontDescriptor` から `FontFile3 /Subtype /Type1C` を読み、CFF 1 の名前付きフォントを一つ使う。CFF が二つ以上のフォントを持てば、`CIDFontType0` と同じく `BaseFont` の名前でフォントを選ぶ。Type 2 charstring と `FontMatrix` には CIDFont と同じ輪郭の規則を適用する。Top DICT の PostScript（演算子 `12 21`）は読み飛ばす（[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
 
 CFF の `charset` は、定義済みの ISOAdobe、Expert、ExpertSubset と、フォント固有の形式 0、1、2 を扱う。`charset` の SID は、CFF の定義済みの文字列かフォントの `String INDEX` からグリフ名に変換する。グリフ数を超える範囲、文字列の欠落、グリフ名の重複は描画前にエラーにする。
 
@@ -388,6 +390,7 @@ Type 1 の `callothersubr` は Flex の 0〜2 番とヒント置換の 3 番を�
 
 有効な PDF の版が 1.6 以上の場合は、フォント記述子の `FontFile3` のうち、ストリーム辞書で `/Subtype /OpenType` を指定したフォントを扱う。
 `TrueType` と `CIDFontType2` の辞書には `glyf` の輪郭を使い、`Type1` と `CIDFontType0` の辞書には `CFF ` の CFF 1 の輪郭を使う。
+`CIDFontType0` の辞書は、`CFF ` が無ければ `CFF2` の輪郭を使う（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
 テーブルのタグは 4 バイトで、`CFF ` の最後の 1 バイトは空白である。
 単純フォントは既存のエンコーディングの規則でグリフを選び、CIDFont は既存の CID からグリフ ID への変換を使う。
 字送りと縦書きの位置は PDF の幅と縦書き用メトリクスで決まる。
@@ -400,8 +403,75 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 `Type1` では `FontFile`、`TrueType` と `CIDFontType2` では `FontFile2` が解決でき、値が `null` 以外なら、そのキーを優先する。
 キーの解決または選んだ値の型やデータに誤りがあれば、そのエラーを返す。
 
-必須テーブルが欠けている場合や復号済みストリームの外を参照する場合、CFF2、フォントコレクション、`fvar` のある可変フォントでは事前検査でエラーを返す。
+必須テーブルが欠けている場合や復号済みストリームの外を参照する場合は、事前検査でエラーを返す。
+`Type1` の辞書の `CFF2` は、グリフの名前を持たないので、事前検査でエラーを返す。
 事前検査でフォントのエラーが出た場合は、`--on-unsupported mark` を指定しても画像は出力しない（[ADR 0055](adr/0055-render-embedded-opentype-fonts.md)）。
+
+`fvar` のある可変フォントは、既定のインスタンスで描く。`gvar` と `HVAR` は読まない。
+`CFF2` の charstring は既定のインスタンスで描く。`vsindex` と Private DICT の `vsindex`（既定は 0）で選んだ VariationStore の項目の領域の数 k から、`blend` の被演算子 n×(k+1)+1 個のうち既定の値の n 個を残して差分を捨てる。
+`CFF2` の charstring は幅を持たず、`endchar` が無くても終わりでパスを閉じる。スタックは 513 までとする。
+`CFF2` の `FDSelect` は形式 0、3、4 を読み、`FDSelect` の無い一つの Font DICT のフォントはすべてのグリフにその辞書を使う（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
+
+`FontFile2` は、PDF の版によらず、次のとおり読む（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
+TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6）が `BaseFont`（接頭辞を除いたもの）と合うフォントを、無ければ最初のフォントを使う。
+選んだフォントが CFF の輪郭（`OTTO`）を持てば、辞書の種類（`TrueType` か `CIDFontType2`）によらず、`CFF ` か `CFF2` の輪郭をグリフ ID で、charset を通さずに引く。
+グリフ ID は、`CIDFontType2` では `CIDToGIDMap` で、単純フォントでは[単純 TrueType フォント](#単純-truetype-フォント)の `cmap` の規則で求める。
+`fvar` のある可変フォントは、`FontFile3` と同じく既定のインスタンスで描く。
+
+### 埋め込まないフォントの代替
+
+プログラム（`FontFile`、`FontFile2`、`FontFile3`）を持たないフォントは、バイナリと wasm に同梱した代替のフォントで描く（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
+代替は、Liberation 2.1.5 の Serif、Sans、Mono の 12 のファイル（`fonts/liberation/`）と、Noto CJK の 4 つの OpenType Collection（`fonts/noto-cjk/`）である。
+同梱のフォントは、プロセスで一度だけ読み、文書の間で共有する。
+代替の輪郭のキャッシュは、文書の中で同じ代替を使うフォントの間で共有する。
+
+単純フォント（`Type1`、`TrueType`、`MMType1`）は、Liberation の代替で描く。
+標準の 14 のフォントは、`Times-Roman`、`Times-Bold`、`Times-Italic`、`Times-BoldItalic`、`Helvetica`、`Helvetica-Bold`、`Helvetica-Oblique`、`Helvetica-BoldOblique`、`Courier`、`Courier-Bold`、`Courier-Oblique`、`Courier-BoldOblique`、`Symbol`、`ZapfDingbats` の名前を `BaseFont` に持つフォントである。
+`FontDescriptor` が無いフォントは、標準の 14 のフォントに限り代替を使い、ほかは今と同じエラーにする。
+
+代替を選ぶ前に、次のフォントを除く。除いたフォントは代替を使わず、今と同じエラー（`font program not embedded` など）にする。
+
+- `BaseFont` の名前（接頭辞と、`,` か `-` から後ろを除いたもの）が `Symbol` か `ZapfDingbats` のフォント。
+- `Flags` の `Symbolic` が立ち、`Encoding` を持たないフォント。
+
+残りのフォントは、次の順で代替を選ぶ。
+
+1. `BaseFont` から接頭辞（`ABCDEF+`）と、`,` か `-` から後ろを除いた名前が、`Times`、`TimesNewRoman`、`TimesNewRomanPS`、`TimesNewRomanPSMT` なら Serif、`Helvetica`、`Arial`、`ArialMT` なら Sans、`Courier`、`CourierNew`、`CourierNewPS`、`CourierNewPSMT` なら Mono とする。名前は大文字と小文字を区別して比べる。
+2. 表に無ければ、`Flags` の `FixedPitch` なら Mono、`Serif` なら Serif、どちらでもなければ Sans とする。
+3. 名前が `Bold` を含むか `FontWeight` が 600 以上なら太字とする。名前が `Italic` か `Oblique` を含むか、`ItalicAngle` が 0 でないか、`Flags` の `Italic` が立てば斜体とする。
+
+文字のコードは、`Encoding`（無ければ StandardEncoding）でグリフの名前にし、Adobe Glyph List で Unicode にして、代替の `cmap` の `(3, 1)` でグリフを引く。
+引けないコードは、グリフを描かず、送りだけを進める。
+送りは `Widths` を使う。
+`Widths` の無い標準の 14 のフォントは、代替の `hmtx` の幅を 1000 em の単位にして使い、グリフの無いコードには `MissingWidth`（省略時は 0）を使う。
+標準の 14 でないフォントに `Widths` が無ければ、今と同じエラーにする。
+
+
+`CIDSystemInfo` の `Ordering` が `Japan1`、`GB1`、`CNS1`、`Korea1` の CIDFont は、Noto CJK の代替で描く。
+ほかの `Ordering` の CIDFont は、今と同じエラーにする。
+地域は、`Japan1` を `jp`、`GB1` を `sc`、`Korea1` を `kr` とし、`CNS1` は Type0 の `Encoding` の CMap の名前が `HKscs` で始まれば `hk`、そうでなければ `tc` とする。
+字体は、CIDFont の `BaseFont`（名前の `#XX` を戻したバイト列）から接頭辞を除いた名前と `FontDescriptor` で、次の順に選ぶ。
+名前が語を含むとは、語の ASCII（UTF-8）のバイト列、UTF-16BE のバイト列、地域の符号化（`jp` は Shift_JIS、`sc` は GBK、`tc` と `hk` は Big5、`kr` は UHC）のバイト列のどれかを、大文字と小文字を区別して含むことをいう。
+
+1. 名前が地域の Serif の語を含めば Serif とする。語は、`jp` が `Mincho`、`Ryumin`、明朝、`sc` が `Song`、`Sun`、`Kai`、宋、楷、`tc` と `hk` が `Ming`、`Sung`、`Kai`、明、宋、楷、`kr` が `Batang`、`Myeongjo`、바탕、명조である。
+2. そうでなく、`Flags` の `FixedPitch` が立つか名前が `Mono` を含めば、`NotoSansMonoCJK` とする。
+3. そうでなく、名前が地域の Sans の語を含めば Sans とする。語は、`jp` が `Gothic`、`Maru`、ゴシック、`sc`、`tc`、`hk` が `Hei`、黑、`kr` が `Dotum`、`Gulim`、`Gothic`、돋움、굴림、고딕である。
+4. そうでなく、`Flags` の `Serif` が立てば Serif、立たなければ Sans とする。
+5. 名前が `Bold` を含むか、`W` の直後の十進の数字の並びの値が 6 以上か、`FontWeight` が 600 以上なら Bold、そうでなければ Regular とする。
+
+文字のコードから CID までは、今の CMap の規則（未定義文字用の対応と CID 0 を含む）を使う。
+ただし、CMap の通常の対応で得た CID は、代替がグリフを引けなくても、グリフを持つものとして扱う。
+CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`、`UniCNS-UTF16-H`、`UniKS-UTF16-H` の対応を逆に引いて集める。`WMode` によらず、H の対応だけを使う。
+候補は、U+2E80〜U+2FDF の部首でないものを先に、それぞれの中では値の小さい順に試し、代替の `cmap` の形式 12（`3, 10`）、無ければ `(3, 1)` で最初に引けたグリフを使う。
+`WMode` 1 では、そのグリフに `GSUB` の `vert` の単一置換（型 1）を当てる。`vert` は、文字体系 `kana`、`hani`、`hang`、`DFLT` の順に既定の言語系を探し、最初に見つかったものを使う。
+どの候補も引けない CID は、グリフを描かず、送りだけを進める。
+輪郭は CFF の charset を通さず、グリフ ID で直に引く。
+送りと縦書きの位置は、今と同じく `W`、`DW`、`W2`、`DW2` を使う。
+
+代替で描いたフォントは、ページの警告 `substituted <代替> for <BaseFont>` を持つ。
+`<代替>` は、Liberation ではファイルの名前（`LiberationSans-Regular.ttf` など）、Noto CJK では PostScript 名（`NotoSerifCJKjp-Regular` など）である。
+`<BaseFont>` は単純フォントではフォントの、CIDFont では CIDFont の `BaseFont` で、0x21〜0x7E でないバイトを `#XX`（大文字の 16 進）で書く。
+警告は、フォントを `Tf` か `gs` で選んだ演算子の順に、[コマンド](#コマンド)の形で書く。ライブラリと wasm は、この警告を返さない。
 
 ### Type3 フォント
 

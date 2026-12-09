@@ -325,7 +325,10 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
             PageError::Render(e) => e,
             PageError::Consume(_, e) => io(e),
         })?;
-    notices.iter().for_each(|notice| warn(&notice.to_string()));
+    session
+        .page_warnings(&indices, &notices)
+        .iter()
+        .for_each(|warning| warn(warning));
     Ok(())
 }
 
