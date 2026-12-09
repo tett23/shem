@@ -475,11 +475,7 @@ impl Machine {
             }
             Index => {
                 let n = self.count()?;
-                let i = self
-                    .stack
-                    .len()
-                    .checked_sub(n + 1)
-                    .ok_or_else(malformed)?;
+                let i = self.stack.len().checked_sub(n + 1).ok_or_else(malformed)?;
                 self.push(self.stack[i])
             }
             Roll => {

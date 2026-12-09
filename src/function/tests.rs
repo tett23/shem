@@ -140,7 +140,10 @@ fn adr0065_a2_conditional_and_stack_operators() {
     assert_eq!(one("{ 1 2 pop }"), n("1"));
     assert_eq!(one("{ 3 dup mul }"), n("9"));
     assert_eq!(one("{ 1 2 exch sub }"), n("1"));
-    assert_eq!(run("{ 1 2 2 copy }", &[], 4).unwrap(), [1, 2, 1, 2].map(|v| n(&v.to_string())));
+    assert_eq!(
+        run("{ 1 2 2 copy }", &[], 4).unwrap(),
+        [1, 2, 1, 2].map(|v| n(&v.to_string()))
+    );
     assert_eq!(one("{ 5 6 7 2 index }"), n("5"));
     assert_eq!(
         run("{ 1 2 3 3 1 roll }", &[], 3).unwrap(),
@@ -155,7 +158,9 @@ fn adr0065_a2_conditional_and_stack_operators() {
     assert_eq!(run("{ exch }", &["2", "3"], 2).unwrap(), [n("3"), n("2")]);
     // A comment and a nested ifelse.
     assert_eq!(
-        one("{ % a comment\n 2 dup 1 gt { dup 2 gt { 10 } { 20 } ifelse } { 30 } ifelse exch pop }"),
+        one(
+            "{ % a comment\n 2 dup 1 gt { dup 2 gt { 10 } { 20 } ifelse } { 30 } ifelse exch pop }"
+        ),
         n("20")
     );
 }
@@ -174,7 +179,14 @@ fn adr0065_a2_inputs_and_outputs_are_clipped() {
 
 #[test]
 fn adr0065_a2_malformed_programs_are_errors() {
-    for program in ["1 2 add", "{ 1 2 add", "{ add }", "{ 1 { 2 } }", "{ 1 foo }", "{ true }"] {
+    for program in [
+        "1 2 add",
+        "{ 1 2 add",
+        "{ add }",
+        "{ 1 { 2 } }",
+        "{ 1 foo }",
+        "{ true }",
+    ] {
         let e = run(program, &[], 1);
         assert!(
             e.as_ref()
@@ -225,7 +237,10 @@ fn nested(levels: usize) -> Vec<Vec<u8>> {
 #[test]
 fn adr0065_i7_nine_nested_functions_are_too_complex() {
     // Eight levels, the type 2 included, are read.
-    assert_eq!(load(&nested(7)).unwrap().eval(&[n("0.5")]).unwrap(), [n("0.5")]);
+    assert_eq!(
+        load(&nested(7)).unwrap().eval(&[n("0.5")]).unwrap(),
+        [n("0.5")]
+    );
     for levels in [8, 9, 20] {
         assert_eq!(
             load(&nested(levels)).unwrap_err().message(),
@@ -234,8 +249,7 @@ fn adr0065_i7_nine_nested_functions_are_too_complex() {
     }
     // A function that calls itself is too complex too.
     let cycle = load(&[
-        b"<< /FunctionType 3 /Domain [0 1] /Functions [2 0 R] /Bounds [] /Encode [0 1] >>"
-            .to_vec(),
+        b"<< /FunctionType 3 /Domain [0 1] /Functions [2 0 R] /Bounds [] /Encode [0 1] >>".to_vec(),
     ]);
     assert_eq!(cycle.unwrap_err().message(), "function too complex");
 }
@@ -252,11 +266,16 @@ fn adr0065_i7_too_many_operations_or_samples_are_too_complex() {
     );
     // The operations of a procedure count.
     let looped = format!("{{ true {{ {} }} if }}", "1 pop ".repeat(1 << 15));
-    assert_eq!(run(&looped, &[], 0).unwrap_err().message(), "function too complex");
+    assert_eq!(
+        run(&looped, &[], 0).unwrap_err().message(),
+        "function too complex"
+    );
     // 2^24 samples and one more.
     let sampled = |size: &str| {
         load(&[stream(
-            &format!("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [{size}] /BitsPerSample 1"),
+            &format!(
+                "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [{size}] /BitsPerSample 1"
+            ),
             &[0; 4],
         )])
     };
@@ -285,7 +304,10 @@ fn adr0065_i6_a_sampled_function_interpolates_its_samples() {
     .unwrap();
     // At the sample points.
     assert_eq!(f.eval(&[n("0"), n("0")]).unwrap(), [n("0"), n("1")]);
-    assert_eq!(f.eval(&[n("1"), n("0")]).unwrap()[0], Fixed::from_raw(1_684_300_900));
+    assert_eq!(
+        f.eval(&[n("1"), n("0")]).unwrap()[0],
+        Fixed::from_raw(1_684_300_900)
+    );
     // Between: (0 + 100) / 2 = 50 of 255.
     let half = f.eval(&[n("0.5"), n("0")]).unwrap();
     assert_eq!(half[0], Fixed::from_raw(842_150_450));
@@ -293,7 +315,10 @@ fn adr0065_i6_a_sampled_function_interpolates_its_samples() {
     let middle = f.eval(&[n("0.5"), n("1.5")]).unwrap();
     assert_eq!(middle[0], Fixed::from_raw(2_736_988_963));
     // Clipped to the domain.
-    assert_eq!(f.eval(&[n("9"), n("9")]).unwrap()[0], f.eval(&[n("1"), n("2")]).unwrap()[0]);
+    assert_eq!(
+        f.eval(&[n("9"), n("9")]).unwrap()[0],
+        f.eval(&[n("1"), n("2")]).unwrap()[0]
+    );
 }
 
 #[test]
@@ -336,10 +361,10 @@ fn adr0065_i6_encode_decode_and_order_3() {
 #[test]
 fn adr0065_i2_an_exponential_function_of_any_exponent() {
     let f = |exponent: &str| {
-        load(&[format!(
-            "<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N {exponent} >>"
-        )
-        .into_bytes()])
+        load(&[
+            format!("<< /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N {exponent} >>")
+                .into_bytes(),
+        ])
         .unwrap()
     };
     assert_eq!(f("1").eval(&[n("0.25")]).unwrap(), [n("0.25"), n("0.75")]);
@@ -444,7 +469,10 @@ impl Expr {
             Expr::Add(a, b) => a.value(x).checked_add(b.value(x)).unwrap(),
             Expr::Sub(a, b) => a.value(x).checked_sub(b.value(x)).unwrap(),
             Expr::Mul(a, b) => a.value(x).checked_mul(b.value(x)).unwrap(),
-            Expr::Div(a, d) => a.value(x).checked_div(Fixed::from_int(*d).unwrap()).unwrap(),
+            Expr::Div(a, d) => a
+                .value(x)
+                .checked_div(Fixed::from_int(*d).unwrap())
+                .unwrap(),
             Expr::Branch(a, b, c, d) => {
                 if a.value(x) < b.value(x) {
                     c.value(x)
@@ -472,7 +500,10 @@ fn adr0065_i4_a_calculator_function_agrees_with_its_samples() {
         // The samples at x = 0, 1, …, 16, as 32-bit integers of the
         // value in units of 2^-16 offset by 2^31, decoded by Decode.
         let values: Vec<Fixed> = (0..points)
-            .map(|i| expr.value(Fixed::from_int(i).unwrap()).clamp(n("-1000"), n("1000")))
+            .map(|i| {
+                expr.value(Fixed::from_int(i).unwrap())
+                    .clamp(n("-1000"), n("1000"))
+            })
             .collect();
         let samples: Vec<u8> = values
             .iter()
@@ -491,7 +522,10 @@ fn adr0065_i4_a_calculator_function_agrees_with_its_samples() {
             let b = sampled.eval(&[x]).unwrap()[0];
             assert_eq!(a, values[i as usize], "{program} at {i}");
             // The samples hold 16 fraction bits.
-            assert!((a.raw() - b.raw()).abs() <= (1 << 15) + 1, "{program} at {i}: {a} {b}");
+            assert!(
+                (a.raw() - b.raw()).abs() <= (1 << 15) + 1,
+                "{program} at {i}: {a} {b}"
+            );
         }
     }
 }

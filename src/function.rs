@@ -91,9 +91,7 @@ impl Function {
         match &self.kind {
             Kind::Exponential { c0, .. } => c0.len(),
             Kind::Stitching { functions, .. } => functions[0].outputs(),
-            Kind::Sampled(_) | Kind::Calculator(_) => {
-                self.range.as_ref().map_or(0, Vec::len)
-            }
+            Kind::Sampled(_) | Kind::Calculator(_) => self.range.as_ref().map_or(0, Vec::len),
         }
     }
 
@@ -185,7 +183,11 @@ fn load_at(doc: &Document, obj: &Object, cache: &mut Cache, depth: usize) -> Res
 fn numbers(doc: &Document, dict: &Dict, key: &str) -> Result<Option<Vec<Fixed>>> {
     match doc.get(dict, key)? {
         None => Ok(None),
-        Some(Object::Array(a)) => a.iter().map(|v| doc.number(v)).collect::<Result<_>>().map(Some),
+        Some(Object::Array(a)) => a
+            .iter()
+            .map(|v| doc.number(v))
+            .collect::<Result<_>>()
+            .map(Some),
         Some(_) => Err(malformed(key)),
     }
 }
@@ -344,7 +346,9 @@ impl Sampled {
         };
         let samples = size
             .iter()
-            .try_fold(1usize, |acc, &s| acc.checked_mul(s).filter(|&v| v <= MAX_SAMPLES))
+            .try_fold(1usize, |acc, &s| {
+                acc.checked_mul(s).filter(|&v| v <= MAX_SAMPLES)
+            })
             .ok_or_else(too_complex)?;
         let bits = match doc.get(dict, "BitsPerSample")?.and_then(|v| v.as_int()) {
             Some(b @ (1 | 2 | 4 | 8 | 12 | 16 | 24 | 32)) => b as u32,

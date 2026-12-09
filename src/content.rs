@@ -66,7 +66,10 @@ pub enum Operator<'a> {
     /// stroke color space (docs/adr/0027).
     FillComponents(Components),
     StrokeComponents(Components),
-    FillColor(Fixed),
+    /// `scn` and `SCN`: the components of a color in any space but
+    /// Pattern (docs/adr/0065).
+    FillColor(Components),
+    StrokeColor(Components),
     BeginText,
     EndText,
     Font(Cow<'a, [u8]>, Fixed),
@@ -93,30 +96,43 @@ pub enum Operator<'a> {
     EndCompat,
 }
 
-/// The components of `sc` and `SC`: one to four numbers, held without an
-/// allocation (docs/adr/0013).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Components {
-    count: u8,
-    values: [Fixed; 4],
+/// The components of `sc`, `SC`, `scn` and `SCN`: one to four numbers
+/// held without an allocation (docs/adr/0013), or up to
+/// [`MAX_COMPONENTS`] numbers of a DeviceN in an allocation
+/// (docs/adr/0065).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Components {
+    Few { count: u8, values: [Fixed; 4] },
+    Many(std::sync::Arc<[Fixed]>),
 }
 
+/// The most components of a color: those of a DeviceN space of 32
+/// colorants (ISO 32000-2 8.6.6.5).
+pub const MAX_COMPONENTS: usize = 32;
+
 impl Components {
-    /// The components of one to four values.
+    /// The components of one to [`MAX_COMPONENTS`] values.
     pub fn new(values: &[Fixed]) -> Option<Components> {
-        if values.is_empty() || values.len() > 4 {
-            return None;
+        match values.len() {
+            0 => None,
+            1..=4 => {
+                let mut all = [Fixed::ZERO; 4];
+                all[..values.len()].copy_from_slice(values);
+                Some(Components::Few {
+                    count: values.len() as u8,
+                    values: all,
+                })
+            }
+            5..=MAX_COMPONENTS => Some(Components::Many(values.into())),
+            _ => None,
         }
-        let mut all = [Fixed::ZERO; 4];
-        all[..values.len()].copy_from_slice(values);
-        Some(Components {
-            count: values.len() as u8,
-            values: all,
-        })
     }
 
     pub fn as_slice(&self) -> &[Fixed] {
-        &self.values[..usize::from(self.count)]
+        match self {
+            Components::Few { count, values } => &values[..usize::from(*count)],
+            Components::Many(values) => values,
+        }
     }
 }
 
@@ -287,8 +303,8 @@ fn operator<'a>(
             _ => None,
         },
         b"M" => numbers::<1>(operands).map(|[v]| (MiterLimit(v), Place::Anywhere)),
-        b"sc" => components(operands).map(|c| (FillComponents(c), Place::Anywhere)),
-        b"SC" => components(operands).map(|c| (StrokeComponents(c), Place::Anywhere)),
+        b"sc" => components(operands, 4).map(|c| (FillComponents(c), Place::Anywhere)),
+        b"SC" => components(operands, 4).map(|c| (StrokeComponents(c), Place::Anywhere)),
         b"CS" => match operands {
             [n] => name(n).map(|n| (StrokeSpace(n), Place::Anywhere)),
             _ => None,
@@ -311,7 +327,8 @@ fn operator<'a>(
             [n] => name(n).map(|n| (FillSpace(n), Place::Anywhere)),
             _ => None,
         },
-        b"scn" => numbers::<1>(operands).map(|[v]| (FillColor(v), Place::Anywhere)),
+        b"scn" => components(operands, MAX_COMPONENTS).map(|c| (FillColor(c), Place::Anywhere)),
+        b"SCN" => components(operands, MAX_COMPONENTS).map(|c| (StrokeColor(c), Place::Anywhere)),
         b"BT" => return none(BeginText, Place::Page),
         b"ET" => return none(EndText, Place::Text),
         b"Tf" => match operands {
@@ -395,12 +412,13 @@ fn operator<'a>(
     })
 }
 
-/// The components of `sc` and `SC`: one to four numbers (docs/adr/0027).
-fn components(operands: &[Operand]) -> Option<Components> {
-    let mut values = [Fixed::ZERO; 4];
-    if operands.is_empty() || operands.len() > values.len() {
+/// The components of `sc` and `SC` (docs/adr/0027) or `scn` and `SCN`
+/// (docs/adr/0065): one to `most` numbers.
+fn components(operands: &[Operand], most: usize) -> Option<Components> {
+    if operands.is_empty() || operands.len() > most {
         return None;
     }
+    let mut values = [Fixed::ZERO; MAX_COMPONENTS];
     operands
         .iter()
         .zip(values.iter_mut())

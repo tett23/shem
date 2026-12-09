@@ -34,6 +34,8 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 
 現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。
 
+現在のソースでは、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN の色空間と既定の色空間も、内容ストリームと画像で読む。Separation と DeviceN の濃度の変換には、型 0、2、3、4 の PDF の関数を使える。どれも ICC のプロファイルを使わず、固定小数点の演算で行う。
+
 埋め込み TrueType の CIDFont は、`CIDToGIDMap` ストリームで指定したグリフ ID でも描ける。
 Type 0 フォントは、埋め込み CMap と ISO 32000-1 の表 118 にある定義済み CMap を使い、横書きと縦書きで 1〜4 バイトの文字コードを読める。埋め込み CMap は `UseCMap` で、別の埋め込み CMap や対応する定義済み CMap を継承できる。
 TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding`、`MacRomanEncoding`、`MacExpertEncoding` またはエンコーディング辞書を使って横書きの文字を描ける。シンボルフォントや `Encoding` を省略したフォントは、フォント内の Windows Symbol または Macintosh の文字コード表を使う。

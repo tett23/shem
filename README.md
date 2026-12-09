@@ -34,6 +34,8 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
+The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. All of this uses fixed-point arithmetic, without ICC profiles.
+
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
 Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
 Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.

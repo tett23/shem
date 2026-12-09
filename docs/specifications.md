@@ -128,7 +128,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
+解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn SCN BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
@@ -137,7 +137,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `J` は整数 1 で、0（butt）、1（round）、2（square）を認め、ほかの整数は `malformed J <値>` のエラーにする。
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
-- `sc` と `SC` は 1 個から 4 個の数を取る。`CS` は名前 1 を取る。
+- `sc` と `SC` は 1 個から 4 個の数を、`scn` と `SCN` は 1 個から 32 個の数を取る（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`CS` は名前 1 を取る。
 - `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
 - テキストオブジェクトの中では `cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - テキストオブジェクトの中の `q` と `Q` は、有効な版が PDF 2.0 以降のときに使える。両方のテキスト行列をグラフィックス状態とともに保存し、同じテキストオブジェクトの中で復元する（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
@@ -223,7 +223,7 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 
 画素の中心を CTM の逆で利用者の空間に写し、軸上の位置または中心からの距離を 0 から 1 の割合にする。
 範囲の外は最寄りの端の色とする。
-色は `FunctionType 2` で線形補間するか、`FunctionType 3` の区間を選んでから線形補間する。
+色は `FunctionType 2` で補間するか、`FunctionType 3` の区間を選んでから補間する。`N` が 1 でなければ、割合を `N` の冪にしてから補間する（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。
 区間の境界では後ろの区間を選ぶ。
 補間は小数部が 32 ビットの固定小数点で行う。
 CTM が特異なら資源を検査して描画を省く。
@@ -375,11 +375,11 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
 - バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
-- 色空間は、`DeviceGray`、`DeviceCMYK`、`ICCBased`（`N` が 1、3、4）と、それらを基にする `Indexed` とする。名前の `DeviceRGB` を含むほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は文字列で、長さが `(hival + 1) × 基の色空間の成分の数` でなければエラーにする。`hival` は 0 から 255 とする。
+- 色空間は、[色](#色) の節の色空間のどれでもよい（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`Pattern` とほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は、[色](#色) の節と同じ規則で読む。`hival` は 0 から 255 とする。
 - `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
-- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`）か、すべての組を反転した配列 `[1 0 …]` だけを認め、反転なら 8 ビットにした後に `255 − v` とする。`Indexed` の反転と、ほかの配列は `unsupported Decode <配列>` のエラーにする。
-- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、`ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引き、表のバイトを 8 ビットの成分として基の色空間で RGB にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。
+- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`、CIE、Separation、DeviceN では各成分の既定の範囲）を認める。デバイス色空間と `ICCBased` では、すべての組を反転した配列 `[1 0 …]` も認め、反転なら 8 ビットにした後に `255 − v` とする。ほかの配列は `unsupported Decode <配列>` のエラーにする。
+- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB と `ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、Separation、DeviceN は、8 ビットの成分を各成分の範囲に線形に写してから変換し、同じ標本の色を一度だけ求める。色材の名前がどれも `None` の色空間の画像は、何も描かない。
 - `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
 
 ### JPEG
@@ -439,14 +439,29 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - DeviceCMYK は `R = 255 − min(255, C + K)`、`G = 255 − min(255, M + K)`、`B = 255 − min(255, Y + K)` とする（10.3.5）。
 - RGB は、各成分を同じ `round(x × 255)` で 0 から 255 にする（[ADR 0027](adr/0027-images-and-figures.md)）。
 - `ICCBased` の色空間は、プロファイルを読まず、ストリームの `N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で RGB にする（[ADR 0027](adr/0027-images-and-figures.md)）。`Alternate` と `Range` は読まない。`N` がほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
-- Separation は、代替の色空間が DeviceCMYK か DeviceGray で、変換が `N` 1 の `FunctionType 2` のものだけを読む。濃度 `t` を `Domain` に切り詰め、`C0 + t × (C1 − C0)` を代替の色空間で RGB にする。`cs` の後の色は濃度 1 とする。色材の名前は使わない。
-- `cs` は塗りの色空間を、`CS` は線の色空間を、DeviceGray、DeviceRGB、DeviceCMYK、資源の `ICCBased` か Separation にする。組み込みの色空間と ICCBased を選んだ直後は黒とする。`g/G` と `rg/RG` は色空間と色を同時に設定する。デバイス色空間を明示して選ぶとき、対応する `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があればエラーにする（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
+- 色空間は、デバイス色空間と `ICCBased` に加えて、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN を読む（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。変換は整数と固定小数点（Q32.32、途中は i128）だけで行い、最後に `round(x × 255)` で 8 ビットにする。
+- CalGray は `A^Gamma` を `WhitePoint` の X、Y、Z に掛けて、CalRGB は各成分を `Gamma` の冪にしてから `Matrix` で、Lab は成分を `Range`（省略時は `[−100 100 −100 100]`）に切り詰めてから CIE の式で、XYZ にする。XYZ は、Bradford の順応で `WhitePoint` から D65 に写し、IEC 61966-2-1 の行列と階調で sRGB にする。`WhitePoint` は X と Z が正で Y が 1 でなければならない。`BlackPoint` は読み、使わない。
+- Indexed は、塗り、線、画像のどれでも使える。基の色空間は Indexed と Pattern のほかのどれでもよい。`lookup` は文字列かストリームで、長さが `(hival + 1) × 基の色空間の成分の数` バイトでなければエラーにする。番号は丸めてから 0 から `hival` に切り詰める。
+- Separation と DeviceN は、濃度を関数（後述）で代替の色空間の色にする。代替の色空間は、Indexed、Separation、DeviceN、Pattern のほかのどれでもよい。関数の入力の数が色材の数と、出力の数が代替の色空間の成分の数と違えばエラーにする。Separation の名前が `All` なら、代替の色空間によらず、`[0 1]` に切り詰めた濃度 `t` を灰色 `1 − t` で描く。名前が `None` の Separation と、色材の名前がどれも `None` の DeviceN は、何も描かない。DeviceN の属性の辞書（`Colorants`、`Process`、`MixingHints`）は使わない。
+- `cs` は塗りの色空間を、`CS` は線の色空間を、組み込みのデバイス色空間か、資源の `ColorSpace` の色空間にする。`g/G`、`rg/RG`、`k/K` は色空間と色を同時に設定する。
+- 資源の `ColorSpace` に `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があれば、デバイス色の演算子と、デバイス色空間を名前で選ぶ `cs` と `CS` は、その色空間を代わりに使う（ISO 32000-2 8.6.5.6）。成分の数がデバイス色空間と違えば `<Default の名前> of <数> components` のエラーにする。画像とシェーディングのデバイス色空間には使わない。
 - 資源の `ColorSpace` が間接参照なら、その辞書は、一つのページの描画と検査のそれぞれで、参照ごとに一度だけ解決する。
-  解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` があるかは、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
+  解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` の色空間は、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
   `ColorSpace` が資源の中の直接の辞書なら、その辞書をそのまま使う。
   どちらでも、エラーと出力は同じである（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
-- `k` は塗りの色を、`K` は線の色を DeviceCMYK にする。`sc` は塗りの色を、`SC` は線の色を、その色空間の成分の数の数で指定する。色空間が `ICCBased` か Device のときだけ認め、成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>`、Separation なら `unsupported <演算子> with a Separation color space` のエラーにする。`scn` は塗りの色空間が Separation のときだけ認める。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
-- 塗りや線の色空間に Indexed を指定するとエラーにする。
+- `scn` は塗りの色を、`SCN` は線の色を、どの色空間でもその成分の数の数（1 個から 32 個）で指定する。`sc` と `SC` も同じだが、Separation と DeviceN では `unsupported <演算子> with a <Separation か DeviceN> color space` のエラーにする。成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>` のエラーにする。
+- 色空間を選んだ直後の色は、デバイス色空間と `ICCBased` では黒、CalGray と CalRGB では各成分 0、Lab では `[0 0 0]` を `Range` に切り詰めたもの、Indexed では 0、Separation と DeviceN では各成分 1 とする。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
+
+### 関数
+
+関数は、Separation と DeviceN の変換と、シェーディングの色に使う（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。入力を `Domain` に、出力を `Range` に切り詰める。数はすべて Q32.32 の固定小数点で持つ。
+
+- 型 0（標本）は、`Size`、`BitsPerSample`（1、2、4、8、12、16、24、32）、`Encode`、`Decode` を読み、多重線形補間する。`Order 3` は 1 と同じに扱う。
+- 型 2（指数）は、`C0 + x^N × (C1 − C0)` を求める。`N` は整数でなくてもよい。
+- 型 3（区間）は、`Bounds` で区間を選び、境界では後ろの区間を選び、`Encode` で写した値を下の関数に渡す。
+- 型 4（PostScript の計算機）は、ISO 32000-1 の 7.10.5 の演算子をすべて読み、整数と実数を区別せずに固定小数点の数と真偽値で計算する。`cvi` は 0 に向けて切り捨て、`idiv` と `mod` は被演算子を整数に切り捨ててから行う。0 での割り算と、負の数の対数のように値の無い演算は `undefined result in a PostScript function` のエラーにする。
+- 冪、指数、対数、平方根、三角関数は、クレートの中の固定小数点の関数で求め、結果を 2^−32 の単位に丸める。
+- 関数の入れ子は葉を含めて 8 段まで、型 4 の演算は一つの呼び出しで 2^16 個まで、型 0 の標本は 2^24 個までとし、超えれば `function too complex` のエラーにする。同じ間接参照の関数は、一つのページの描画で一度だけ読む。
 
 ## 決定性
 
