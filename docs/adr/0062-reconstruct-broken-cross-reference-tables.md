@@ -1,6 +1,6 @@
 # ADR 0062: 壊れた相互参照の表の再構築
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
