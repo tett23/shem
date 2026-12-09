@@ -353,3 +353,26 @@ fn adr0062_i6_a_prev_that_points_nowhere_is_rebuilt() {
     let doc = Document::parse(&original).unwrap();
     assert_eq!(doc.warnings(), [REBUILT]);
 }
+
+#[path = "../../tests/common/pdfcrypt.rs"]
+mod pdfcrypt;
+
+/// The table of an encrypted PDF with object streams is rebuilt with one
+/// scan of the file (docs/adr/0079).
+#[test]
+fn adr0079_i2_an_encrypted_rebuild_scans_the_file_once() {
+    [2, 4, 6].iter().for_each(|&revision| {
+        let mut encryption = pdfcrypt::Encryption::new(revision, b"user", b"owner");
+        encryption.object_stream = true;
+        let data = without_startxref(&pdfcrypt::write(
+            &pdfcrypt::sample_objects(),
+            Some(&encryption),
+        ));
+        let before = scans();
+        let doc = Document::parse_with_password(&data, "user")
+            .unwrap_or_else(|error| panic!("R {revision}: {error}"));
+        assert_eq!(scans(), before + 1, "R {revision}");
+        assert_eq!(doc.warnings(), [REBUILT], "R {revision}");
+        assert_eq!(doc.pages().unwrap().len(), 1, "R {revision}");
+    });
+}
