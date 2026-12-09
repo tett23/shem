@@ -1,6 +1,6 @@
 # ADR 0079: 再構築した表のオブジェクトストリームを復号する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
