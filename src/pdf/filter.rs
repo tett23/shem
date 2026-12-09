@@ -1,9 +1,9 @@
 //! Byte filters shared by PDF streams, image data and the xref reader.
 
 use super::lexer::is_whitespace;
-use super::{Dict, Document, MAX_STREAM_BYTES, Object, Stream, mark};
+use super::{Dict, MAX_STREAM_BYTES, Object, Stream};
 use crate::ccitt;
-use crate::error::{Error, Result, UnsupportedFeature};
+use crate::error::{Error, Result};
 use crate::flate;
 use crate::png::paeth;
 use std::borrow::Cow;
@@ -18,6 +18,7 @@ enum Kind {
     Ccitt,
     Dct,
     Jpx,
+    Jbig2,
 }
 
 impl Kind {
@@ -31,6 +32,7 @@ impl Kind {
             Self::Ccitt => "CCITTFaxDecode",
             Self::Dct => "DCTDecode",
             Self::Jpx => "JPXDecode",
+            Self::Jbig2 => "JBIG2Decode",
         }
     }
 }
@@ -41,6 +43,8 @@ struct Filter {
     early: usize,
     /// The parameters of `CCITTFaxDecode` and the `Height` of the image.
     fax: Option<(ccitt::Params, Option<usize>)>,
+    /// The decoded `JBIG2Globals` of `JBIG2Decode` (docs/adr/0070).
+    globals: Vec<u8>,
 }
 
 pub(crate) struct Filters(Vec<Filter>);
@@ -99,6 +103,7 @@ impl Filters {
                     Some(b"CCITTFaxDecode") => Kind::Ccitt,
                     Some(b"DCTDecode") if image && i + 1 == names.len() => Kind::Dct,
                     Some(b"JPXDecode") if image && i + 1 == names.len() => Kind::Jpx,
+                    Some(b"JBIG2Decode") if image && i + 1 == names.len() => Kind::Jbig2,
                     _ => return Err(unsupported("Filter", &name)),
                 };
                 let param = dictionaries.get(i).map(&mut resolve).transpose()?;
@@ -123,6 +128,16 @@ impl Filters {
                         predictor: Predictor::None,
                         early: 1,
                         fax: Some((fax_params(params, &mut resolve)?, height)),
+                        globals: Vec::new(),
+                    });
+                }
+                if kind == Kind::Jbig2 {
+                    return Ok(Filter {
+                        kind,
+                        predictor: Predictor::None,
+                        early: 1,
+                        fax: None,
+                        globals: jbig2_globals(params, &mut resolve)?,
                     });
                 }
                 let mut get = |key: &[u8], default| {
@@ -176,6 +191,7 @@ impl Filters {
                     predictor,
                     early,
                     fax: None,
+                    globals: Vec::new(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -214,88 +230,6 @@ pub(super) fn decode_with(
     Filters::from_dict(dict, resolve, false)?
         .decode_bytes(data, limit, MAX_STREAM_BYTES)
         .map(Cow::into_owned)
-}
-
-/// Finds an eligible terminal image codec and checks its supported prefix.
-/// Only the supported byte filters are applied to the stream data.
-pub(crate) fn image_fallback(
-    doc: &Document,
-    stream: &Stream,
-) -> Result<Option<UnsupportedFeature>> {
-    let dict = &stream.dict;
-    let filter = match mark::get(doc, dict, "Filter")? {
-        Some(Object::Name(name)) => vec![Object::Name(name)],
-        Some(Object::Array(filters)) => filters,
-        _ => return Ok(None),
-    };
-    let Some((last, prefix)) = filter.split_last() else {
-        return Ok(None);
-    };
-    let feature = match mark::value(doc, last)?.as_name() {
-        Some(b"JBIG2Decode") => UnsupportedFeature::Jbig2,
-        _ => return Ok(None),
-    };
-    let params = match mark::get(doc, dict, "DecodeParms")? {
-        None => Vec::new(),
-        Some(Object::Dict(d)) if prefix.is_empty() => vec![Object::Dict(d)],
-        Some(Object::Array(a)) if a.len() == filter.len() => a,
-        _ => return Err(mark::invalid("DecodeParms")),
-    };
-    let mut prefix_dict = Dict::new();
-    if let Some(external) = mark::get(doc, dict, "F")? {
-        return Err(unsupported("F", &external));
-    }
-    prefix_dict.insert(b"Filter".to_vec(), Object::Array(prefix.to_vec()));
-    if let Some((last, params)) = params.split_last() {
-        prefix_dict.insert(b"DecodeParms".to_vec(), Object::Array(params.to_vec()));
-        match mark::value(doc, last)? {
-            Object::Null => {}
-            Object::Dict(params) => fallback_parameters(doc, feature, &params)?,
-            _ => return Err(mark::invalid("DecodeParms")),
-        }
-    }
-    let bytes = Filters::from_dict(&prefix_dict, |v| mark::value(doc, v), false)?.bytes(
-        stream,
-        MAX_STREAM_BYTES,
-        MAX_STREAM_BYTES,
-    )?;
-    if bytes.len() > MAX_STREAM_BYTES {
-        return Err(flate::too_large(MAX_STREAM_BYTES));
-    }
-    if bytes.is_empty() {
-        return Err(mark::invalid("empty image data"));
-    }
-    Ok(Some(feature))
-}
-
-fn fallback_parameters(
-    doc: &Document,
-    feature: UnsupportedFeature,
-    parameters: &Dict,
-) -> Result<()> {
-    for (key, parameter) in parameters {
-        let parameter = mark::value(doc, parameter)?;
-        if parameter == Object::Null {
-            continue;
-        }
-        let valid = match (feature, key.as_slice()) {
-            (UnsupportedFeature::Jbig2, b"JBIG2Globals") => {
-                let Object::Stream(globals) = parameter else {
-                    return Err(mark::invalid("JBIG2Globals"));
-                };
-                mark::data(doc, &globals)?;
-                true
-            }
-            _ => false,
-        };
-        if !valid {
-            return Err(mark::invalid(&format!(
-                "DecodeParms {}",
-                String::from_utf8_lossy(key)
-            )));
-        }
-    }
-    Ok(())
 }
 
 impl Filters {
@@ -337,6 +271,30 @@ fn unsupported(key: &str, value: &Object) -> Error {
 
 fn positive(value: i64) -> Option<usize> {
     usize::try_from(value).ok().filter(|&n| n != 0)
+}
+
+/// The `JBIG2Globals` of the `DecodeParms` of `JBIG2Decode`, decoded
+/// through its own filters (docs/adr/0070); empty without it.
+fn jbig2_globals(
+    params: &Dict,
+    resolve: &mut impl FnMut(&Object) -> Result<Object>,
+) -> Result<Vec<u8>> {
+    let resolve: &mut dyn FnMut(&Object) -> Result<Object> = resolve;
+    params.iter().try_fold(Vec::new(), |out, (key, value)| {
+        match (key.as_slice(), resolve(value)?) {
+            (_, Object::Null) => Ok(out),
+            (b"JBIG2Globals", Object::Stream(globals)) => decode_with(
+                &globals.dict,
+                &globals.data,
+                MAX_STREAM_BYTES,
+                &mut *resolve,
+            ),
+            _ => Err(Error::new(format!(
+                "unsupported DecodeParms {} of JBIG2Decode",
+                String::from_utf8_lossy(key)
+            ))),
+        }
+    })
 }
 
 /// The `DecodeParms` of `CCITTFaxDecode` (docs/adr/0069): integers in
@@ -582,6 +540,7 @@ impl Filter {
                 let (params, height) = self.fax.unwrap_or_default();
                 ccitt::decode(data, &params, height, encoded_limit)
             }
+            Kind::Jbig2 => crate::jbig2::decode(data, &self.globals, encoded_limit),
             Kind::Dct | Kind::Jpx => {
                 unreachable!("JPEG and JPEG 2000 are decoded by the image reader")
             }

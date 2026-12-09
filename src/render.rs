@@ -1173,12 +1173,6 @@ impl Renderer<'_> {
                 {
                     return Ok(());
                 }
-                if self.marking.collecting()
-                    && let Some((feature, width, height)) =
-                        picture::image_fallback(self.doc, &stream, &self.resources)?
-                {
-                    return self.mark_image(feature, num, width, height);
-                }
                 let doc = self.doc;
                 let picture = match num {
                     Some(n) => self.pictures.get(n, || picture::load(doc, &stream))?,

@@ -26,7 +26,8 @@ fn fixture(content: &str, image: &str, shading: &str, form: &str) -> Vec<u8> {
     )
 }
 
-const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode";
+const IMAGE: &str =
+    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1";
 const MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 2 /Decode [0 20 0 20 0 1 0 1 0 1]";
 
 fn mark(pdf: &[u8]) -> Result<(Canvas, Vec<String>)> {
@@ -40,11 +41,13 @@ fn mark(pdf: &[u8]) -> Result<(Canvas, Vec<String>)> {
 }
 
 #[test]
-fn adr0053_i2_a1_image_mark_uses_transformed_corners_and_the_current_clip() {
+fn adr0053_i2_a1_box_mark_uses_transformed_corners_and_the_current_clip() {
+    // JBIG2Decode is decoded (docs/adr/0070); a mesh box under the same
+    // transformation stands for the marked area.
     let pdf = fixture(
-        "1 0 0 rg 0 0 20 20 re f q 4 4 6 12 re W n 0 8 -10 0 14 6 cm /Im Do Q 0 0 1 rg 0 0 2 2 re f",
+        "1 0 0 rg 0 0 20 20 re f q 4 4 6 12 re W n 0 8 -10 0 14 6 cm /Mesh sh Q 0 0 1 rg 0 0 2 2 re f",
         IMAGE,
-        MESH,
+        &format!("{MESH} /BBox [0 0 1 1]"),
         "",
     );
     let (canvas, notices) = mark(&pdf).unwrap();

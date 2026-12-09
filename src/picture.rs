@@ -12,12 +12,12 @@
 
 use crate::clip::{Clip, mul_alpha};
 use crate::color::{ColorSpace, Device};
-use crate::error::{Error, Result, UnsupportedFeature};
+use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
 use crate::function::interpolate;
 use crate::jpeg;
 use crate::pdf::filter::Filters;
-use crate::pdf::{Dict, Document, Object, Stream, mark};
+use crate::pdf::{Dict, Document, Object, Stream};
 use crate::raster::{Canvas, FillRule, Path, Scratch, composite, visit_rows};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -921,184 +921,6 @@ pub fn draw(
             });
         },
     );
-}
-
-/// Checks image dictionary entries independently of the terminal codec.
-pub(crate) fn image_fallback(
-    doc: &Document,
-    stream: &Stream,
-    resources: &Dict,
-) -> Result<Option<(UnsupportedFeature, usize, usize)>> {
-    let Some(feature) = crate::pdf::filter::image_fallback(doc, stream)? else {
-        return Ok(None);
-    };
-    let dict = &stream.dict;
-    let stencil = image_boolean(doc, dict, "ImageMask")?;
-    let space = match mark::get(doc, dict, "ColorSpace")? {
-        None if stencil => None,
-        Some(space) if !stencil => Some(mark::color(doc, resources, &space)?),
-        _ => return Err(mark::invalid("image ColorSpace")),
-    };
-    let bits = match mark::get(doc, dict, "BitsPerComponent")? {
-        None if stencil => Some(1),
-        Some(object) => match object.as_int() {
-            Some(1) => Some(1),
-            _ => return Err(mark::invalid("image BitsPerComponent")),
-        },
-        _ => return Err(mark::invalid("image BitsPerComponent")),
-    };
-    if space.as_ref().is_some_and(|space| space.components != 1) {
-        return Err(mark::invalid("monochrome image ColorSpace"));
-    }
-    if let (Some(space), Some(bits)) = (&space, bits)
-        && space.indexed
-        && bits > 8
-    {
-        return Err(mark::invalid("Indexed image BitsPerComponent"));
-    }
-    for (key, expected) in [("Type", b"XObject".as_slice()), ("Subtype", b"Image")] {
-        if let Some(name) = mark::get(doc, dict, key)?
-            && name.as_name() != Some(expected)
-        {
-            return Err(mark::invalid(key));
-        }
-    }
-    if let Some(intent) = mark::get(doc, dict, "Intent")?
-        && !matches!(
-            intent.as_name(),
-            Some(b"AbsoluteColorimetric" | b"RelativeColorimetric" | b"Saturation" | b"Perceptual")
-        )
-    {
-        return Err(mark::invalid("Intent"));
-    }
-    image_boolean(doc, dict, "Interpolate")?;
-    let components = if stencil {
-        Some(1)
-    } else {
-        space.map(|space| space.components)
-    };
-    if let Some(decode) = mark::get(doc, dict, "Decode")? {
-        let values = mark::numbers(doc, &decode, "Decode")?;
-        if stencil {
-            if !matches!(
-                values.as_slice(),
-                [Fixed::ZERO, Fixed::ONE] | [Fixed::ONE, Fixed::ZERO]
-            ) {
-                return Err(mark::invalid("image mask Decode"));
-            }
-        } else if components.is_some_and(|n| values.len() != n * 2) {
-            return Err(mark::invalid("Decode"));
-        }
-    }
-    if mark::get(doc, dict, "SMaskInData")?.is_some() {
-        return Err(mark::invalid("SMaskInData"));
-    }
-    let (width, height) = dimensions(doc, dict, components.unwrap_or(1))?;
-    if let Some(mask) = mark::get(doc, dict, "SMask")? {
-        let Object::Stream(mask) = mask else {
-            return Err(mark::invalid("SMask"));
-        };
-        if stencil {
-            return Err(mark::invalid("SMask"));
-        }
-        mark::get(doc, &mask.dict, "Subtype")?;
-        mark::get(doc, &mask.dict, "Decode")?;
-        load_mask_with(doc, &mask, |v| mark::value(doc, v))?;
-    }
-    if let Some(mask) = mark::get(doc, dict, "Mask")? {
-        if stencil {
-            return Err(mark::invalid("Mask on an image mask"));
-        }
-        check_fallback_mask(doc, mask, components, bits)?;
-    }
-    for (key, object) in dict {
-        if KEYS.iter().any(|(k, _)| *k == key)
-            || matches!(
-                key.as_slice(),
-                b"ImageMask" | b"Interpolate" | b"Mask" | b"SMaskInData"
-            )
-        {
-            continue;
-        }
-        let metadata = mark::value(doc, object)?;
-        match (key.as_slice(), metadata) {
-            (b"Metadata", Object::Stream(metadata)) => {
-                mark::data(doc, &metadata)?;
-            }
-            (b"Name", Object::Name(_))
-            | (b"ID", Object::String(_))
-            | (b"StructParent", Object::Int(0..)) => {}
-            _ => return Err(unsupported(&String::from_utf8_lossy(key), object)),
-        }
-    }
-    Ok(Some((feature, width, height)))
-}
-
-fn image_boolean(doc: &Document, dict: &Dict, key: &str) -> Result<bool> {
-    match mark::get(doc, dict, key)? {
-        None | Some(Object::Bool(false)) => Ok(false),
-        Some(Object::Bool(true)) => Ok(true),
-        _ => Err(mark::invalid(key)),
-    }
-}
-
-fn check_fallback_mask(
-    doc: &Document,
-    mask: Object,
-    components: Option<usize>,
-    bits: Option<i64>,
-) -> Result<()> {
-    match mask {
-        Object::Array(values) => {
-            let (pairs, rest) = values.as_chunks::<2>();
-            if !rest.is_empty() || components.is_some_and(|n| pairs.len() != n) || pairs.is_empty()
-            {
-                return Err(mark::invalid("Mask"));
-            }
-            for [low, high] in pairs {
-                let lo = mark::value(doc, low)?.as_int();
-                let hi = mark::value(doc, high)?.as_int();
-                if !matches!((lo, hi), (Some(a), Some(b)) if 0 <= a && a <= b && bits.is_none_or(|bits| b < 1 << bits))
-                {
-                    return Err(mark::invalid("Mask range"));
-                }
-            }
-            Ok(())
-        }
-        Object::Stream(mask) => {
-            let dict = &mask.dict;
-            if mark::required(doc, dict, "Subtype")?.as_name() != Some(b"Image")
-                || !image_boolean(doc, dict, "ImageMask")?
-            {
-                return Err(mark::invalid("Mask stream"));
-            }
-            let (width, height) = dimensions(doc, dict, 1)?;
-            if let Some(bits) = mark::get(doc, dict, "BitsPerComponent")?
-                && bits.as_int() != Some(1)
-            {
-                return Err(mark::invalid("Mask BitsPerComponent"));
-            }
-            for key in ["ColorSpace", "SMask", "Mask", "SMaskInData"] {
-                if mark::get(doc, dict, key)?.is_some() {
-                    return Err(mark::invalid(key));
-                }
-            }
-            if let Some(decode) = mark::get(doc, dict, "Decode")?
-                && !matches!(
-                    mark::numbers(doc, &decode, "Mask Decode")?.as_slice(),
-                    [Fixed::ZERO, Fixed::ONE] | [Fixed::ONE, Fixed::ZERO]
-                )
-            {
-                return Err(mark::invalid("Mask Decode"));
-            }
-            if crate::pdf::filter::image_fallback(doc, &mask)?.is_none() {
-                let filters = Filters::from_dict(dict, |v| mark::value(doc, v), false)?;
-                samples(&filters, &mask, width, height, 1, 1)?;
-            }
-            Ok(())
-        }
-        _ => Err(mark::invalid("Mask")),
-    }
 }
 
 mod jpx;

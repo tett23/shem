@@ -4,7 +4,7 @@
 use super::*;
 
 /// A row of pixels, `true` for black.
-type Row = Vec<bool>;
+pub(crate) type Row = Vec<bool>;
 
 /// Bits, the first one the most significant of the first byte.
 #[derive(Default)]
@@ -140,7 +140,7 @@ fn two_d_row(w: &mut Writer, reference: &[bool], row: &[bool]) {
 }
 
 /// T.6: the rows, each on a byte if `align`, and an EOFB if `eofb`.
-fn g4(rows: &[Row], align: bool, eofb: bool) -> Vec<u8> {
+pub(crate) fn g4(rows: &[Row], align: bool, eofb: bool) -> Vec<u8> {
     let mut w = Writer::default();
     let white = vec![false; rows.first().map_or(0, Vec::len)];
     rows.iter().enumerate().for_each(|(i, row)| {
