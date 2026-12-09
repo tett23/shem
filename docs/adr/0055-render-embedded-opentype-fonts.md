@@ -1,6 +1,6 @@
 # ADR 0055: PDF に埋め込まれた OpenType フォントを描く
 
-Status: accepted
+Status: superseded [{"part":"CFF2、フォントコレクション、fvar の可変フォント、FontFile2 の OTTO のエラー","by":["docs/adr/0067-substitute-fonts-and-remaining-font-programs.md"],"kind":"replace"}]
 
 ## 文脈
 

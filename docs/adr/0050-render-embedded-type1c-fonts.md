@@ -1,6 +1,6 @@
 # ADR 0050: 単純 Type 1 の埋め込み Type1C を描く
 
-Status: accepted
+Status: superseded [{"part":"埋め込まないフォントのエラー、二つ以上のフォントの CFF と Top DICT の PostScript のエラー","by":["docs/adr/0067-substitute-fonts-and-remaining-font-programs.md"],"kind":"replace"}]
 
 ## 文脈
 

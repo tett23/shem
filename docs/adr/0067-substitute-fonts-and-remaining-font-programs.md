@@ -1,6 +1,6 @@
 # ADR 0067: 埋め込まないフォントの代替と、残りのフォントの形式
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
