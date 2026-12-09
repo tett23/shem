@@ -15,7 +15,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。対応する埋め込みフォントは Form 内でも使える（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
-表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
+表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。ほかの注釈は、保存済みの外観を描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -118,7 +118,7 @@ shem --help
 ## 読む PDF の部分集合
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
-既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、動的な注釈の代替表示のために読み込む項目には、後述の規則に従って読み飛ばすものがある。
+既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。
 エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator BI` の形で示す。
 
 ### ファイルの構造
@@ -152,7 +152,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `CCITTFaxDecode` の出力は、一行を `ceil(Columns / 8)` バイトとし、行の端の余りのビットを白にする。`BlackIs1` が false なら 0 が黒、true なら 1 が黒である。ストリームの辞書に `Height` があるとき（画像）は、出力を `Height` 行とし、データから読む行を、`Rows` が正なら `Rows` と `Height` の小さいほう、0 なら `Height` までとする。`Height` がなければ、`Rows` が正なら `Rows` 行を、0 ならデータの終わりまでの行を出す。データの終わり、EOFB、RTC（続けて二つの EOL）で読むのをやめ、足りない行は白で埋める。`EndOfBlock` が false でも、EOFB と RTC では止まる（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - `EndOfLine` が true で `K` が 0 以上のとき、`CCITTFaxDecode` の壊れた行は、次の EOL まで読み飛ばして前の行（一行目なら白の行）の写しにする。写した行の数の合計が `DamagedRowsBeforeError` を超えるか、この条件に当たらない壊れた行は、`corrupt CCITT data at row <行>` のエラーにする。行の番号は 1 から数える。T.4 の非圧縮のモードは `unsupported CCITT uncompressed mode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - `CCITTFaxDecode` の出力のバイト数も、ほかの段と同じ伸長の上限に数える。行の数が先に決まるときは確保の前に、決まらないときは一行ごとに上限と比べ、超えれば `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)、[ADR 0069](adr/0069-ccittfax-decoder.md)）。
-- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
+- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[注釈](#注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 
@@ -827,15 +827,32 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 - 見えない区間の中の区間、Form、画像は、それ自身の状態によらず見えない。見えない Form の中も同じである。
 - 隠した内容も、見えるときと同じく読んで検査し、同じエラーにする。`Properties` の名前と `OC` の値は、見えない区間の中でも引いて検査する。
 - [代替表示](#静的コンテンツの代替表示)は、見えない内容には描かない。
-- 注釈の `OC` は、まだ読まない。
+- 注釈の `OC` は、[注釈](#注釈)の外観を描くかどうかに使う。動的な注釈の `OC` は読まない。
 
-## 動的な注釈
+## 注釈
 
-ページの `Annots` では、`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の注釈に代替表示を描く。`mark` でページ全体を代替画像にした場合、動的な注釈の代替表示も省く。これらの注釈の保存済みの外観、メディア、アクションは解釈しない。ほかの種類の注釈はページの画素を変えない（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+ページを描いた後で、ページの `Annots` の注釈を配列の順に重ねる。`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の動的な注釈には代替表示を描き、ほかの注釈には保存済みの外観を描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0076](adr/0076-stored-annotation-appearances.md)）。`mark` でページ全体を代替画像にした場合、代替表示も外観も描かない（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 
-- `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、正の面積を持つ矩形が得られないときは、該当する配列または注釈だけを読み飛ばす。
-- ページを描いた後で、対象の注釈を配列の順に重ねる。ページの初期 CTM で `Rect` を装置の空間に写し、選択したページ範囲で切る。ページの内容が変更した CTM とクリップは使わない。
+- `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、`Rect` が得られないときは、該当する配列または注釈だけを読み飛ばす。
+- どちらも、ページの初期 CTM（`--dpi` の倍率とページの回転を含む）で描く。ページの内容が変更した CTM、クリップ、グラフィックス状態は使わない。`F` の `NoZoom` と `NoRotate` は読まない。
+
+### 動的な注釈の代替表示
+
+動的な注釈の保存済みの外観、メディア、アクション、`OC` は解釈しない（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
+
+- 正の面積を持たない `Rect` の注釈は描かない。
+- ページの初期 CTM で `Rect` を装置の空間に写し、選択したページ範囲で切る。
 - 矩形を不透明な RGB (224, 224, 224) で塗る。元の矩形の角を結ぶ二本の対角線は RGB (96, 96, 96)、幅 1 画素、butt の線端で描き、矩形と選択したページ範囲で切る。出力範囲に交差する注釈の座標の上限は、描画前に検査する。
+
+### 保存済みの外観
+
+動的でない注釈は、`AP` の `N`（通常の外観）のフォームを描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)、ISO 32000-2 12.5.5）。外観を持たない注釈の外観は作らない。`Link` の枠、`NeedAppearances` に頼るフォームのフィールド、`AP` の無い `Highlight` などは描かない。
+
+- 次の注釈は描かない。`Popup`。`Subtype` が ISO 32000-2 の注釈の種類の表に無く、`F` の `Invisible`（1）が立っているもの。`OC` が[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えないもの。`AP` が辞書でないもの、`N` を持たないもの。
+- `N` がストリームならそれを使う。`N` が辞書（状態ごとの外観）なら、注釈の `AS` の名前で引く。`AS` が無いか、引いた値がストリームでなければ描かない。`R`（ロールオーバー）と `D`（押した状態）の外観は使わない。カタログの `AcroForm` の `NeedAppearances` は読まない。
+- 外観のフォームの `BBox` の四隅をフォームの `Matrix` で写し、その境界の箱を求める。箱の幅か高さが 0 なら描かない。箱を `Rect` に合わせる行列 `A`（軸ごとの伸縮と平行移動）を求め、ページの初期 CTM に `A` を掛けた CTM で、[Form XObject](#form-xobject) と同じ規則（`Matrix` を掛け、`BBox` でクリップする）で描く。
+- 外観は、初期のグラフィックス状態から描き、選択したページ範囲で切る。外観の中の透明とオプショナルコンテンツは、ページの内容と同じ規則で描く。
+- `OC` の誤り、外観の読み込みと描画の誤りは、ページの内容の誤りと同じにページのエラーにする。
 
 ## 色
 
