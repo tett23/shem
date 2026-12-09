@@ -54,7 +54,6 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **色とトンボ**：CMYK の塗りとトンボが、pdftoppm と同じ場所に出ること。色の値は CMYK から RGB への式が違うので一致しなくてよい。
 - **線と破線**：Golem の `boxes` と `boxes-vertical` の fixture で、角丸の囲みの枠の角の丸み、破線の位置、点の形と間隔、`border-sides` で途切れた辺の端が、pdftoppm と合うこと（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 - **差分の画像**：Golem の fixture の一字を変えた PDF を作って前と後を描き、`shem diff` のディレクトリの比較の差分の画像で、変わった字の場所がすぐにわかること（[ADR 0010](adr/0010-diff-images.md)）。
-- **システムフォントによる代替**：macOS の既定の場所で、埋め込まない `Symbol` と `ZapfDingbats` の PDF を描き、警告で `/System/Library/Fonts/Symbol.ttf` と `ZapfDingbats.ttf` を選ぶことを確かめる。Linux で `fonts-noto-core` などを入れた環境の既定の場所で、Tamil の文字を描けることを確かめる（[ADR 0078](adr/0078-substitute-system-fonts.md) の `A2`、`A3`）。
 - **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
 - **Type3 のビットマップのフォント**：`dvipdfmx` か `pdftex` で、ビットマップのフォント（PK）を使った PDF を作り、shem と PDFKit で描いて並べる。字の形と位置が PDFKit と合うこと（[ADR 0075](adr/0075-type3-fonts.md) の A2）。
