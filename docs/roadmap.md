@@ -26,7 +26,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - **CI の 300 秒予算（実装済み、受けいれの確かめ待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用してプルリクエストの必須チェックを短縮する実装は入っている。
   実装の後の試行が 20 件たまり、第 95 百分位が 300 秒以下であることの確かめを待っている（[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode`、`CCITTFaxDecode` である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、ICC のプロファイルによる色の変換、`ImageMask`、`Mask`、`Matte`、透明のグループ、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode`、`JBIG2Decode` である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
@@ -46,7 +46,7 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 - Type 3 フォント：グリフの内容ストリームを描画する。
 - 色：ICC のプロファイルによる変換、CalGray、CalRGB、Lab、DeviceN、パターン、Golem の出力以外のシェーディング
 - 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState`
-- 画像：`CCITTFaxDecode`、`JBIG2Decode`、`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
+- 画像：`JBIG2Decode`、`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
 
 ## 目視検査の項目
 

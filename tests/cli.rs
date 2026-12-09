@@ -1142,10 +1142,6 @@ fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
             "/BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode]",
         ),
         ("JBIG2Decode", "/BitsPerComponent 1 /Filter /JBIG2Decode"),
-        (
-            "CCITTFaxDecode",
-            "/BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 8 /Rows 8 >>",
-        ),
     ] {
         let input = write_pdf(
             &dir,
