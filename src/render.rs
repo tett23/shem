@@ -2166,3 +2166,6 @@ mod fallback_tests;
 
 #[cfg(test)]
 mod color_space_tests;
+
+#[cfg(test)]
+mod type3_tests;
