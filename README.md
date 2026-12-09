@@ -29,7 +29,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators. With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
