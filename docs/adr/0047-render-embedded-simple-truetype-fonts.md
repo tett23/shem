@@ -1,6 +1,6 @@
 # ADR 0047: 名前付き Encoding の単純 TrueType フォントを描く
 
-Status: superseded [{"by":["docs/adr/0048-render-symbolic-simple-truetype-fonts.md"],"part":"Symbolic と Encoding 省略時のグリフ選択"},{"by":["docs/adr/0049-read-simple-truetype-encoding-dictionaries.md"],"part":"エンコーディング辞書と MacExpertEncoding"}]
+Status: superseded [{"by":["docs/adr/0048-render-symbolic-simple-truetype-fonts.md"],"part":"Symbolic と Encoding 省略時のグリフ選択"},{"by":["docs/adr/0049-read-simple-truetype-encoding-dictionaries.md"],"part":"エンコーディング辞書と MacExpertEncoding"},{"part":"フォントの辞書と字送り","by":["docs/adr/0075-type3-fonts.md"],"kind":"supplement"}]
 
 ## 文脈
 

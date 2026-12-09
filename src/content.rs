@@ -196,6 +196,114 @@ pub struct Op<'a> {
     pub operator: Operator<'a>,
 }
 
+fn owned_name(name: Cow<'_, [u8]>) -> Cow<'static, [u8]> {
+    Cow::Owned(name.into_owned())
+}
+
+impl Text<'_> {
+    fn into_owned(self) -> Text<'static> {
+        match self {
+            Text::Hex(raw) => Text::Bytes(hex_bytes(raw).collect()),
+            Text::Bytes(bytes) => Text::Bytes(bytes),
+        }
+    }
+}
+
+impl Operator<'_> {
+    /// The operator without borrowing the content, to be kept apart from
+    /// it (docs/adr/0075).
+    pub fn into_owned(self) -> Operator<'static> {
+        use Operator::*;
+        match self {
+            Save => Save,
+            Restore => Restore,
+            Concat(m) => Concat(m),
+            LineWidth(v) => LineWidth(v),
+            Flatness(v) => Flatness(v),
+            MoveTo(x, y) => MoveTo(x, y),
+            LineTo(x, y) => LineTo(x, y),
+            CurveTo(v) => CurveTo(v),
+            CurveFromCurrent(v) => CurveFromCurrent(v),
+            CurveToRepeatedEnd(v) => CurveToRepeatedEnd(v),
+            ClosePath => ClosePath,
+            Rect(v) => Rect(v),
+            Fill => Fill,
+            Stroke => Stroke,
+            CloseStroke => CloseStroke,
+            CloseFillStroke => CloseFillStroke,
+            CloseFillStrokeEvenOdd => CloseFillStrokeEvenOdd,
+            LineCap(v) => LineCap(v),
+            Dash(array, phase) => Dash(array, phase),
+            LineJoin(v) => LineJoin(v),
+            MiterLimit(v) => MiterLimit(v),
+            FillEvenOdd => FillEvenOdd,
+            FillStroke => FillStroke,
+            FillStrokeEvenOdd => FillStrokeEvenOdd,
+            EndPath => EndPath,
+            Clip => Clip,
+            ClipEvenOdd => ClipEvenOdd,
+            FillCmyk(v) => FillCmyk(v),
+            StrokeCmyk(v) => StrokeCmyk(v),
+            FillGray(v) => FillGray(v),
+            StrokeGray(v) => StrokeGray(v),
+            FillRgb(v) => FillRgb(v),
+            StrokeRgb(v) => StrokeRgb(v),
+            FillSpace(name) => FillSpace(owned_name(name)),
+            StrokeSpace(name) => StrokeSpace(owned_name(name)),
+            FillComponents(c) => FillComponents(c),
+            StrokeComponents(c) => StrokeComponents(c),
+            FillColor(v) => FillColor(v),
+            BeginText => BeginText,
+            EndText => EndText,
+            Font(name, size) => Font(owned_name(name), size),
+            HScale(v) => HScale(v),
+            CharacterSpacing(v) => CharacterSpacing(v),
+            WordSpacing(v) => WordSpacing(v),
+            Leading(v) => Leading(v),
+            Rise(v) => Rise(v),
+            TextMatrix(m) => TextMatrix(m),
+            MoveText(x, y) => MoveText(x, y),
+            MoveTextSetLeading(x, y) => MoveTextSetLeading(x, y),
+            NextTextLine => NextTextLine,
+            RenderMode(v) => RenderMode(v),
+            ShowText(text) => ShowText(text.into_owned()),
+            ShowTextArray(items) => ShowTextArray(
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        TextItem::Text(text) => TextItem::Text(text.into_owned()),
+                        TextItem::Adjustment(v) => TextItem::Adjustment(v),
+                    })
+                    .collect(),
+            ),
+            ShowTextNextLine(text) => ShowTextNextLine(text.into_owned()),
+            ShowTextWithSpacing(word, character, text) => {
+                ShowTextWithSpacing(word, character, text.into_owned())
+            }
+            Do(name) => Do(owned_name(name)),
+            Shade(name) => Shade(owned_name(name)),
+            ExtGState(name) => ExtGState(owned_name(name)),
+            RenderingIntent(intent) => RenderingIntent(intent),
+            BeginMarked => BeginMarked,
+            BeginOptional(name) => BeginOptional(owned_name(name)),
+            EndMarked => EndMarked,
+            MarkPoint => MarkPoint,
+            BeginCompat => BeginCompat,
+            EndCompat => EndCompat,
+        }
+    }
+}
+
+impl Op<'_> {
+    /// [`Operator::into_owned`] with the offset.
+    pub fn into_owned(self) -> Op<'static> {
+        Op {
+            offset: self.offset,
+            operator: self.operator.into_owned(),
+        }
+    }
+}
+
 /// An operand: a number, a name or a hexadecimal string as its token, or
 /// another object. Numbers are kept as their tokens, so that the operands
 /// of most operators are made and dropped without an [`Object`].
@@ -591,7 +699,13 @@ struct State {
     /// The keyword of a `W` or `W*` that the next operator must end the
     /// path of (docs/adr/0027).
     clipping: Option<&'static str>,
+    /// The content is the procedure of a Type3 glyph (docs/adr/0075).
+    glyph: bool,
 }
+
+/// The error of a `q` without its `Q`, or a `Q` without its `q`, in the
+/// procedure of a Type3 glyph (docs/adr/0075).
+const UNBALANCED_GLYPH_Q: &str = "unbalanced q in a Type3 glyph";
 
 /// Whether an operator ends a path: `f`, `f*`, `S`, `B`, `B*` or `n`.
 fn ends_path(op: &Operator) -> bool {
@@ -656,7 +770,11 @@ impl State {
                 self.scopes.push("q");
             }
             Operator::Restore => {
-                self.saved = self.saved.checked_sub(1).ok_or("Q without q")?;
+                self.saved = self.saved.checked_sub(1).ok_or(if self.glyph {
+                    UNBALANCED_GLYPH_Q
+                } else {
+                    "Q without q"
+                })?;
                 if self.scopes.pop() != Some("q") {
                     return Err("Q crosses another section".into());
                 }
@@ -705,6 +823,8 @@ impl State {
             Err("path not painted at the end of the content")
         } else if self.in_text {
             Err("BT not closed at the end of the content")
+        } else if self.saved > 0 && self.glyph {
+            Err(UNBALANCED_GLYPH_Q)
         } else if self.saved > 0 {
             Err("q not closed at the end of the content")
         } else if self.marked > 0 {
@@ -735,16 +855,69 @@ pub(crate) fn parse_into_for_version<'a>(
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
 ) -> Result<()> {
+    parse_with(content, ops, version, None)
+}
+
+/// The kind of a Type3 glyph: `d0` for a glyph with its own colors, `d1`
+/// for a glyph painted in the fill color (docs/adr/0075).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlyphKind {
+    Colored,
+    Uncolored,
+}
+
+/// Reads and checks the procedure of a Type3 glyph: `d0` or `d1` first,
+/// then the operators of content outside a text object, with `q` and `Q`
+/// in balance (docs/adr/0075).
+pub(crate) fn parse_glyph_procedure(
+    content: &[u8],
+    version: (u16, u16),
+) -> Result<(GlyphKind, Vec<Op<'_>>)> {
+    let mut ops = Vec::new();
+    let mut kind = None;
+    parse_with(content, &mut ops, version, Some(&mut kind))?;
+    let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
+    Ok((kind, ops))
+}
+
+const GLYPH_WITHOUT_D0_OR_D1: &str = "Type3 glyph without d0 or d1";
+
+/// The kind of a glyph from its first operator `k`, `d0 wx wy` or `d1
+/// wx wy llx lly urx ury`.
+fn glyph_kind(k: &[u8], operands: &[Operand]) -> std::result::Result<GlyphKind, String> {
+    match k {
+        b"d0" => numbers::<2>(operands).map(|_| GlyphKind::Colored),
+        b"d1" => numbers::<6>(operands).map(|_| GlyphKind::Uncolored),
+        _ => return Err(GLYPH_WITHOUT_D0_OR_D1.into()),
+    }
+    .ok_or_else(|| format!("wrong operands of {}", keyword_name(k)))
+}
+
+/// [`parse_into_for_version`], or [`parse_glyph_procedure`] with the kind
+/// of the glyph in `glyph`.
+fn parse_with<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+    mut glyph: Option<&mut Option<GlyphKind>>,
+) -> Result<()> {
     ops.clear();
     let mut lx = Lexer::new(content, 0);
     let mut operands: Vec<Operand> = Vec::new();
     let mut state = State {
         text_stack_allowed: version >= (2, 0),
+        glyph: glyph.is_some(),
         ..State::default()
     };
     while let Some((at, token)) = lx.next_token()? {
         match token {
             Token::Keyword(k) if !matches!(k, b"true" | b"false" | b"null") => {
+                if let Some(kind @ None) = glyph.as_deref_mut() {
+                    *kind =
+                        Some(glyph_kind(k, &operands).map_err(|m| Error::new(m).at_offset(at))?);
+                    operands.clear();
+                    continue;
+                }
                 let (op, place) = match operator(k, &mut operands) {
                     Err(()) => {
                         if state.compat > 0
