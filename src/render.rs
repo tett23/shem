@@ -2,7 +2,7 @@
 
 use crate::clip::ClipStack;
 use crate::color::{self, ColorSpace, Device};
-use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem};
+use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem, ext_gstate};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
@@ -759,6 +759,34 @@ impl Renderer<'_> {
         let font = self.cache.get(self.doc, obj)?;
         self.fonts.insert(name.to_vec(), font.clone());
         Ok(font)
+    }
+
+    /// Sets the entries of a graphics state dictionary of the resources
+    /// (docs/adr/0064).
+    fn ext_gstate(&mut self, name: &[u8]) -> Result<()> {
+        let missing = || Error::new(format!("no ExtGState {}", String::from_utf8_lossy(name)));
+        let states = self
+            .doc
+            .get_dict(&self.resources, "ExtGState")?
+            .unwrap_or_default();
+        let dict = match self.doc.resolve(states.get(name).ok_or_else(missing)?)? {
+            Object::Dict(dict) => dict,
+            Object::Null => return Err(missing()),
+            other => {
+                return Err(Error::new(format!(
+                    "ExtGState {} is not a dictionary: {}",
+                    String::from_utf8_lossy(name),
+                    other.describe()
+                )));
+            }
+        };
+        let settings = ext_gstate::settings(self.doc, &dict)?;
+        settings.ops.iter().try_for_each(|op| self.op(op))?;
+        if let Some((font, size)) = settings.font {
+            self.state.font = Some(self.cache.get(self.doc, &Object::Ref(font))?);
+            self.state.font_size = size;
+        }
+        Ok(())
     }
 
     fn text_matrices(&mut self) -> &mut TextMatrices {
@@ -1697,6 +1725,9 @@ impl Renderer<'_> {
                 self.next_text_line()?;
                 self.show_text(s)?;
             }
+            Operator::ExtGState(name) => self.ext_gstate(name)?,
+            // The effect of the rendering intent is that of docs/adr/0066.
+            Operator::RenderingIntent(_) => {}
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => {
                 if self.marking.collecting()
@@ -2306,3 +2337,6 @@ mod color_space_tests;
 
 #[cfg(test)]
 mod type3_tests;
+
+#[cfg(test)]
+mod ext_gstate_tests;

@@ -91,6 +91,33 @@ pub enum Operator<'a> {
     MarkPoint,
     BeginCompat,
     EndCompat,
+    /// `gs`: the name of a graphics state dictionary of the resources
+    /// (docs/adr/0064).
+    ExtGState(Cow<'a, [u8]>),
+    /// `ri` (docs/adr/0064).
+    RenderingIntent(RenderingIntent),
+}
+
+/// A rendering intent (ISO 32000-2 8.6.5.8). Its effect is that of
+/// docs/adr/0066; an unknown name is `RelativeColorimetric`
+/// (docs/adr/0064).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderingIntent {
+    AbsoluteColorimetric,
+    RelativeColorimetric,
+    Saturation,
+    Perceptual,
+}
+
+impl RenderingIntent {
+    pub fn from_name(name: &[u8]) -> RenderingIntent {
+        match name {
+            b"AbsoluteColorimetric" => RenderingIntent::AbsoluteColorimetric,
+            b"Saturation" => RenderingIntent::Saturation,
+            b"Perceptual" => RenderingIntent::Perceptual,
+            _ => RenderingIntent::RelativeColorimetric,
+        }
+    }
 }
 
 /// The components of `sc` and `SC`: one to four numbers, held without an
@@ -252,6 +279,8 @@ impl Operator<'_> {
             }
             Do(name) => Do(owned_name(name)),
             Shade(name) => Shade(owned_name(name)),
+            ExtGState(name) => ExtGState(owned_name(name)),
+            RenderingIntent(intent) => RenderingIntent(intent),
             BeginMarked => BeginMarked,
             EndMarked => EndMarked,
             MarkPoint => MarkPoint,
@@ -493,6 +522,17 @@ fn operator<'a>(
             ] => Some((MarkPoint, Place::Anywhere)),
             _ => None,
         },
+        b"gs" => match operands {
+            [n] => name(n).map(|n| (ExtGState(n), Place::Anywhere)),
+            _ => None,
+        },
+        b"ri" => match operands {
+            [Operand::Name(n)] => Some((
+                RenderingIntent(self::RenderingIntent::from_name(n)),
+                Place::Anywhere,
+            )),
+            _ => None,
+        },
         b"EMC" => return none(EndMarked, Place::Anywhere),
         b"BX" => return none(BeginCompat, Place::Anywhere),
         b"EX" => return none(EndCompat, Place::Anywhere),
@@ -618,6 +658,24 @@ fn reserved_or_malformed_keyword(k: &[u8]) -> bool {
                 | b"startxref"
                 | b"%%EOF"
         )
+}
+
+/// Checks the values of an operator's operands beyond their types.
+fn check_values(op: &Operator) -> std::result::Result<(), String> {
+    match op {
+        Operator::RenderMode(m) if !(0..=7).contains(m) => Err(format!("unsupported Tr {m}")),
+        Operator::LineCap(c) if !(0..=2).contains(c) => Err(format!("malformed J {c}")),
+        Operator::LineJoin(j) if !(0..=2).contains(j) => Err(format!("malformed j {j}")),
+        // The miter limit is 1 or more (ISO 32000-1 8.4.3.5).
+        Operator::MiterLimit(m) if *m < Fixed::ONE => Err("malformed M".into()),
+        // A dash array of zeros only is malformed (ISO 32000-1 8.4.3.6).
+        Operator::Dash(array, _)
+            if !array.is_empty() && array.iter().all(|v| *v == Fixed::ZERO) =>
+        {
+            Err("malformed d".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Where the interpreter is: the checks of Annex L of ISO 32000-1.
@@ -748,24 +806,7 @@ impl State {
                     return Err("EX crosses another section".into());
                 }
             }
-            Operator::RenderMode(m) if !(0..=7).contains(m) => {
-                return Err(format!("unsupported Tr {m}"));
-            }
-            Operator::LineCap(c) if !(0..=2).contains(c) => {
-                return Err(format!("malformed J {c}"));
-            }
-            Operator::LineJoin(j) if !(0..=2).contains(j) => {
-                return Err(format!("malformed j {j}"));
-            }
-            // The miter limit is 1 or more (ISO 32000-1 8.4.3.5).
-            Operator::MiterLimit(m) if *m < Fixed::ONE => return Err("malformed M".into()),
-            // A dash array of zeros only is malformed (ISO 32000-1 8.4.3.6).
-            Operator::Dash(array, _)
-                if !array.is_empty() && array.iter().all(|v| *v == Fixed::ZERO) =>
-            {
-                return Err("malformed d".into());
-            }
-            _ => {}
+            op => check_values(op)?,
         }
         Ok(())
     }
@@ -945,6 +986,8 @@ pub fn check_resources(doc: &Document, resources: &Dict, ops: &[Op]) -> Result<(
         }
     })
 }
+
+pub(crate) mod ext_gstate;
 
 #[cfg(test)]
 mod tests;
