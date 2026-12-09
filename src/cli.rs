@@ -58,7 +58,7 @@ shem reads the subset of PDF that Golem writes. Before anything is
 written, every page to render is read and checked. By default an
 unsupported feature stops shem with an error such as
 
-  shem: input.pdf: page 3: offset 120: unsupported operator gs
+  shem: input.pdf: page 3: offset 120: unsupported operator BI
 
 and no file is written. With --on-unsupported mark, shem can replace an
 affected region or a full page. Malformed input still fails the check.
