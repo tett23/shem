@@ -110,10 +110,33 @@ fn wrong_operands_are_errors() {
 
 #[test]
 fn unsupported_operators_are_errors() {
-    for op in ["gs", "BI", "d0", "d1", "ri", "Tk"] {
+    for op in ["BI", "d0", "d1", "Tk"] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
     }
+}
+
+#[test]
+fn adr0064_i1_gs_and_ri_take_a_name() {
+    assert_eq!(
+        ops("/GS1 gs BT /G#53 gs /Saturation ri ET /Foo ri"),
+        [
+            Operator::ExtGState(b"GS1".as_slice().into()),
+            Operator::BeginText,
+            Operator::ExtGState(b"GS".as_slice().into()),
+            Operator::RenderingIntent(RenderingIntent::Saturation),
+            Operator::EndText,
+            Operator::RenderingIntent(RenderingIntent::RelativeColorimetric),
+        ]
+    );
+    for src in ["gs", "1 gs", "/A /B gs", "ri", "1 ri", "(x) ri"] {
+        let op = src.rsplit(' ').next().unwrap();
+        assert_eq!(
+            err(src),
+            format!("offset {}: wrong operands of {op}", src.len() - op.len())
+        );
+    }
+    assert_eq!(err("0 0 m /GS1 gs"), "offset 11: gs inside a path");
 }
 
 // --- the strokes of the paths of a page: l, S, J and d (docs/adr/0025)
@@ -508,6 +531,8 @@ fn show(ops: &[Op]) -> String {
         MarkPoint => "MP".into(),
         BeginCompat => "BX".into(),
         EndCompat => "EX".into(),
+        ExtGState(n) => format!("gs({})", name(n)),
+        RenderingIntent(i) => format!("ri({i:?})"),
     };
     ops.iter()
         .map(|op| show_op(&op.operator))
