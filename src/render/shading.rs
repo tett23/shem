@@ -3,7 +3,7 @@
 use super::Renderer;
 use crate::color::{ColorSpace, Device};
 use crate::error::{Error, Result, UnsupportedFeature};
-use crate::fixed::{Fixed, Matrix, round_shift};
+use crate::fixed::{Fixed, Matrix, math, round_shift};
 use crate::pdf::{Dict, Document, Object, mark};
 use std::borrow::Cow;
 
@@ -271,7 +271,13 @@ impl Gradient {
             u128::from(segment.end - segment.start),
         )
         .expect("normalized segment position fits");
-        let weight = weight as i128;
+        // A function of exponent N weighs the position by its power
+        // (docs/adr/0065); N 1 keeps it.
+        let weight = if segment.exponent == Fixed::ONE {
+            weight as i128
+        } else {
+            i128::from(math::pow(Fixed::from_raw(weight as i64), segment.exponent)?.raw())
+        };
         let components: [Fixed; 4] = std::array::from_fn(|i| {
             let lo = i128::from(segment.from[i].raw());
             let hi = i128::from(segment.to[i].raw());
@@ -371,6 +377,7 @@ struct Segment {
     end: u64,
     from: [Fixed; 4],
     to: [Fixed; 4],
+    exponent: Fixed,
 }
 
 fn segments(doc: &Document, object: &Object, components: usize) -> Result<Vec<Segment>> {
@@ -438,10 +445,7 @@ fn linear(doc: &Document, dict: &Dict, components: usize, start: u64, end: u64) 
     }
     only_keys(dict, &[b"FunctionType", b"Domain", b"N", b"C0", b"C1"])?;
     unit_domain(doc, dict)?;
-    let exponent = required(doc, dict, "N")?;
-    if doc.number(&exponent)? != Fixed::ONE {
-        return Err(unsupported("N", &exponent));
-    }
+    let exponent = doc.number(&required(doc, dict, "N")?)?;
     let color = |key| -> Result<[Fixed; 4]> {
         let values = numbers(doc, dict, key)?;
         if values.len() != components
@@ -460,6 +464,7 @@ fn linear(doc: &Document, dict: &Dict, components: usize, start: u64, end: u64) 
         end,
         from: color("C0")?,
         to: color("C1")?,
+        exponent,
     })
 }
 

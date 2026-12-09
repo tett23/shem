@@ -34,6 +34,8 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 
 現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。
 
+現在のソースでは、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN の色空間と既定の色空間も、内容ストリームと画像で読む。Separation と DeviceN の濃度の変換には、型 0、2、3、4 の PDF の関数を使える。どれも ICC のプロファイルを使わず、固定小数点の演算で行う。
+
 埋め込み TrueType の CIDFont は、`CIDToGIDMap` ストリームで指定したグリフ ID でも描ける。
 Type 0 フォントは、埋め込み CMap と ISO 32000-1 の表 118 にある定義済み CMap を使い、横書きと縦書きで 1〜4 バイトの文字コードを読める。埋め込み CMap は `UseCMap` で、別の埋め込み CMap や対応する定義済み CMap を継承できる。
 TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding`、`MacRomanEncoding`、`MacExpertEncoding` またはエンコーディング辞書を使って横書きの文字を描ける。シンボルフォントや `Encoding` を省略したフォントは、フォント内の Windows Symbol または Macintosh の文字コード表を使う。
@@ -105,6 +107,7 @@ shem render --dpi 150 input.pdf out
 ページは、すべてのコアで並列に描く。`--jobs <N>` で同時に描く数を決められる。出力はこの値によらない。
 既定では、選択したページに未対応の内容があればファイルを一つも書かず、その場所を標準エラーに書き、終了コード 1 で終わる。
 `--on-unsupported mark` を付けると、一部の未対応の画像やメッシュシェーディングを薄い灰色の矩形と細いバツで示し、その場所を標準エラーに書く。壊れた描画データに出会った場合は、ファイルを書く前にエラーで止まる。
+暗号化した PDF は、`--password <パスワード>` に利用者か所有者のパスワードを渡すか、環境変数 `SHEM_PASSWORD` に置いて開く。環境変数なら、パスワードがプロセスの一覧に出ない。パスワードを渡さなければ、空の利用者のパスワードを試すので、印刷や編集だけを制限した PDF はそのまま描ける。shem は RC4 と AES の標準のセキュリティハンドラー（リビジョン 2〜6）を読み、権限は使わない。
 現在のソースでは、PDF の相互参照の表が欠けているか誤った位置を指している場合、shem はファイルを走査して表を作りなおす。そのとき標準エラーに `warning: rebuilt the cross-reference table` を書く。作りなおした PDF は、壊れていない PDF と同じ画像に描かれる。
 すべてのオプションと終了コードは `shem --help` で読める。
 
@@ -132,6 +135,7 @@ import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 | `shem_alloc` | `len` | PDF を書き込む、0 で埋めた `len` バイトへのポインタ、または 0 |
 | `shem_free` | `ptr` | なし。`shem_alloc` で得たものを解放する |
 | `shem_open` | `ptr`、`len`、`dpi` | 文書の番号（1 から）、または 0 |
+| `shem_open_with_password` | `ptr`、`len`、`dpi`、`password_ptr`、`password_len` | `shem_open` と同じ。UTF-8 のパスワードを別の入力に置いて、暗号化した PDF を開く |
 | `shem_page_count` | `doc` | ページの数。その文書がなければ 0 |
 | `shem_render` | `doc`、`page` | 1 または 0。文書のページ `page`（0 から）を描く |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いたページの RGBA と、その大きさ |

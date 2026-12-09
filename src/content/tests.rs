@@ -53,7 +53,7 @@ fn every_operator_of_the_table() {
             Operator::FillCmyk(["0", "0.1", "0.2", "1"].map(n)),
             Operator::StrokeCmyk(["1", "0", "0", "0"].map(n)),
             Operator::FillSpace(b"Reg".as_slice().into()),
-            Operator::FillColor(n("1")),
+            Operator::FillColor(components(&["1"])),
             Operator::BeginText,
             Operator::Font(b"F1".as_slice().into(), n("9.2126")),
             Operator::HScale(n("50")),
@@ -91,7 +91,6 @@ fn wrong_operands_are_errors() {
         ("1 2 3 k", "k"),
         ("1 cs", "cs"),
         ("/A scn", "scn"),
-        ("1 2 scn", "scn"),
         ("BT 1 Tf ET", "Tf"),
         ("BT /F1 /F2 Tf ET", "Tf"),
         ("BT 1 Tj ET", "Tj"),
@@ -111,7 +110,7 @@ fn wrong_operands_are_errors() {
 
 #[test]
 fn unsupported_operators_are_errors() {
-    for op in ["BI", "d0", "d1", "SCN", "Tk"] {
+    for op in ["BI", "d0", "d1", "Tk"] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
     }
@@ -503,7 +502,8 @@ fn show(ops: &[Op]) -> String {
         FillRgb(v) => format!("rg({})", nums(v)),
         StrokeRgb(v) => format!("RG({})", nums(v)),
         FillSpace(n) => format!("cs({})", name(n)),
-        FillColor(v) => format!("scn({v})"),
+        FillColor(c) => format!("scn({})", nums(c.as_slice())),
+        StrokeColor(c) => format!("SCN({})", nums(c.as_slice())),
         BeginText => "BT".into(),
         EndText => "ET".into(),
         Font(n, s) => format!("Tf({},{s})", name(n)),
@@ -797,7 +797,12 @@ const CASES_OF_OPERANDS: &[(&str, &str)] = &[
     ("0.5 scn", "scn(0.5)"),
     ("-0.5 scn", "scn(-0.5)"),
     ("2147483648 scn", "error: offset 11: wrong operands of scn"),
-    ("1 2 scn", "error: offset 4: wrong operands of scn"),
+    ("1 2 scn", "scn(1,2)"),
+    ("1 2 3 SCN", "SCN(1,2,3)"),
+    (
+        "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 scn",
+        "error: offset 66: wrong operands of scn",
+    ),
     ("100 Tz", "Tz(100)"),
     ("-100 Tz", "Tz(-100)"),
     ("2147483648 Tz", "error: offset 11: wrong operands of Tz"),

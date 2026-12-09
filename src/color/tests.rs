@@ -105,30 +105,28 @@ fn error_of(resources: &str, content: &str) -> String {
 }
 
 #[test]
-fn what_v0_1_does_not_read() {
+fn what_is_still_an_error() {
+    // docs/adr/0065 reads the default spaces, scn of every space, Indexed
+    // in the content, other alternate spaces and every type of function.
     assert!(
-        error_of("/ColorSpace << /DefaultRGB /DeviceRGB >>", "/DeviceRGB cs")
-            .contains("unsupported DefaultRGB")
+        error_of("/ColorSpace << /C [/Pattern] >>", "/C cs")
+            .contains("unsupported ColorSpace Pattern")
     );
-    assert!(
-        error_of("/ColorSpace << /DefaultCMYK /DeviceCMYK >>", "0 0 0 1 K")
-            .contains("unsupported DefaultCMYK")
-    );
-    assert!(error_of("", "1 scn").contains("unsupported scn"));
     assert!(
         error_of(
-            "/ColorSpace << /C [/Indexed /DeviceGray 1 <0001>] >>",
+            "/ColorSpace << /C [/Indexed [/Indexed /DeviceGray 0 <00>] 1 <0001>] >>",
             "/C cs"
         )
-        .contains("unsupported ColorSpace Indexed")
+        .contains("unsupported base color space Indexed")
     );
     assert!(
         error_of(
-            "/ColorSpace << /S [/Separation /X /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>] >>",
+            "/ColorSpace << /S [/Separation /X [/Indexed /DeviceRGB 0 <000000>] << /FunctionType 2 /Domain [0 1] /N 1 >>] >>",
             "/S cs"
         )
-        .contains("unsupported alternate color space DeviceRGB")
+        .contains("unsupported alternate color space Indexed")
     );
+    // A type 0 function is a stream.
     assert!(
         error_of(
             "/ColorSpace << /S [/Separation /X /DeviceGray << /FunctionType 0 /Domain [0 1] >>] >>",
@@ -138,17 +136,10 @@ fn what_v0_1_does_not_read() {
     );
     assert!(
         error_of(
-            "/ColorSpace << /S [/Separation /X /DeviceGray << /FunctionType 2 /Domain [0 1] /N 2 >>] >>",
-            "/S cs"
-        )
-        .contains("unsupported N 2")
-    );
-    assert!(
-        error_of(
             "/ColorSpace << /S [/Separation /X /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>] >>",
             "/S cs"
         )
-        .contains("C0")
+        .contains("the tint transform does not have the components of the alternate color space")
     );
 }
 
@@ -226,8 +217,11 @@ fn sc_and_sc_take_the_components_of_the_space() {
     );
     // A Separation takes scn, not sc.
     assert!(error_of(REG, "/Reg cs 1 sc").contains("unsupported sc with a Separation"));
-    // An ICCBased space takes sc, not scn.
-    assert!(icc_error("3", "/C cs 1 scn").contains("unsupported scn"));
+    // scn takes the components of the space too (docs/adr/0065).
+    assert_eq!(
+        icc_error("3", "/C cs 1 scn"),
+        "scn with 1 components for a color space of 3"
+    );
 }
 
 #[test]

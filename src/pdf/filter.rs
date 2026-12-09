@@ -77,9 +77,17 @@ impl Filters {
             Object::Array(a) if names.len() == a.len() => a,
             _ => return Err(unsupported("DecodeParms", &params)),
         };
+        // A Crypt filter, first in the filters, was applied when the stream
+        // was read (docs/adr/0063).
+        let crypt = names
+            .first()
+            .map(&mut resolve)
+            .transpose()?
+            .is_some_and(|name| name.as_name() == Some(b"Crypt"));
         let stages = names
             .iter()
             .enumerate()
+            .skip(usize::from(crypt))
             .map(|(i, name)| {
                 let name = resolve(name)?;
                 let kind = match name.as_name() {

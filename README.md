@@ -34,6 +34,8 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
+The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. All of this uses fixed-point arithmetic, without ICC profiles.
+
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
 Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
 Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.
@@ -104,6 +106,7 @@ In builds from the current source, `--box crop` renders the PDF's viewing area. 
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
 By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
 With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
+An encrypted PDF opens with `--password <password>`, either the user or the owner password, or with the environment variable `SHEM_PASSWORD`, which keeps the password out of the process list. Without a password, shem tries the empty user password, so a PDF that only restricts printing or editing renders as it is. shem reads the standard security handler with RC4 and AES (revisions 2 to 6), and ignores the permissions.
 In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
 `shem --help` describes every option and exit status.
 
@@ -131,6 +134,7 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 | `shem_alloc` | `len` | a pointer to `len` bytes of 0, to write the PDF to, or 0 |
 | `shem_free` | `ptr` | nothing; frees what `shem_alloc` gave |
 | `shem_open` | `ptr`, `len`, `dpi` | the number of a document (from 1), or 0 |
+| `shem_open_with_password` | `ptr`, `len`, `dpi`, `password_ptr`, `password_len` | as `shem_open`, for an encrypted PDF whose UTF-8 password is in another input |
 | `shem_page_count` | `doc` | the number of pages, or 0 for no such document |
 | `shem_render` | `doc`, `page` | 1, or 0; renders page `page` (from 0) of the document |
 | `shem_image_ptr`, `shem_image_width`, `shem_image_height` | `doc` | the RGBA of the last rendered page, and its size |

@@ -1,6 +1,6 @@
 # ADR 0038: パスの短縮演算子、デバイス色、平坦度とヘアラインを扱う
 
-Status: superseded [{"part":"実装しないことの ExtGState による平坦度の設定","by":["docs/adr/0064-graphics-state-dictionaries-and-device-parameters.md"],"kind":"replace"}]
+Status: superseded [{"part":"実装しないことの ExtGState による平坦度の設定","by":["docs/adr/0064-graphics-state-dictionaries-and-device-parameters.md"],"kind":"replace"},{"part":"DefaultGray、DefaultRGB、DefaultCMYK をエラーにする決まり","by":["docs/adr/0065-color-spaces-and-pdf-functions.md"],"kind":"replace"}]
 
 ## 文脈
 

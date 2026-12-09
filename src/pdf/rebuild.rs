@@ -90,9 +90,8 @@ pub(super) fn rebuild(document: Document) -> Result<Document> {
             Dict::from([(b"Root".to_vec(), Object::Ref(root))])
         }
     };
-    if let Some(value) = trailer.get(b"Encrypt".as_slice()) {
-        return Err(super::unsupported("Encrypt", value));
-    }
+    // An `Encrypt` in the trailer is read as for an intact table
+    // (docs/adr/0062, docs/adr/0063).
     Ok(Document {
         trailer,
         warnings: vec![REBUILT.to_string()],

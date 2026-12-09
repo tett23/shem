@@ -41,6 +41,7 @@ const names = [
   "shem_image_ptr",
   "shem_image_width",
   "shem_open",
+  "shem_open_with_password",
   "shem_page_count",
   "shem_render",
 ];

@@ -1,7 +1,7 @@
 //! Interpreting a page's content into an image (docs/adr/0003).
 
 use crate::clip::ClipStack;
-use crate::color::{self, ColorSpace, Device};
+use crate::color::{ColorSpace, Device};
 use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem, ext_gstate};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
@@ -264,9 +264,11 @@ struct GraphicsState {
     miter_limit: Fixed,
     dash: Arc<[Fixed]>,
     dash_phase: Fixed,
-    fill: [u8; 3],
+    // The colors of the fill and the stroke; none when the space paints
+    // nothing (docs/adr/0065).
+    fill: Option<[u8; 3]>,
     fill_space: ColorSpace,
-    stroke: [u8; 3],
+    stroke: Option<[u8; 3]>,
     stroke_space: ColorSpace,
     // The index of the clip's mask in the workspace's stack, or none
     // (docs/adr/0027).
@@ -335,6 +337,9 @@ struct Renderer<'a> {
     // forms that are indirect references, resolved once per page
     // (docs/adr/0057).
     color_spaces: BTreeMap<Ref, Result<ResolvedColorSpaces>>,
+    // The functions of the color spaces read in the page, by their object
+    // (docs/adr/0065).
+    functions: crate::function::Cache,
     // How many forms the content being drawn is within (docs/adr/0027).
     form_depth: usize,
     // How many Type3 glyphs the content being drawn is within, and
@@ -427,16 +432,16 @@ impl Renderer<'_> {
         to_device(&self.state.ctm, x, y)
     }
 
-    fn fill(&mut self, path: &Path, rgb: [u8; 3]) {
+    fn fill(&mut self, path: &Path, rgb: Option<[u8; 3]>) {
         self.fill_with(path, FillRule::NonZero, rgb);
     }
 
     /// Fills a path under a rule with a color, within the clip if there is
-    /// one (docs/adr/0027).
-    fn fill_with(&mut self, path: &Path, rule: FillRule, rgb: [u8; 3]) {
-        if !self.paint {
+    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065).
+    fn fill_with(&mut self, path: &Path, rule: FillRule, rgb: Option<[u8; 3]>) {
+        let Some(rgb) = rgb.filter(|_| self.paint) else {
             return;
-        }
+        };
         match self.state.clip {
             None => self.canvas.fill(path, rule, rgb, &mut self.scratch),
             Some(i) => {
@@ -1253,7 +1258,7 @@ impl Renderer<'_> {
             self.state.clip = None;
             self.quad_of(clipped)?;
             let quad = std::mem::take(&mut self.quad);
-            self.fill(&quad, [224; 3]);
+            self.fill(&quad, Some([224; 3]));
             let clip = self.clip_to(&quad, FillRule::NonZero);
             self.quad = quad;
             clip?;
@@ -1266,7 +1271,7 @@ impl Renderer<'_> {
             let mut outline = std::mem::take(&mut self.outline);
             outline.clear();
             stroke_into(&self.path, HALF, &mut outline);
-            self.fill(&outline, [96; 3]);
+            self.fill(&outline, Some([96; 3]));
             self.outline = outline;
         }
         Ok(())
@@ -1410,16 +1415,14 @@ impl Renderer<'_> {
     /// The `ColorSpace` dictionary of the resources that an indirect
     /// reference gives, resolved at the first use of the reference in the
     /// page and then kept, whatever the number of the color operators and
-    /// of the forms with the same reference (docs/adr/0057).
+    /// of the forms with the same reference (docs/adr/0057), with the
+    /// default color spaces read once (docs/adr/0065).
     fn resolved_color_spaces(&mut self, reference: Ref) -> &Result<ResolvedColorSpaces> {
-        let (doc, resources) = (self.doc, &self.resources);
+        let (doc, resources, functions) = (self.doc, &self.resources, &mut self.functions);
         self.color_spaces.entry(reference).or_insert_with(|| {
             count_color_space_resolution();
             let dict = doc.get_dict(resources, "ColorSpace")?;
-            let device = |device| {
-                dict.as_ref()
-                    .map_or(Ok(()), |spaces| without_default(doc, spaces, device))
-            };
+            let mut device = |device| with_default(doc, dict.as_ref(), device, functions);
             let (gray, rgb, cmyk) = (
                 device(Device::Gray),
                 device(Device::Rgb),
@@ -1455,27 +1458,45 @@ impl Renderer<'_> {
             None => None,
         };
         let space = space.ok_or_else(|| Error::new("no such color space in the resources"))?;
-        ColorSpace::load(self.doc, &space)
+        ColorSpace::load_cached(self.doc, &space, &mut self.functions)
     }
 
+    /// The space that the operators of a device color space select: the
+    /// default color space of the resources, if they have one
+    /// (docs/adr/0065).
     fn device_color_space(&mut self, device: Device) -> Result<ColorSpace> {
+        let (doc, functions) = (self.doc, &mut self.functions);
         match self.resources.get(b"ColorSpace".as_slice()) {
-            Some(Object::Dict(spaces)) => without_default(self.doc, spaces, device)?,
+            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions),
             Some(Object::Ref(reference)) => {
                 let reference = *reference;
                 match self.resolved_color_spaces(reference) {
-                    Ok(spaces) => spaces.device(device).clone()?,
-                    Err(error) => return Err(error.clone()),
+                    Ok(spaces) => spaces.device(device).clone(),
+                    Err(error) => Err(error.clone()),
                 }
             }
             Some(_) => {
-                if let Some(spaces) = self.doc.get_dict(&self.resources, "ColorSpace")? {
-                    without_default(self.doc, &spaces, device)?;
-                }
+                let spaces = self.doc.get_dict(&self.resources, "ColorSpace")?;
+                with_default(self.doc, spaces.as_ref(), device, &mut self.functions)
             }
-            None => {}
+            None => Ok(ColorSpace::Device(device)),
         }
-        Ok(ColorSpace::Device(device))
+    }
+
+    /// The space and the color of a device color operator (`g`, `rg`,
+    /// `k` and their stroke forms): the device color, or the color of the
+    /// default color space (docs/adr/0065).
+    fn device_color(
+        &mut self,
+        device: Device,
+        values: &[Fixed],
+    ) -> Result<(ColorSpace, Option<[u8; 3]>)> {
+        let space = self.device_color_space(device)?;
+        let color = match &space {
+            ColorSpace::Device(d) => Some(d.rgb(values)),
+            other => other.paint(values)?,
+        };
+        Ok((space, color))
     }
 
     /// The point of user space as the user path holds it (docs/adr/0027).
@@ -1539,6 +1560,7 @@ impl Renderer<'_> {
                     | Operator::FillComponents(_)
                     | Operator::StrokeComponents(_)
                     | Operator::FillColor(_)
+                    | Operator::StrokeColor(_)
             )
         {
             return Ok(());
@@ -1639,28 +1661,25 @@ impl Renderer<'_> {
                 self.state.dash_phase = *phase;
             }
             Operator::FillCmyk(v) => {
-                self.state.fill_space = self.device_color_space(Device::Cmyk)?;
-                self.state.fill = color::cmyk(*v);
+                (self.state.fill_space, self.state.fill) = self.device_color(Device::Cmyk, v)?;
             }
             Operator::StrokeCmyk(v) => {
-                self.state.stroke_space = self.device_color_space(Device::Cmyk)?;
-                self.state.stroke = color::cmyk(*v);
+                (self.state.stroke_space, self.state.stroke) =
+                    self.device_color(Device::Cmyk, v)?;
             }
             Operator::FillGray(v) => {
-                self.state.fill_space = self.device_color_space(Device::Gray)?;
-                self.state.fill = color::gray(*v);
+                (self.state.fill_space, self.state.fill) =
+                    self.device_color(Device::Gray, &[*v])?;
             }
             Operator::StrokeGray(v) => {
-                self.state.stroke_space = self.device_color_space(Device::Gray)?;
-                self.state.stroke = color::gray(*v);
+                (self.state.stroke_space, self.state.stroke) =
+                    self.device_color(Device::Gray, &[*v])?;
             }
             Operator::FillRgb(v) => {
-                self.state.fill_space = self.device_color_space(Device::Rgb)?;
-                self.state.fill = color::rgb(*v);
+                (self.state.fill_space, self.state.fill) = self.device_color(Device::Rgb, v)?;
             }
             Operator::StrokeRgb(v) => {
-                self.state.stroke_space = self.device_color_space(Device::Rgb)?;
-                self.state.stroke = color::rgb(*v);
+                (self.state.stroke_space, self.state.stroke) = self.device_color(Device::Rgb, v)?;
             }
             Operator::FillSpace(name) => {
                 let space = self.color_space(name)?;
@@ -1673,19 +1692,17 @@ impl Renderer<'_> {
                 self.state.stroke_space = space;
             }
             Operator::FillComponents(c) => {
-                self.state.fill = self.state.fill_space.components("sc", c.as_slice())?;
+                self.state.fill = self.state.fill_space.sc("sc", c.as_slice())?;
             }
             Operator::StrokeComponents(c) => {
-                self.state.stroke = self.state.stroke_space.components("SC", c.as_slice())?;
+                self.state.stroke = self.state.stroke_space.sc("SC", c.as_slice())?;
             }
-            Operator::FillColor(tint) => match &self.state.fill_space {
-                ColorSpace::Separation(s) => self.state.fill = s.rgb(*tint)?,
-                ColorSpace::Device(_) => {
-                    return Err(Error::new(
-                        "unsupported scn with a color space other than Separation",
-                    ));
-                }
-            },
+            Operator::FillColor(c) => {
+                self.state.fill = self.state.fill_space.scn("scn", c.as_slice())?;
+            }
+            Operator::StrokeColor(c) => {
+                self.state.stroke = self.state.stroke_space.scn("SCN", c.as_slice())?;
+            }
             Operator::BeginMarked
             | Operator::EndMarked
             | Operator::MarkPoint
@@ -1827,16 +1844,17 @@ fn count_color_space_resolution() {
 struct ResolvedColorSpaces {
     /// The dictionary; `None` if the reference gives null.
     dict: Option<Dict>,
-    /// For each device color space, the error of the default color space
-    /// that the dictionary has for it.
-    gray: Result<()>,
-    rgb: Result<()>,
-    cmyk: Result<()>,
+    /// For each device color space, the space that its operators select:
+    /// the default color space of the dictionary, if it has one, or the
+    /// error of reading it (docs/adr/0065).
+    gray: Result<ColorSpace>,
+    rgb: Result<ColorSpace>,
+    cmyk: Result<ColorSpace>,
 }
 
 impl ResolvedColorSpaces {
-    /// Whether the device color space may be used with the dictionary.
-    fn device(&self, device: Device) -> &Result<()> {
+    /// The space that the operators of the device color space select.
+    fn device(&self, device: Device) -> &Result<ColorSpace> {
         match device {
             Device::Gray => &self.gray,
             Device::Rgb => &self.rgb,
@@ -1845,22 +1863,28 @@ impl ResolvedColorSpaces {
     }
 }
 
-/// An error if the color spaces have the default color space of a device
-/// (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`), which is outside the
-/// subset.
-fn without_default(doc: &Document, spaces: &Dict, device: Device) -> Result<()> {
-    let default = match device {
-        Device::Gray => "DefaultGray",
-        Device::Rgb => "DefaultRGB",
-        Device::Cmyk => "DefaultCMYK",
+/// The space that the operators of a device color space select: the
+/// default color space of the dictionary (`DefaultGray`, `DefaultRGB`,
+/// `DefaultCMYK`) if it has one, which must have the components of the
+/// device space, or the device space (ISO 32000-2 8.6.5.6, docs/adr/0065).
+fn with_default(
+    doc: &Document,
+    spaces: Option<&Dict>,
+    device: Device,
+    functions: &mut crate::function::Cache,
+) -> Result<ColorSpace> {
+    let default = device.default_name();
+    let Some(value) = spaces.map(|s| doc.get(s, default)).transpose()?.flatten() else {
+        return Ok(ColorSpace::Device(device));
     };
-    match doc.get(spaces, default)? {
-        Some(value) => Err(Error::new(format!(
-            "unsupported {default} {}",
-            value.describe()
-        ))),
-        None => Ok(()),
+    let space = ColorSpace::load_cached(doc, &value, functions)?;
+    if space.components() != device.components() {
+        return Err(Error::new(format!(
+            "{default} of {} components",
+            space.components()
+        )));
     }
+    Ok(space)
 }
 
 /// An empty `Vec` of operators of another content, in the allocation of
@@ -1967,9 +1991,9 @@ fn interpret_ops<'c>(
             miter_limit: Fixed::from_int(10)?,
             dash: Arc::from([]),
             dash_phase: Fixed::ZERO,
-            fill: [0, 0, 0],
+            fill: Some([0, 0, 0]),
             fill_space: ColorSpace::Device(Device::Gray),
-            stroke: [0, 0, 0],
+            stroke: Some([0, 0, 0]),
             stroke_space: ColorSpace::Device(Device::Gray),
             clip: None,
             clips: 0,
@@ -1989,6 +2013,7 @@ fn interpret_ops<'c>(
         text_clip: std::mem::take(&mut ws.text_clip),
         fonts: BTreeMap::new(),
         color_spaces: BTreeMap::new(),
+        functions: Default::default(),
         form_depth: 0,
         type3_depth: 0,
         uncolored: false,
