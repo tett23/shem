@@ -359,3 +359,103 @@ fn adr0063_an_encrypted_pdf_with_a_broken_table_is_rebuilt_and_decrypted() {
         assert_eq!(images(&doc), plain_images(), "R {revision}");
     });
 }
+
+// --- Object streams in rebuilt tables (docs/adr/0079)
+
+/// The PDF with everything from the last `startxref` replaced by `%%EOF`.
+fn without_startxref(mut pdf: Vec<u8>) -> Vec<u8> {
+    let at = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+    pdf.truncate(at);
+    pdf.extend_from_slice(b"%%EOF\n");
+    pdf
+}
+
+fn with_object_streams(revision: i64) -> Encryption {
+    let mut e = Encryption::new(revision, b"user", b"owner");
+    e.object_stream = true;
+    e
+}
+
+/// A broken table of an encrypted PDF gives the images of the intact
+/// table, with or without object streams.
+#[test]
+fn adr0079_i1_rebuilt_encrypted_pdfs_render_as_the_intact_ones() {
+    [2, 3, 4, 5, 6].iter().for_each(|&revision| {
+        [true, false].iter().for_each(|&object_stream| {
+            let mut e = Encryption::new(revision, b"user", b"owner");
+            e.object_stream = object_stream;
+            let intact = encrypted(&e);
+            let expected = images(&open(&intact, "user").unwrap());
+            let doc = open(&without_startxref(intact), "user")
+                .unwrap_or_else(|error| panic!("R {revision} {object_stream}: {error}"));
+            assert_eq!(
+                doc.warnings(),
+                ["rebuilt the cross-reference table"],
+                "R {revision} {object_stream}"
+            );
+            assert_eq!(images(&doc), expected, "R {revision} {object_stream}");
+            assert_eq!(expected, plain_images(), "R {revision} {object_stream}");
+        });
+    });
+}
+
+/// A wrong password, or none where one is needed, is an error before the
+/// object streams of a rebuilt table are read.
+#[test]
+fn adr0079_i3_wrong_passwords_in_rebuilt_tables() {
+    [2, 3, 4, 5, 6].iter().for_each(|&revision| {
+        let pdf = without_startxref(encrypted(&with_object_streams(revision)));
+        assert_eq!(error_of(&pdf, "nobody"), "wrong password", "R {revision}");
+        assert_eq!(error_of(&pdf, ""), "a password is required", "R {revision}");
+    });
+}
+
+/// The outputs of intact encrypted PDFs and of unencrypted PDFs do not
+/// change (with the tests and goldens of docs/adr/0062 and docs/adr/0063).
+#[test]
+fn adr0079_i4_intact_and_unencrypted_pdfs_are_unchanged() {
+    [2, 3, 4, 5, 6].iter().for_each(|&revision| {
+        let doc = open(&encrypted(&with_object_streams(revision)), "user").unwrap();
+        assert!(doc.warnings().is_empty(), "R {revision}");
+        assert_eq!(images(&doc), plain_images(), "R {revision}");
+    });
+    let doc = Document::parse(&without_startxref(write(&sample_objects(), None))).unwrap();
+    assert_eq!(images(&doc), plain_images());
+}
+
+/// An object stream that does not decrypt is skipped, and the objects of
+/// the other object stream are in the rebuilt table.
+#[test]
+fn adr0079_i5_an_undecryptable_object_stream_is_skipped() {
+    [4, 6].iter().for_each(|&revision| {
+        let mut e = with_object_streams(revision);
+        e.split_object_stream = true;
+        // Objects 1 and 2 are in object stream 9, objects 3 and 6 in 10.
+        e.broken_padding = Some(10);
+        let doc = open(&without_startxref(encrypted(&e)), "user")
+            .unwrap_or_else(|error| panic!("R {revision}: {error}"));
+        assert_eq!(
+            doc.load(2).unwrap().as_dict().unwrap()[b"Type".as_slice()],
+            shem::pdf::Object::Name(b"Pages".to_vec()),
+            "R {revision}"
+        );
+        // Object 6 was only in the broken object stream.
+        assert!(doc.load(6).is_err(), "R {revision}");
+    });
+}
+
+/// An `Encrypt` that points into an object stream is not a dictionary
+/// when the table is rebuilt.
+#[test]
+fn adr0079_i6_an_encrypt_in_an_object_stream_is_an_error() {
+    [2, 4, 6].iter().for_each(|&revision| {
+        let mut e = with_object_streams(revision);
+        e.encrypt_in_object_stream = true;
+        let pdf = without_startxref(encrypted(&e));
+        assert_eq!(
+            error_of(&pdf, "user"),
+            "Encrypt is not a dictionary",
+            "R {revision}"
+        );
+    });
+}

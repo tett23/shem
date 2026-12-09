@@ -227,16 +227,23 @@ impl Document {
             security: None,
             warnings: Vec::new(),
         };
+        // A rebuilt table opens the encryption while it is rebuilt
+        // (docs/adr/0079).
         let mut document = match cross_references(data) {
-            Ok((xref, trailer)) => Document {
-                xref,
-                trailer,
-                ..unread
-            },
-            Err(Failure::Broken) => rebuild::rebuild(unread)?,
+            Ok((xref, trailer)) => {
+                let read = Document {
+                    xref,
+                    trailer,
+                    ..unread
+                };
+                Document {
+                    security: read.security(password)?,
+                    ..read
+                }
+            }
+            Err(Failure::Broken) => rebuild::rebuild(unread, password)?,
             Err(Failure::Fatal(error)) => return Err(error),
         };
-        document.security = document.security(password)?;
         // Object streams read while opening the encryption are not decrypted.
         document
             .object_streams

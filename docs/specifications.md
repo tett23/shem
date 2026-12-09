@@ -139,8 +139,10 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 - ファイルの先頭から末尾まで一度だけ走査し、トークンの頭にある `<番号> <世代> obj` をオブジェクトの位置として集める。文字列とストリームの中身は字句の解析で読み飛ばす。ストリームの長さは、`Length` が直接の整数でファイルの中に収まればそれを使い、そうでなければ次の `endstream` までとする。走査の中では参照を引かない。
 - 同じ番号が二つ以上あれば、位置がファイルの後ろにあるものを使う。
-- 走査で集めた `/Type /ObjStm` のストリームを伸長し、中のオブジェクトを型 2 の項目にする。型 2 の項目の位置は、その ObjStm の位置とみなして、上の規則に入れる。伸長が上限を超えるか壊れている ObjStm は飛ばす。
-- trailer は、`trailer` の辞書と `/Type /XRef` のストリームの辞書のうち、ファイルの後ろから探して最初に `Root` を持つものとする。どれも無ければ、`/Type /Catalog` の辞書を持つ、位置が最も後ろのオブジェクトを `Root` とする。それも無ければ `no catalog in a rebuilt cross-reference table` のエラーにする。
+- 走査で集めた `/Type /ObjStm` のストリームを伸長し、中のオブジェクトを型 2 の項目にする。型 2 の項目の位置は、その ObjStm の位置とみなして、上の規則に入れる。伸長が上限を超えるか壊れている ObjStm、復号できない ObjStm（AES の詰め物が壊れているなど）は、その ObjStm だけを飛ばす。
+- trailer の決め方と鍵を開く時点は、`Root` を持つ trailer が走査で見つかるかどうかで、次の二つの道に分かれる（[ADR 0079](adr/0079-decrypt-object-streams-in-rebuilt-tables.md)）。どちらの道でも、ファイルの走査は一度だけである。
+  - `trailer` の辞書と `/Type /XRef` のストリームの辞書のうち、ファイルの後ろから探して最初に `Root` を持つものを trailer とする。その trailer が `Encrypt` を持てば、ObjStm を伸長する前に、走査で集めた型 1 の項目だけの表で鍵を開き、ObjStm を復号してから伸長する。`Encrypt` と `ID` の参照先が ObjStm の中にしか無ければ、表にない番号として `null` に解くので、`Encrypt` は `Encrypt is not a dictionary` のエラーに、`ID` は空のバイト列になる。パスワードの誤りは、ObjStm を伸長する前に[暗号化](#暗号化)のエラーにする。
+  - `Root` を持つ trailer が無ければ、ObjStm を復号せずに伸長した後に、`/Type /Catalog` の辞書を持つ、位置が最も後ろのオブジェクトを `Root` とする。それも無ければ `no catalog in a rebuilt cross-reference table` のエラーにする。この道では `Encrypt` の手がかりが無いので、鍵を開かず、暗号化していない文書として読む。
 - 走査で集めた項目と ObjStm の中の項目は、合わせて 2^22 個までとし、超えると `more than 4194304 xref entries` のエラーにする。
 - 再構築した文書は、警告 `rebuilt the cross-reference table` を持つ。`Document::warnings()` は文書を読む時点の警告を返す。CLI は[コマンド](#コマンド)の形で書き、wasm は警告を返さない。描いた画像のバイト列は、警告の有無によらない。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
