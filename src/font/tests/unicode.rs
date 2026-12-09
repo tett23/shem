@@ -18,7 +18,7 @@ fn named(file: usize, name: &str) -> u16 {
     let face = FaceChoice::Shaped(file).face().unwrap();
     let mut names = [b".notdef".as_slice(); 256];
     names[1] = name.as_bytes();
-    let gid = face.font().simple_gids_with_names(&names).unwrap()[1];
+    let gid = face.font().unwrap().simple_gids_with_names(&names).unwrap()[1];
     assert_ne!(gid, 0, "{name}");
     gid
 }

@@ -1,6 +1,6 @@
 # ADR 0077: 埋め込まないフォントの ToUnicode による代替と、複雑な文字の整形
 
-Status: accepted
+Status: superseded [{"part":"「そのほか」の文字体系で引けないときの扱い","by":["docs/adr/0078-substitute-system-fonts.md"],"kind":"supplement"}]
 
 ## 文脈
 

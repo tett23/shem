@@ -70,6 +70,86 @@ impl<'a> UnicodeMap<'a> {
     pub(crate) fn gid(&self, code: u32) -> u16 {
         self.0.gid32(code)
     }
+
+    /// The Unicode `cmap` of a system font: the first subtable of
+    /// `(3, 10)`, `(3, 1)`, `(0, 4)` and `(0, 3)` that is present and read
+    /// (docs/adr/0078).
+    pub(crate) fn read_system(table: &'a [u8]) -> Option<Self> {
+        let directory = CmapDirectory::read(table).ok()?;
+        [(3, 10), (3, 1), (0, 4), (0, 3)]
+            .iter()
+            .find_map(|&(platform, encoding)| directory.get(platform, encoding).ok().flatten())
+            .map(Self)
+    }
+
+    /// The ranges of the Unicode values that have a glyph, in increasing
+    /// order, each range inclusive and apart from the next.
+    pub(crate) fn ranges(&self) -> Vec<(u32, u32)> {
+        let field = |group: &[u8; 12], at: usize| {
+            u32::from_be_bytes([group[at], group[at + 1], group[at + 2], group[at + 3]])
+        };
+        let ranges: Vec<(u32, u32)> = match &self.0 {
+            Cmap::Groups(groups) => groups
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .filter_map(|group| {
+                    let (start, end, first) = (field(group, 0), field(group, 4), field(group, 8));
+                    // The glyphs past 65535 are none, as are those of a
+                    // group from glyph 0 at its start.
+                    let end = end.min(start.checked_add(0xffff_u32.checked_sub(first)?)?);
+                    let start = if first == 0 {
+                        start.checked_add(1)?
+                    } else {
+                        start
+                    };
+                    (start <= end).then_some((start, end))
+                })
+                .collect(),
+            cmap => (0..=u16::MAX)
+                .filter(|&code| cmap.gid(code) != 0)
+                .map(|code| (u32::from(code), u32::from(code)))
+                .collect(),
+        };
+        ranges
+            .into_iter()
+            .fold(Vec::new(), |mut merged, (start, end)| {
+                match merged.last_mut() {
+                    Some(last) if last.1.checked_add(1) == Some(start) => last.1 = end,
+                    _ => merged.push((start, end)),
+                }
+                merged
+            })
+    }
+}
+
+/// The glyph of each code by the `(1, 0)` subtable, 0 without it
+/// (docs/adr/0078).
+pub(crate) fn mac_gids(tables: &Tables<'_>) -> Result<[u16; 256]> {
+    let directory = CmapDirectory::read(tables.required(b"cmap")?)?;
+    Ok(match directory.get(1, 0)? {
+        Some(cmap) => std::array::from_fn(|code| cmap.gid(code as u16)),
+        None => [0; 256],
+    })
+}
+
+/// The glyph of each name by the names of a `post` of format 2, 0 for a
+/// name without one or a `post` of another format (docs/adr/0078).
+pub(crate) fn post_gids(
+    tables: &Tables<'_>,
+    glyph_count: usize,
+    names: &[&[u8]; 256],
+) -> Result<[u16; 256]> {
+    let post = match tables.get(b"post")? {
+        Some(data) if data.len() >= 32 && u32_at(data, 0)? == 0x0002_0000 => {
+            read_custom_post(data, glyph_count)?
+        }
+        _ => Post::NoNames,
+    };
+    Ok(names.map(|name| match name {
+        b"" | b".notdef" => 0,
+        name => post.get_or_zero(name),
+    }))
 }
 
 pub(super) fn direct_gids(tables: &Tables<'_>) -> Result<[u16; 256]> {

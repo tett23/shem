@@ -15,7 +15,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 現在のソースは、複数のストリームフィルタ（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）、xref ストリームと増分更新（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）、マーク付きコンテンツと互換セクション（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）、パスの別名とデバイス色（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）を扱う。
 ページボックスの選択、ページの回転と倍率、PDF の版に応じた Form の資源参照も扱う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 横書きと縦書きの文字の位置調整と、文字の輪郭による線とクリップも扱う（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。対応する埋め込みフォントは Form 内でも使える（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
-表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
+表示対象の動的な注釈の範囲に、薄い灰色の矩形と細いバツを描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。ほかの注釈は、保存済みの外観を描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)）。
 版ごとの計画は [roadmap.md](roadmap.md) にある。
 
 ## コマンド
@@ -35,6 +35,7 @@ shem --help
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- 環境変数 `SHEM_SYSTEM_FONT_DIRS`：[システムフォントによる代替](#システムフォントによる代替)で探すディレクトリ。`:` で区切る。空の文字列ならシステムフォントを使わない。無ければ既定の場所を探す（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
@@ -84,6 +85,7 @@ shem --help
 - `shem::error::Error` は、場所（ページ、オブジェクト、位置）と文を `Box` の中に持ち、`page()`、`object()`、`offset()`、`message()` で読む（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。
 - `render_page` と `check_page` は、一つのページのための `Session` で描く。
 - `Document::parse_with_password(data, password)` は、暗号化した PDF をパスワードで開く。`Document::parse(data)` は、空のパスワードで開くのと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- `FontCache::with_system_font_dirs(dirs)` と `Session::with_system_font_dirs(dirs)` は、同梱した代替で描けないフォントを、`dirs` のシステムフォントで描く。`FontCache::new()` と、これを呼ばない `Session` は、システムフォントを使わない。`shem::font::system_font_dirs()` は CLI が渡す一覧（`SHEM_SYSTEM_FONT_DIRS` か既定の場所）を、`shem::font::default_system_font_dirs()` は既定の場所を返す（[システムフォントによる代替](#システムフォントによる代替)、[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
 ## wasm のモジュール
@@ -116,7 +118,7 @@ shem --help
 ## 読む PDF の部分集合
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
-既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、動的な注釈の代替表示のために読み込む項目には、後述の規則に従って読み飛ばすものがある。
+既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。
 エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator d0` の形で示す。
 
 ### ファイルの構造
@@ -150,7 +152,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `CCITTFaxDecode` の出力は、一行を `ceil(Columns / 8)` バイトとし、行の端の余りのビットを白にする。`BlackIs1` が false なら 0 が黒、true なら 1 が黒である。ストリームの辞書に `Height` があるとき（画像）は、出力を `Height` 行とし、データから読む行を、`Rows` が正なら `Rows` と `Height` の小さいほう、0 なら `Height` までとする。`Height` がなければ、`Rows` が正なら `Rows` 行を、0 ならデータの終わりまでの行を出す。データの終わり、EOFB、RTC（続けて二つの EOL）で読むのをやめ、足りない行は白で埋める。`EndOfBlock` が false でも、EOFB と RTC では止まる（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - `EndOfLine` が true で `K` が 0 以上のとき、`CCITTFaxDecode` の壊れた行は、次の EOL まで読み飛ばして前の行（一行目なら白の行）の写しにする。写した行の数の合計が `DamagedRowsBeforeError` を超えるか、この条件に当たらない壊れた行は、`corrupt CCITT data at row <行>` のエラーにする。行の番号は 1 から数える。T.4 の非圧縮のモードは `unsupported CCITT uncompressed mode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - `CCITTFaxDecode` の出力のバイト数も、ほかの段と同じ伸長の上限に数える。行の数が先に決まるときは確保の前に、決まらないときは一行ごとに上限と比べ、超えれば `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)、[ADR 0069](adr/0069-ccittfax-decoder.md)）。
-- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
+- ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[注釈](#注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 
@@ -453,7 +455,7 @@ TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6�
 標準の 14 のフォントは、`Times-Roman`、`Times-Bold`、`Times-Italic`、`Times-BoldItalic`、`Helvetica`、`Helvetica-Bold`、`Helvetica-Oblique`、`Helvetica-BoldOblique`、`Courier`、`Courier-Bold`、`Courier-Oblique`、`Courier-BoldOblique`、`Symbol`、`ZapfDingbats` の名前を `BaseFont` に持つフォントである。
 `FontDescriptor` が無いフォントは、標準の 14 のフォントに限り代替を使い、ほかは今と同じエラーにする。
 
-代替を選ぶ前に、次のフォントを除く。除いたフォントは代替を使わず、今と同じエラー（`font program not embedded` など）にする。
+代替を選ぶ前に、次のフォントを除く。除いたフォントは Liberation の代替を使わず、[システムフォントによる代替](#システムフォントによる代替)で描く。システムフォントで描けなければ、今と同じエラー（`font program not embedded` など）にする。
 
 - `BaseFont` の名前（接頭辞と、`,` か `-` から後ろを除いたもの）が `Symbol` か `ZapfDingbats` のフォント。
 - `Flags` の `Symbolic` が立ち、`Encoding` を持たないフォント。
@@ -559,6 +561,72 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 表は `scripts/shaping-expectations.sh` で作り直せる。
 
 代替で描いたグリフは、使った代替のフォントごとに、上と同じ警告 `substituted <代替> for <BaseFont>` を一つ持つ。
+同梱した代替がグリフを一つも引けない文字列は、[システムフォントによる代替](#システムフォントによる代替)で描く。
+
+### システムフォントによる代替
+
+同梱した代替で描けないものは、shem を動かす機械にあるフォント（システムフォント）で描く（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
+システムフォントを使うのは、次の二つの場合である。
+
+1. [Unicode による代替](#unicode-による代替)で、文字列が決まり、同梱した代替がその文字列のグリフを一つも引けなかった。表の「そのほか」の文字体系で Liberation に無い文字（Tamil、Thai など）も、これに当たる。
+2. 埋め込まない単純フォントのうち、[埋め込まないフォントの代替](#埋め込まないフォントの代替)で除いたもの（`Symbol`、`ZapfDingbats` と、`Encoding` の無い記号のフォント）。
+
+同梱した代替で描けるコードには、システムフォントを使わない。名前の一致するシステムフォントがあっても使わない。そのため、同梱した代替だけで描ける PDF の出力は、機械によらない。
+
+システムフォントで描けなければ、システムフォントの無いときと同じ振る舞い（送りだけを進めるか、`font program not embedded` などのエラー）にする。
+
+探すディレクトリは、ライブラリには呼び出し元が渡す（[ライブラリ](#ライブラリ)）。
+CLI は、環境変数 `SHEM_SYSTEM_FONT_DIRS` があればその値を `:` で区切ったディレクトリを、無ければ次の既定の場所を渡す。
+`SHEM_SYSTEM_FONT_DIRS` が空の文字列なら、どこも探さない。
+
+- macOS: `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/Library/Fonts`、`$HOME/Library/Fonts`
+- Linux: `$XDG_DATA_HOME/fonts`（無ければ `$HOME/.local/share/fonts`）、`$HOME/.fonts`、`$XDG_DATA_DIRS` の各ディレクトリの `fonts`（無ければ `/usr/local/share/fonts` と `/usr/share/fonts`）
+- そのほかの OS: どこも探さない。
+
+wasm のモジュールは、システムフォントを使わない。
+
+ディレクトリは、一覧の順に、それぞれの中を深さ優先でたどる。
+一つのディレクトリの中は、項目の名前のバイト列の昇順にたどり、シンボリックリンクはたどらない。
+深さは、一覧のディレクトリの直下の項目を 1 とし、8 までのファイルを読む。
+拡張子が `ttf`、`otf`、`ttc`、`otc`（大文字と小文字を区別しない）のファイルだけを数え、すべてのディレクトリを合わせて、たどる順に 20,000 個めまで読む。
+256 MiB を超えるファイルは読まない。
+上限を超えたものと読めないファイルは、エラーにせず、黙って除く。
+読めるのは、TrueType と CFF の輪郭を持つフォントと、その TrueType Collection である。
+
+索引は、システムフォントが初めて要るときにディレクトリの一覧ごとに一度だけ作り、プロセスの中で使い回す。
+索引には、フォントごとに、パス、コレクションの中の番号、PostScript 名（`name` の ID 6）、ファミリー名（ID 16、無ければ ID 1）、`OS/2` の `usWeightClass`（無ければ 400）と `fsSelection` の斜体の印、`post` の `isFixedPitch`、`cmap` が引ける Unicode の範囲を持つ。
+`name` の記録は、`(3, 1, 0x409)`、`(3, 10, 0x409)`、`(1, 0, 0)` の順で最初にあるものを使い、`(3, *)` は UTF-16BE、`(1, 0)` は Mac OS Roman で読む。
+`cmap` は、`(3, 10)`、`(3, 1)`、`(0, 4)`、`(0, 3)` の順で最初に読めるサブテーブルを使う。
+フォントは、パスのバイト列の昇順、同じパスではコレクションの番号の昇順に並べる。この順を索引の順という。
+選んだフォントは、プロセスで一度だけ、最後のテーブルの終わりまでを読み、プロセスの終わりまで持つ。
+
+フォントは、次の順に探し、最初に見つかったものを使う。
+
+1. `BaseFont` から接頭辞と、`,` から後ろを除いた名前が、PostScript 名と一致するフォント。
+2. 同じ名前の `-` より前が、ファミリー名と一致するフォント。
+3. 引く文字を `cmap` で引けるフォント。
+
+名前は ASCII の大文字と小文字を区別せずに比べる。
+同じ順位に二つ以上あれば、字体の希望に最も近いものを、同じなら索引の順で先のものを使う。
+最も近いとは、太さの差（希望の 400 か 700 と `usWeightClass` の差の絶対値）、斜体の不一致、等幅の不一致の順に比べて最も小さいことをいう。
+字体の希望は、単純フォントでは Liberation の代替と同じ規則で太字と斜体を決め、等幅を `Flags` の `FixedPitch` で決める。
+CIDFont では、Noto CJK と同じ規則で太字を決め、斜体を `ItalicAngle` が 0 でないか `Flags` の `Italic` で、等幅を `Flags` の `FixedPitch` で決める。
+
+場合 1 の文字列では、引く文字は、文字体系を決めた文字（`Common` でも `Inherited` でもない最初の文字、無ければ最初の文字）とし、1 と 2 でもその文字を引けるフォントだけを使う。
+Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unicode-による代替)と同じ手順で、システムフォントのグリフを整形する。
+ほかの文字体系は、文字列の最初の文字のグリフを一つ描く。
+グリフは、索引と同じ順の `cmap` で引く。
+
+場合 2 のフォントは、1 と 2 だけで探す。
+フォントの辞書に `Encoding` が無ければ、文字のコードを `cmap` の `(1, 0)` で直に引く。
+`Encoding` があれば（名前でも辞書でも）、[埋め込まないフォントの代替](#埋め込まないフォントの代替)と同じくコードをグリフの名前にし、`post` の形式 2 の名前で引く。
+引けないコード（`post` が形式 2 でないときを含む）は、グリフを描かず、送りだけを進める。
+送りは `Widths` を使い、`Widths` の無い標準の 14 のフォントは、システムフォントの `hmtx` の幅を 1000 em の単位にして使う。
+
+システムフォントで描いたフォントは、ページの警告 `substituted system font <パス>#<番号> for <BaseFont>` を、使ったシステムフォントごとに一つ持つ。
+`<番号>` はコレクションの中の番号で、コレクションでなければ 0 とする。
+パスと `BaseFont` は、0x21〜0x7E でないバイトと `#` を `#XX`（大文字の 16 進）で書く。
+文書で一度でもシステムフォントを使えば、加えて、最初のシステムフォントの警告の後に `output depends on the system fonts of this machine` を一度書く。
 
 ### Type3 フォント
 
@@ -791,15 +859,32 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 - 見えない区間の中の区間、Form、画像は、それ自身の状態によらず見えない。見えない Form の中も同じである。
 - 隠した内容も、見えるときと同じく読んで検査し、同じエラーにする。`Properties` の名前と `OC` の値は、見えない区間の中でも引いて検査する。
 - [代替表示](#静的コンテンツの代替表示)は、見えない内容には描かない。
-- 注釈の `OC` は、まだ読まない。
+- 注釈の `OC` は、[注釈](#注釈)の外観を描くかどうかに使う。動的な注釈の `OC` は読まない。
 
-## 動的な注釈
+## 注釈
 
-ページの `Annots` では、`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の注釈に代替表示を描く。`mark` でページ全体を代替画像にした場合、動的な注釈の代替表示も省く。これらの注釈の保存済みの外観、メディア、アクションは解釈しない。ほかの種類の注釈はページの画素を変えない（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+ページを描いた後で、ページの `Annots` の注釈を配列の順に重ねる。`Subtype` が `RichMedia`、`3D`、`Screen`、`Movie`、`Sound` の動的な注釈には代替表示を描き、ほかの注釈には保存済みの外観を描く（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)、[ADR 0076](adr/0076-stored-annotation-appearances.md)）。`mark` でページ全体を代替画像にした場合、代替表示も外観も描かない（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 
-- `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、正の面積を持つ矩形が得られないときは、該当する配列または注釈だけを読み飛ばす。
-- ページを描いた後で、対象の注釈を配列の順に重ねる。ページの初期 CTM で `Rect` を装置の空間に写し、選択したページ範囲で切る。ページの内容が変更した CTM とクリップは使わない。
+- `F` の `Hidden`（2）または `NoView`（32）が立っていれば描かない。省略や整数を得られない場合は 0 を使う。`Rect` では、各軸の二つの値のうち、小さいほうを下限、大きいほうを上限にする。`Annots` の配列、注釈の辞書、`Rect` が得られないときは、該当する配列または注釈だけを読み飛ばす。
+- どちらも、ページの初期 CTM（`--dpi` の倍率とページの回転を含む）で描く。ページの内容が変更した CTM、クリップ、グラフィックス状態は使わない。`F` の `NoZoom` と `NoRotate` は読まない。
+
+### 動的な注釈の代替表示
+
+動的な注釈の保存済みの外観、メディア、アクション、`OC` は解釈しない（[ADR 0042](adr/0042-mark-dynamic-annotation-regions.md)）。
+
+- 正の面積を持たない `Rect` の注釈は描かない。
+- ページの初期 CTM で `Rect` を装置の空間に写し、選択したページ範囲で切る。
 - 矩形を不透明な RGB (224, 224, 224) で塗る。元の矩形の角を結ぶ二本の対角線は RGB (96, 96, 96)、幅 1 画素、butt の線端で描き、矩形と選択したページ範囲で切る。出力範囲に交差する注釈の座標の上限は、描画前に検査する。
+
+### 保存済みの外観
+
+動的でない注釈は、`AP` の `N`（通常の外観）のフォームを描く（[ADR 0076](adr/0076-stored-annotation-appearances.md)、ISO 32000-2 12.5.5）。外観を持たない注釈の外観は作らない。`Link` の枠、`NeedAppearances` に頼るフォームのフィールド、`AP` の無い `Highlight` などは描かない。
+
+- 次の注釈は描かない。`Popup`。`Subtype` が ISO 32000-2 の注釈の種類の表に無く、`F` の `Invisible`（1）が立っているもの。`OC` が[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えないもの。`AP` が辞書でないもの、`N` を持たないもの。
+- `N` がストリームならそれを使う。`N` が辞書（状態ごとの外観）なら、注釈の `AS` の名前で引く。`AS` が無いか、引いた値がストリームでなければ描かない。`R`（ロールオーバー）と `D`（押した状態）の外観は使わない。カタログの `AcroForm` の `NeedAppearances` は読まない。
+- 外観のフォームの `BBox` の四隅をフォームの `Matrix` で写し、その境界の箱を求める。箱の幅か高さが 0 なら描かない。箱を `Rect` に合わせる行列 `A`（軸ごとの伸縮と平行移動）を求め、ページの初期 CTM に `A` を掛けた CTM で、[Form XObject](#form-xobject) と同じ規則（`Matrix` を掛け、`BBox` でクリップする）で描く。
+- 外観は、初期のグラフィックス状態から描き、選択したページ範囲で切る。外観の中の透明とオプショナルコンテンツは、ページの内容と同じ規則で描く。
+- `OC` の誤り、外観の読み込みと描画の誤りは、ページの内容の誤りと同じにページのエラーにする。
 
 ## 色
 
@@ -854,6 +939,7 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 ## 決定性
 
 同じ入力と同じオプションから、x86-64 と aarch64、Linux と macOS で、バイト単位で同じ出力を出す（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)）。
+ただし、この約束は、システムフォントを使わない入力に限る。システムフォントは機械ごとに違うので、[システムフォントによる代替](#システムフォントによる代替)で描いた出力は、機械によって違いうる。そのとき CLI は `output depends on the system fonts of this machine` の警告を書く（[ADR 0078](adr/0078-substitute-system-fonts.md)）。同じディレクトリの中身と同じ入力には、同じフォントを選び、同じ出力を出す。
 
 - 入力から画素までの経路で、浮動小数点数を使わない。CI は `src/` に `f32` と `f64` がないことを `scripts/ci/check-no-float.sh` で確かめる。
 - 実数と行列の要素は Q32.32（符号付き 64 ビットの整数、小数部 32 ビット）で表す。

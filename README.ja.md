@@ -3,7 +3,7 @@
 [![CI](https://github.com/tett23/shem/actions/workflows/ci.yml/badge.svg)](https://github.com/tett23/shem/actions/workflows/ci.yml)
 
 shem は、開発中の PDF のラスタライザである。
-PDF のページを PNG の画像に描き、どの機械でも同じバイト列を出すことを目指す。
+PDF のページを PNG の画像に描き、システムフォントを使わない入力では、どの機械でも同じバイト列を出すことを目指す。
 
 [English README](README.md)
 
@@ -18,7 +18,7 @@ PDF の各ページを画像に描き、テストが二つのコミットの画�
 
 目標は次のとおりである。
 
-- **決定性**：同じ入力から、x86-64 でも aarch64 でも、Linux でも macOS でも、バイト単位で同じ PNG を出す。描画には整数の演算だけを使う。
+- **決定性**：入力がシステムフォントを使わない限り、同じ入力から、x86-64 でも aarch64 でも、Linux でも macOS でも、バイト単位で同じ PNG を出す。描画には整数の演算だけを使う。
 - **既定では厳格**：未対応のコンテンツや壊れた描画データに出会うと、エラーで止まる。
 - **少ない依存**：必要な部品（Flate、CFF と TrueType のフォントのアウトライン、Devanagari、Bengali、Arabic の OpenType の整形、PNG、JPEG、CCITT のファクス、JPEG 2000、JBIG2）は、このリポジトリの中で書く。
 
@@ -32,7 +32,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 - **v0.x**：Golem が書くものに追従し、v1 に向けて範囲を少しずつ広げる。現在のソースでは、xref ストリーム、オブジェクトストリーム、増分更新、予測子つきのフィルタの連鎖、CCITT のファクスの画像（`CCITTFaxDecode`）、およびパスや色、内容ストリームの追加の演算子（グラフィックス状態の辞書の `gs` を含む）にも対応する。対応する埋め込みフォントでは、ページと Form XObject で文字の位置調整、8 種類の描画モード、文字の輪郭によるクリップを扱う。JPEG 2000 の画像（`JPXDecode`）と JBIG2 の画像（`JBIG2Decode`）は整数の演算で復号し、算術符号の JPEG、可逆の JPEG、DNL の印で高さを決める JPEG も復号する。インライン画像、塗りの色で描くステンシルマスク、色キーと明示のマスク、`Matte` つきのソフトマスクを描く。
 - **v1**：汎用の PDF のラスタライザを目指す。ほかの生成系が書く PDF も対象にする。
 
-現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。
+現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。ページの内容の上には、スタンプ、コメント、記入済みのフォームのフィールドなど、ほかの注釈の保存済みの通常の外観も、ページの注釈の配列の順に描く。外観を持たない注釈の外観は作らない。
 
 現在のソースでは、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN の色空間と既定の色空間も、内容ストリームと画像で読む。Separation と DeviceN の濃度の変換には、型 0、2、3、4 の PDF の関数を使える。ICCBased の色空間は、ICC のプロファイル（版 2 と 4 の行列と TRC、灰色の TRC、A2B のルックアップテーブル）で、レンダリングインテントと黒点の補正に従って sRGB に変換する。読めないプロファイルは、警告を出して代替の色空間で描く。デバイス色は、引き続き ICC のプロファイルを使わない変換で描く。メッシュを含む七つの型のシェーディングと、シェーディングとタイルのパターンも描く。透明も合成する。定数の不透明度、16 種類のブレンドモード、isolated と knockout の透明グループ、不透明度と輝度のソフトマスクを、いつも RGB で合成する。どれも固定小数点の演算で行う。
 
@@ -43,7 +43,7 @@ Type1C または `FontFile` のフォントプログラムを埋め込んだ単�
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
 また、`MMType1` のフォントを Type 1 として読み、`FontFile2` の CFF の輪郭、TrueType Collection、二つ以上のフォントを持つ CFF を読み、可変フォントと CFF2 のフォントを既定のインスタンスで描く。
-PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。これらの規則で描けないコードと、Type 0 のフォントが `ToUnicode` の CMap を持つほかの CIDFont のすべてのコードは、グリフの名前か `ToUnicode` から得た Unicode の文字列で描く。文字列の文字体系で Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic、Noto CJK、Liberation のどれかを選び、Devanagari、Bengali、Arabic は、隣りのグリフとあわせて shem 自身の OpenType のレイアウトの器械で整形する。CLI は、使った代替ごとに警告を書く。埋め込まない `Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、`ToUnicode` を持たないほかの CIDFont は、今までどおりエラーにする。
+PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。これらの規則で描けないコードと、Type 0 のフォントが `ToUnicode` の CMap を持つほかの CIDFont のすべてのコードは、グリフの名前か `ToUnicode` から得た Unicode の文字列で描く。文字列の文字体系で Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic、Noto CJK、Liberation のどれかを選び、Devanagari、Bengali、Arabic は、隣りのグリフとあわせて shem 自身の OpenType のレイアウトの器械で整形する。CLI は、使った代替ごとに警告を書く。同梱の代替で描けないもの（`Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、Tamil や Thai などの文字体系）は、[システムフォント](#システムフォント)で述べるとおり、システムフォントで描く。描けるシステムフォントが無ければ、今までどおり、フォントはエラーにし、文字は描かない。`ToUnicode` を持たない、埋め込まないほかの CIDFont は、今までどおりエラーにする。
 Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
 
 オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
@@ -127,6 +127,16 @@ shem diff before after diffs
 終了コードは、違いがなければ 0、違いがあれば 1、エラーなら 2 である。
 
 クレートのライブラリ（`shem::render::Session`、`shem::parallel::run`）は、shem が v0.x の間、版を上げずに変わりうる。
+
+### システムフォント
+
+CLI は、同梱の代替で描けないものを、機械に入っているフォント（システムフォント）で描く。埋め込まない `Symbol`、`ZapfDingbats` とそのほかの記号のフォント、Tamil や Thai などの同梱のフォントに無い文字である。
+同梱の代替で描けるものにはシステムフォントを使わないので、同梱のフォントで描ける PDF は、どの機械でも同じバイト列に描く。
+macOS では `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/Library/Fonts`、`~/Library/Fonts` を、Linux では `$XDG_DATA_HOME/fonts`、`~/.fonts` と、`$XDG_DATA_DIRS` の各ディレクトリの `fonts` を探す。
+環境変数 `SHEM_SYSTEM_FONT_DIRS` は、これらを、`:` で区切ったそのディレクトリで置き換える。空の値ならシステムフォントを使わず、出力は機械によらない。
+システムフォントは機械ごとに違うので、それで描いた画像も違いうる。
+そのため shem は、使ったシステムフォントごとに `substituted system font <パス>#<番号> for <フォント>` を、文書ごとに一度 `output depends on the system fonts of this machine` を警告する。
+ライブラリは、ディレクトリを渡されたとき（`Session::with_system_font_dirs`）だけシステムフォントを使い、ブラウザのモジュールは使わない。
 
 ### ブラウザで使う
 

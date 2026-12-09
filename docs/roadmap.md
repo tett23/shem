@@ -41,7 +41,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **追加のフォント資源**：埋め込まない `Symbol` と `ZapfDingbats` の代替（[ADR 0078](adr/0078-substitute-system-fonts.md)）を扱う。
 - 画像：JPEG の算術符号の可逆（SOF11）。[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md) で読むと決めたが、確かめに使える符号化器が無い（libjpeg-turbo 3.2.0 の `cjpeg -lossless -arithmetic` は `arithmetic coding is not implemented` で止まる）ため、まだ入れていない。
 
 ## 目視検査の項目
@@ -55,10 +54,12 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **色とトンボ**：CMYK の塗りとトンボが、pdftoppm と同じ場所に出ること。色の値は CMYK から RGB への式が違うので一致しなくてよい。
 - **線と破線**：Golem の `boxes` と `boxes-vertical` の fixture で、角丸の囲みの枠の角の丸み、破線の位置、点の形と間隔、`border-sides` で途切れた辺の端が、pdftoppm と合うこと（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 - **差分の画像**：Golem の fixture の一字を変えた PDF を作って前と後を描き、`shem diff` のディレクトリの比較の差分の画像で、変わった字の場所がすぐにわかること（[ADR 0010](adr/0010-diff-images.md)）。
+- **システムフォントによる代替**：macOS の既定の場所で、埋め込まない `Symbol` と `ZapfDingbats` の PDF を描き、警告で `/System/Library/Fonts/Symbol.ttf` と `ZapfDingbats.ttf` を選ぶことを確かめる。Linux で `fonts-noto-core` などを入れた環境の既定の場所で、Tamil の文字を描けることを確かめる（[ADR 0078](adr/0078-substitute-system-fonts.md) の `A2`、`A3`）。
 - **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
 - **Type3 のビットマップのフォント**：`dvipdfmx` か `pdftex` で、ビットマップのフォント（PK）を使った PDF を作り、shem と PDFKit で描いて並べる。字の形と位置が PDFKit と合うこと（[ADR 0075](adr/0075-type3-fonts.md) の A2）。
 - **透明**：16 種類のブレンドモードと、isolated と knockout の 4 つの組のグループを並べた PDF を手で作り、shem と PDFKit で描いて並べる。色と重なりが PDFKit と合うこと（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md) の A2）。ページの直下の `Normal` でないブレンドモードと、CMYK のグループの合成は、違ってよい。
+- **注釈の外観**：Preview でテキストの注釈、スタンプ、図形を付け、フォームに記入した PDF を手で作り、shem と PDFKit で描いて並べる。保存済みの外観の位置、大きさ、向き、重なりの順が PDFKit と合うこと（[ADR 0076](adr/0076-stored-annotation-appearances.md) の A2）。`NoZoom` と `NoRotate` の注釈と、外観を持たない注釈は、違ってよい。
 
 ## 未決事項
 

@@ -6,9 +6,11 @@ use crate::content::{self, Components, GlyphKind, Op, Operator, Text, TextItem, 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
-use crate::font::{Font, FontCache, Plan as GlyphPlan, Segment};
+use crate::font::{
+    Font, FontCache, Plan as GlyphPlan, SYSTEM_FONT_DEPENDENCE, Segment, is_system_warning,
+};
 use crate::pdf::Object;
-use crate::pdf::{Dict, Document, Page, Ref, Stream};
+use crate::pdf::{Annotation, Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
 use crate::raster::{
     Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch,
@@ -19,6 +21,7 @@ use crate::transparency::BlendMode;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
@@ -1005,6 +1008,21 @@ impl Renderer<'_> {
         if let Some(warning) = font.substitution() {
             self.substitutions
                 .push((self.op_number, warning.to_string()));
+            self.note_system_font(warning);
+        }
+    }
+
+    /// Keeps, after the warning of a system font, the warning that the
+    /// output depends on the system fonts, once (docs/adr/0078).
+    fn note_system_font(&mut self, warning: &str) {
+        if is_system_warning(warning)
+            && !self
+                .substitutions
+                .iter()
+                .any(|(_, w)| w == SYSTEM_FONT_DEPENDENCE)
+        {
+            self.substitutions
+                .push((self.op_number, SYSTEM_FONT_DEPENDENCE.to_string()));
         }
     }
 
@@ -1351,7 +1369,8 @@ impl Renderer<'_> {
                 if let Some(warning) = warning
                     && !self.substitutions.iter().any(|(_, w)| *w == warning)
                 {
-                    self.substitutions.push((self.op_number, warning));
+                    self.substitutions.push((self.op_number, warning.clone()));
+                    self.note_system_font(&warning);
                 }
                 for piece in pieces {
                     let glyph_to_text = piece.matrix.concat(&shift)?;
@@ -1629,12 +1648,127 @@ impl Renderer<'_> {
         clipped
     }
 
-    /// Gives each visible dynamic annotation a gray box and a device-space
-    /// cross, in the initial page coordinate system (docs/adr/0042).
-    fn draw_dynamic_annotations(&mut self, page: &Page, ctm: Matrix) -> Result<()> {
-        if page.dynamic_annotations.is_empty() {
+    /// Draws the annotations over the content in `Annots` order: the
+    /// placeholders of the dynamic annotations (docs/adr/0042) and the
+    /// normal appearances of the others (docs/adr/0076), each in the
+    /// initial page coordinate system. The marks of `--on-unsupported mark`
+    /// do not cover them.
+    fn draw_annotations(&mut self, page: &Page, ctm: Matrix) -> Result<()> {
+        if page.annotations.is_empty() {
             return Ok(());
         }
+        let marking = std::mem::take(&mut self.marking);
+        let result = page
+            .annotations
+            .iter()
+            .try_for_each(|annotation| match annotation {
+                Annotation::Dynamic(bounds) => self.draw_dynamic_annotation(page, ctm, *bounds),
+                Annotation::Appearance { rect, dict } => {
+                    self.draw_appearance(page, ctm, *rect, dict)
+                }
+            });
+        self.marking = marking;
+        result
+    }
+
+    /// The normal appearance of an annotation (`N` of its `AP`), with the
+    /// number of its object: the stream of `N`, or the one that `AS` names
+    /// in the state dictionary of `N`; none if there is no such stream
+    /// (docs/adr/0076).
+    fn normal_appearance(&self, annotation: &Dict) -> Result<Option<(Stream, Option<u32>)>> {
+        let Some(Object::Dict(ap)) = self.doc.get(annotation, "AP")? else {
+            return Ok(None);
+        };
+        let Some(normal) = ap.get(b"N".as_slice()) else {
+            return Ok(None);
+        };
+        let entry = match self.doc.resolve(normal)? {
+            Object::Stream(_) => normal.clone(),
+            Object::Dict(states) => {
+                let state = self.doc.get(annotation, "AS")?;
+                match state
+                    .as_ref()
+                    .and_then(Object::as_name)
+                    .and_then(|name| states.get(name))
+                {
+                    Some(entry) => entry.clone(),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let number = match &entry {
+            Object::Ref(r) => Some(r.num),
+            _ => None,
+        };
+        Ok(match self.doc.resolve(&entry)? {
+            Object::Stream(stream) => Some((stream, number)),
+            _ => None,
+        })
+    }
+
+    /// Draws the normal appearance of an annotation: its form under the
+    /// matrix that fits the box of its `BBox` under its `Matrix` to the
+    /// `Rect`, on the initial CTM of the page, from the initial graphics
+    /// state (ISO 32000-2 12.5.5, docs/adr/0076). An annotation whose `OC`
+    /// is not visible, or whose box has no width or no height, draws
+    /// nothing.
+    fn draw_appearance(
+        &mut self,
+        page: &Page,
+        ctm: Matrix,
+        rect: [Fixed; 4],
+        annotation: &Dict,
+    ) -> Result<()> {
+        if let Some(oc) = annotation.get(b"OC".as_slice())
+            && !self.optional_visible(oc)?
+        {
+            return Ok(());
+        }
+        let Some((stream, number)) = self.normal_appearance(annotation)? else {
+            return Ok(());
+        };
+        let (bbox, matrix) = self.form_geometry(&stream.dict)?;
+        let Some(placement) = appearance_placement(bbox, &matrix, rect)? else {
+            return Ok(());
+        };
+        // The appearance starts from the initial graphics state, outside
+        // whatever the content left open, which is kept for the next
+        // annotation.
+        let state = std::mem::replace(&mut self.state, GraphicsState::initial(ctm)?);
+        let stack = std::mem::take(&mut self.stack);
+        let text = self.text.take();
+        let marked = (self.marked_depth, self.hidden_from);
+        (self.marked_depth, self.hidden_from) = (0, None);
+        self.clips.clear();
+        let result = (|| {
+            if page.rendering_box != page.media_box {
+                self.clip_rectangle(page.rendering_box)?;
+            }
+            self.state.ctm = placement.concat(&ctm)?;
+            self.form(&stream, number)
+        })();
+        self.clips.clear();
+        self.state = GraphicsState {
+            clip: None,
+            clips: 0,
+            own_clip: false,
+            ..state
+        };
+        self.stack = stack;
+        self.text = text;
+        (self.marked_depth, self.hidden_from) = marked;
+        result
+    }
+
+    /// Gives a visible dynamic annotation a gray box and a device-space
+    /// cross, in the initial page coordinate system (docs/adr/0042).
+    fn draw_dynamic_annotation(
+        &mut self,
+        page: &Page,
+        ctm: Matrix,
+        bounds: [Fixed; 4],
+    ) -> Result<()> {
         self.state.ctm = ctm;
         self.state.clips = 0;
         self.state.own_clip = false;
@@ -1643,47 +1777,44 @@ impl Renderer<'_> {
         const HALF: i64 = 128;
         let reach = i64::from(i32::MAX) - stroke_margin(HALF);
         let [px0, py0, px1, py1] = page.rendering_box;
-        for &bounds in &page.dynamic_annotations {
-            let [x0, y0, x1, y1] = bounds;
-            let clipped = [x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1)];
-            if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
-                continue;
-            }
-            let corners = self.quad_of(bounds)?;
-            if corners
-                .iter()
-                .any(|&(x, y)| i64::from(x).abs().max(i64::from(y).abs()) > reach)
-            {
-                return Err(Error::overflow());
-            }
-            if !self.paint {
-                continue;
-            }
-
-            // Clip the rectangle in page space before rasterizing its
-            // background, without moving the ends of the two diagonals.
-            self.state.clip = None;
-            self.quad_of(clipped)?;
-            let quad = std::mem::take(&mut self.quad);
-            let filled = self.fill(&quad, Some(Paint::Rgb([224; 3])));
-            let clip = self.clip_to(&quad, FillRule::NonZero);
-            self.quad = quad;
-            filled?;
-            clip?;
-
-            self.path.clear();
-            self.path.move_to(corners[0]);
-            self.path.line_to(corners[2]);
-            self.path.move_to(corners[1]);
-            self.path.line_to(corners[3]);
-            let mut outline = std::mem::take(&mut self.outline);
-            outline.clear();
-            stroke_into(&self.path, HALF, &mut outline);
-            let filled = self.fill(&outline, Some(Paint::Rgb([96; 3])));
-            self.outline = outline;
-            filled?;
+        let [x0, y0, x1, y1] = bounds;
+        let clipped = [x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1)];
+        if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
+            return Ok(());
         }
-        Ok(())
+        let corners = self.quad_of(bounds)?;
+        if corners
+            .iter()
+            .any(|&(x, y)| i64::from(x).abs().max(i64::from(y).abs()) > reach)
+        {
+            return Err(Error::overflow());
+        }
+        if !self.paint {
+            return Ok(());
+        }
+
+        // Clip the rectangle in page space before rasterizing its
+        // background, without moving the ends of the two diagonals.
+        self.state.clip = None;
+        self.quad_of(clipped)?;
+        let quad = std::mem::take(&mut self.quad);
+        let filled = self.fill(&quad, Some(Paint::Rgb([224; 3])));
+        let clip = self.clip_to(&quad, FillRule::NonZero);
+        self.quad = quad;
+        filled?;
+        clip?;
+
+        self.path.clear();
+        self.path.move_to(corners[0]);
+        self.path.line_to(corners[2]);
+        self.path.move_to(corners[1]);
+        self.path.line_to(corners[3]);
+        let mut outline = std::mem::take(&mut self.outline);
+        outline.clear();
+        stroke_into(&self.path, HALF, &mut outline);
+        let filled = self.fill(&outline, Some(Paint::Rgb([96; 3])));
+        self.outline = outline;
+        filled
     }
 
     /// Draws a decoded image: the unit square of image space under the
@@ -1816,6 +1947,29 @@ impl Renderer<'_> {
         self.painting(false, |r| r.fill_with(&rect, FillRule::NonZero, paint))
     }
 
+    /// The `BBox` of a form and its `Matrix` (ISO 32000-1 8.10.1).
+    fn form_geometry(&self, dict: &Dict) -> Result<([Fixed; 4], Matrix)> {
+        let bbox = self
+            .doc
+            .get(dict, "BBox")?
+            .ok_or_else(|| Error::new("a form without a BBox"))?;
+        let rect = self.doc.rectangle(&bbox)?;
+        let matrix = match self.doc.get(dict, "Matrix")? {
+            None => Matrix::IDENTITY,
+            Some(Object::Array(a)) if a.len() == 6 => {
+                let v = a
+                    .iter()
+                    .map(|o| self.doc.number(o))
+                    .collect::<Result<Vec<_>>>()?;
+                Matrix::new([v[0], v[1], v[2], v[3], v[4], v[5]])
+            }
+            Some(other) => {
+                return Err(Error::new(format!("malformed Matrix {}", other.describe())));
+            }
+        };
+        Ok((rect, matrix))
+    }
+
     /// Draws a form: `q`, its `Matrix` on the CTM, the clip of its `BBox`,
     /// its content with its `Resources`, `Q` (ISO 32000-1 8.10.1,
     /// docs/adr/0027).
@@ -1841,24 +1995,7 @@ impl Renderer<'_> {
         {
             return Err(Error::new(format!("unsupported FormType {}", t.describe())));
         }
-        let bbox = self
-            .doc
-            .get(dict, "BBox")?
-            .ok_or_else(|| Error::new("a form without a BBox"))?;
-        let rect = self.doc.rectangle(&bbox)?;
-        let matrix = match self.doc.get(dict, "Matrix")? {
-            None => Matrix::IDENTITY,
-            Some(Object::Array(a)) if a.len() == 6 => {
-                let v = a
-                    .iter()
-                    .map(|o| self.doc.number(o))
-                    .collect::<Result<Vec<_>>>()?;
-                Matrix::new([v[0], v[1], v[2], v[3], v[4], v[5]])
-            }
-            Some(other) => {
-                return Err(Error::new(format!("malformed Matrix {}", other.describe())));
-            }
-        };
+        let (rect, matrix) = self.form_geometry(dict)?;
         let resources = match self.doc.get_dict(dict, "Resources")? {
             Some(resources) => Cow::Owned(resources),
             None if self.doc.version() < (2, 0) => Cow::Borrowed(self.page_resources),
@@ -2407,6 +2544,37 @@ impl Renderer<'_> {
     }
 }
 
+/// The matrix that places an appearance: the translation and the scaling
+/// along the axes that take the bounding box of the `BBox` under the
+/// `Matrix` to the `Rect`; none if that box has no width or no height
+/// (ISO 32000-2 12.5.5, docs/adr/0076).
+fn appearance_placement(
+    [x0, y0, x1, y1]: [Fixed; 4],
+    matrix: &Matrix,
+    [rx0, ry0, rx1, ry1]: [Fixed; 4],
+) -> Result<Option<Matrix>> {
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        .into_iter()
+        .map(|(x, y)| matrix.apply(x, y))
+        .collect::<Result<Vec<_>>>()?;
+    let xs = || corners.iter().map(|&(x, _)| x);
+    let ys = || corners.iter().map(|&(_, y)| y);
+    let (bx0, bx1) = (xs().min(), xs().max());
+    let (by0, by1) = (ys().min(), ys().max());
+    let (Some(bx0), Some(bx1), Some(by0), Some(by1)) = (bx0, bx1, by0, by1) else {
+        return Ok(None);
+    };
+    let (width, height) = (bx1.checked_sub(bx0)?, by1.checked_sub(by0)?);
+    if width == Fixed::ZERO || height == Fixed::ZERO {
+        return Ok(None);
+    }
+    let sx = rx1.checked_sub(rx0)?.checked_div(width)?;
+    let sy = ry1.checked_sub(ry0)?.checked_div(height)?;
+    let e = rx0.checked_sub(bx0.checked_mul(sx)?)?;
+    let f = ry0.checked_sub(by0.checked_mul(sy)?)?;
+    Ok(Some(Matrix::new([sx, Fixed::ZERO, Fixed::ZERO, sy, e, f])))
+}
+
 /// Renders a page at `dpi`. The content is checked before anything is drawn.
 pub fn render_page(doc: &Document, page: &Page, dpi: u32) -> Result<Canvas> {
     Session::single(doc, page, dpi).render(0)
@@ -2681,7 +2849,7 @@ fn interpret_ops<'c>(
         }
         renderer.run_ops(ops)?;
         renderer.flush_pending();
-        renderer.draw_dynamic_annotations(page, ctm)?;
+        renderer.draw_annotations(page, ctm)?;
         renderer.marking.finish(width, height)
     })();
     ws.canvas = renderer.canvas;
@@ -2792,6 +2960,16 @@ impl<'a> Session<'a> {
             pictures: PictureCache::new(),
             parsed: pages.iter().map(|_| Mutex::new(None)).collect(),
             substitutions: no_warnings(pages.len()),
+        }
+    }
+
+    /// The session, whose fonts that are neither embedded nor bundled are
+    /// drawn with the system fonts of `dirs` (docs/adr/0078). It is called
+    /// before any page is checked or rendered.
+    pub fn with_system_font_dirs(self, dirs: Vec<PathBuf>) -> Session<'a> {
+        Session {
+            fonts: FontCache::with_system_font_dirs(dirs),
+            ..self
         }
     }
 
@@ -3054,6 +3232,9 @@ mod text_tests;
 
 #[cfg(test)]
 mod dynamic_annotation_tests;
+
+#[cfg(test)]
+mod annotation_tests;
 
 #[cfg(test)]
 mod fallback_tests;

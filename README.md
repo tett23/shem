@@ -3,7 +3,7 @@
 [![CI](https://github.com/tett23/shem/actions/workflows/ci.yml/badge.svg)](https://github.com/tett23/shem/actions/workflows/ci.yml)
 
 shem is a PDF rasterizer under development.
-It aims to render PDF pages to PNG images, with the same bytes on every machine.
+It aims to render PDF pages to PNG images, with the same bytes on every machine, for input that does not use the system fonts.
 
 [日本語の README](README.ja.md)
 
@@ -18,7 +18,7 @@ Its first user is [Golem](https://github.com/tett23/golem), a typesetting system
 
 These are its goals:
 
-- **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
+- **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS, as long as the input does not use the system fonts. The rendering uses integer arithmetic only.
 - **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
 - **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, OpenType shaping of Devanagari, Bengali, and Arabic, PNG, JPEG, CCITT fax, JPEG 2000, JBIG2) are written in this repository.
 
@@ -32,7 +32,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 - **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) and JBIG2 images (`JBIG2Decode`) in integer arithmetic, and JPEG images with arithmetic coding, lossless JPEG images, and JPEG images whose height is given by a DNL marker. It draws inline images, stencil masks in the fill color, color-key and explicit masks, and soft masks with `Matte`.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
-The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
+The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle. Over the page's content, it also draws the stored normal appearances of the other annotations, such as stamps, comments, and filled-in form fields, in the order of the page's annotation array. It does not create appearances for annotations that lack them.
 
 The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. ICCBased color spaces are converted to sRGB through their ICC profiles (version 2 and 4 matrix/TRC, gray TRC, and A2B lookup tables), following the rendering intent and black point compensation; an unreadable profile falls back to its alternate space with a warning. Device colors still use the conversions without ICC profiles. It also draws all seven shading types, including mesh shadings, and shading and tiling patterns. It composites transparency: constant opacities, the sixteen blend modes, isolated and knockout transparency groups, and alpha and luminosity soft masks, always in RGB. All of this uses fixed-point arithmetic.
 
@@ -42,7 +42,7 @@ Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRoma
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
 It also reads `MMType1` fonts as Type 1, CFF outlines in `FontFile2`, TrueType Collections, CFF files with more than one font, and variable and CFF2 fonts at their default instance.
-Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation Serif, Sans, and Mono for simple fonts, and Noto Sans CJK and Noto Serif CJK for CIDFonts of the Adobe Japan1, GB1, CNS1, and Korea1 character collections. A code that these rules cannot draw, and every code of another CIDFont whose Type 0 font has a `ToUnicode` CMap, is drawn by its Unicode string from the glyph name or `ToUnicode`: the script of the string chooses Noto Sans Devanagari, Noto Sans Bengali, Noto Naskh Arabic, Noto CJK, or Liberation, and Devanagari, Bengali, and Arabic are shaped with their neighboring glyphs by shem's own OpenType layout engine. The CLI writes a warning for each substitute it uses. `Symbol`, `ZapfDingbats`, other symbolic fonts, and other CIDFonts that are not embedded and have no `ToUnicode` remain errors.
+Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation Serif, Sans, and Mono for simple fonts, and Noto Sans CJK and Noto Serif CJK for CIDFonts of the Adobe Japan1, GB1, CNS1, and Korea1 character collections. A code that these rules cannot draw, and every code of another CIDFont whose Type 0 font has a `ToUnicode` CMap, is drawn by its Unicode string from the glyph name or `ToUnicode`: the script of the string chooses Noto Sans Devanagari, Noto Sans Bengali, Noto Naskh Arabic, Noto CJK, or Liberation, and Devanagari, Bengali, and Arabic are shaped with their neighboring glyphs by shem's own OpenType layout engine. The CLI writes a warning for each substitute it uses. What the bundled substitutes cannot draw (`Symbol`, `ZapfDingbats`, other symbolic fonts, and scripts such as Tamil and Thai) is drawn with the system fonts, as described under [System fonts](#system-fonts). Without a system font that can draw it, it stays as before: an error for the fonts, nothing drawn for the characters. Other CIDFonts that are not embedded and have no `ToUnicode` remain errors.
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
 Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
@@ -126,6 +126,16 @@ In a diff image, red pixels are darker in the after image, blue ones are lighter
 The exit status is 0 if nothing differs, 1 if something does, and 2 on an error.
 
 The library of the crate (`shem::render::Session`, `shem::parallel::run`) may change without a new version while shem is at v0.x.
+
+### System fonts
+
+The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
+It never uses a system font for what a bundled substitute can draw, so a PDF that the bundled fonts can draw renders to the same bytes on every machine.
+On macOS, it searches `/System/Library/Fonts`, `/System/Library/Fonts/Supplemental`, `/Library/Fonts` and `~/Library/Fonts`; on Linux, `$XDG_DATA_HOME/fonts`, `~/.fonts` and the `fonts` directory of each directory of `$XDG_DATA_DIRS`.
+The environment variable `SHEM_SYSTEM_FONT_DIRS` replaces these with its directories separated by `:`; an empty value uses no system fonts, which makes the output independent of the machine.
+System fonts differ from machine to machine, so an image drawn with them can differ too.
+shem therefore warns `substituted system font <path>#<number> for <font>` for each system font it uses, and `output depends on the system fonts of this machine` once per document.
+The library uses system fonts only when given the directories (`Session::with_system_font_dirs`), and the browser module never uses them.
 
 ### In the browser
 
