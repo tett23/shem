@@ -1,6 +1,6 @@
 # ADR 0062: 壊れた相互参照の表の再構築
 
-Status: accepted
+Status: superseded [{"part":"再構築","by":["docs/adr/0079-decrypt-object-streams-in-rebuilt-tables.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -34,7 +34,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 
 現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。
 
-現在のソースでは、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN の色空間と既定の色空間も、内容ストリームと画像で読む。Separation と DeviceN の濃度の変換には、型 0、2、3、4 の PDF の関数を使える。どれも ICC のプロファイルを使わず、固定小数点の演算で行う。
+現在のソースでは、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN の色空間と既定の色空間も、内容ストリームと画像で読む。Separation と DeviceN の濃度の変換には、型 0、2、3、4 の PDF の関数を使える。ICCBased の色空間は、ICC のプロファイル（版 2 と 4 の行列と TRC、灰色の TRC、A2B のルックアップテーブル）で、レンダリングインテントと黒点の補正に従って sRGB に変換する。読めないプロファイルは、警告を出して代替の色空間で描く。デバイス色は、引き続き ICC のプロファイルを使わない変換で描く。どれも固定小数点の演算で行う。
 
 埋め込み TrueType の CIDFont は、`CIDToGIDMap` ストリームで指定したグリフ ID でも描ける。
 Type 0 フォントは、埋め込み CMap と ISO 32000-1 の表 118 にある定義済み CMap を使い、横書きと縦書きで 1〜4 バイトの文字コードを読める。埋め込み CMap は `UseCMap` で、別の埋め込み CMap や対応する定義済み CMap を継承できる。
@@ -45,6 +45,8 @@ PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントか�
 また、`MMType1` のフォントを Type 1 として読み、`FontFile2` の CFF の輪郭、TrueType Collection、二つ以上のフォントを持つ CFF を読み、可変フォントと CFF2 のフォントを既定のインスタンスで描く。
 PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。CLI は、使った代替ごとに警告を書く。埋め込まない `Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、ほかの CIDFont は、今までどおりエラーにする。
 Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
+
+オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
 
 計画は [docs/roadmap.md](docs/roadmap.md) にある。
 

@@ -502,10 +502,17 @@ pub struct Encryption {
     pub owner: Vec<u8>,
     pub permissions: i32,
     pub encrypt_metadata: bool,
-    /// The object whose stream gets a broken AES padding.
+    /// The object whose stream gets a broken AES padding; it may be an
+    /// object stream.
     pub broken_padding: Option<usize>,
     /// Compressed objects in an object stream and an xref stream.
     pub object_stream: bool,
+    /// With `object_stream`, the compressed objects in two object streams,
+    /// the first half in the first.
+    pub split_object_stream: bool,
+    /// With `object_stream`, the encryption dictionary in the last object
+    /// stream, against ISO 32000-1 7.5.7.
+    pub encrypt_in_object_stream: bool,
 }
 
 impl Encryption {
@@ -529,6 +536,8 @@ impl Encryption {
             encrypt_metadata: true,
             broken_padding: None,
             object_stream: false,
+            split_object_stream: false,
+            encrypt_in_object_stream: false,
         }
     }
 }
@@ -766,6 +775,8 @@ pub fn write(objects: &[Obj], encryption: Option<&Encryption>) -> Vec<u8> {
     let cipher = encryption.map(|e| e.cipher);
     let clear_metadata = encryption.is_some_and(|e| !e.encrypt_metadata);
     let compressed = encryption.is_some_and(|e| e.object_stream);
+    let encrypt_packed = compressed && encryption.is_some_and(|e| e.encrypt_in_object_stream);
+    let broken_padding = encryption.and_then(|e| e.broken_padding);
     let header = if encryption.is_some_and(|e| e.revision >= 5) {
         "%PDF-1.7"
     } else {
@@ -801,13 +812,7 @@ pub fn write(objects: &[Obj], encryption: Option<&Encryption>) -> Vec<u8> {
                 let metadata = text.contains("/Type /Metadata");
                 let data = match cipher {
                     Some(_) if metadata && clear_metadata => data.clone(),
-                    Some(c) => encrypt(
-                        c,
-                        &key,
-                        num,
-                        data,
-                        encryption.and_then(|e| e.broken_padding) == Some(num),
-                    ),
+                    Some(c) => encrypt(c, &key, num, data, broken_padding == Some(num)),
                     None => data.clone(),
                 };
                 let dict = text.trim_end().strip_suffix(">>").unwrap().to_string();
@@ -819,7 +824,9 @@ pub fn write(objects: &[Obj], encryption: Option<&Encryption>) -> Vec<u8> {
         out.extend(b"\nendobj\n");
     }
     let mut encrypt_offset = 0;
-    if let Some(dict) = &encrypt_dict {
+    if let Some(dict) = &encrypt_dict
+        && !encrypt_packed
+    {
         encrypt_offset = out.len();
         out.extend(format!("{encrypt_num} 0 obj\n{dict}\nendobj\n").into_bytes());
     }
@@ -844,29 +851,64 @@ pub fn write(objects: &[Obj], encryption: Option<&Encryption>) -> Vec<u8> {
         );
         return out;
     }
-    // The object stream: the pairs, then the bodies.
-    let mut index = String::new();
-    let mut bodies = String::new();
-    for (num, text) in &packed {
-        index.push_str(&format!("{num} {} ", bodies.len()));
-        bodies.push_str(text);
-        bodies.push('\n');
+    // The encryption dictionary, if it is packed, is the last compressed object.
+    let encrypt_place = encrypt_dict
+        .as_ref()
+        .filter(|_| encrypt_packed)
+        .map(|dict| {
+            packed.push((encrypt_num, dict.clone()));
+            packed.len() - 1
+        });
+    // The object streams: the pairs, then the bodies.
+    let split = if encryption.is_some_and(|e| e.split_object_stream) {
+        packed.len().div_ceil(2)
+    } else {
+        packed.len()
+    };
+    let groups: Vec<&[(usize, String)]> = [&packed[..split], &packed[split..]]
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect();
+    // The object stream and the index in it of a compressed object.
+    let place_of = |i: usize| {
+        if i < split {
+            (stream_num, i)
+        } else {
+            (stream_num + 1, i - split)
+        }
+    };
+    let mut stream_offsets = Vec::new();
+    for (g, group) in groups.iter().enumerate() {
+        let num = stream_num + g;
+        let mut index = String::new();
+        let mut bodies = String::new();
+        for (packed_num, text) in group.iter() {
+            index.push_str(&format!("{packed_num} {} ", bodies.len()));
+            bodies.push_str(text);
+            bodies.push('\n');
+        }
+        let first = index.len();
+        let data = format!("{index}{bodies}").into_bytes();
+        let data = encrypt(
+            cipher.unwrap(),
+            &key,
+            num,
+            &data,
+            broken_padding == Some(num),
+        );
+        stream_offsets.push(out.len());
+        out.extend(
+            format!(
+                "{num} 0 obj\n<< /Type /ObjStm /N {} /First {first} /Length {} >>\nstream\n",
+                group.len(),
+                data.len()
+            )
+            .into_bytes(),
+        );
+        out.extend(data);
+        out.extend(b"\nendstream\nendobj\n");
     }
-    let first = index.len();
-    let data = format!("{index}{bodies}").into_bytes();
-    let data = encrypt(cipher.unwrap(), &key, stream_num, &data, false);
-    let stream_offset = out.len();
-    out.extend(
-        format!(
-            "{stream_num} 0 obj\n<< /Type /ObjStm /N {} /First {first} /Length {} >>\nstream\n",
-            packed.len(),
-            data.len()
-        )
-        .into_bytes(),
-    );
-    out.extend(data);
-    out.extend(b"\nendstream\nendobj\n");
-    let xref_num = n + 3;
+    let xref_num = stream_num + groups.len();
     let xref_offset = out.len();
     let entry = |kind: u8, field: usize, third: u16| {
         let mut e = vec![kind];
@@ -877,12 +919,23 @@ pub fn write(objects: &[Obj], encryption: Option<&Encryption>) -> Vec<u8> {
     let mut rows = entry(0, 0, 0xFFFF);
     for (offset, place) in &offsets {
         rows.extend(match place {
-            Some(i) => entry(2, stream_num, *i as u16),
+            Some(i) => {
+                let (stream, index) = place_of(*i);
+                entry(2, stream, index as u16)
+            }
             None => entry(1, *offset, 0),
         });
     }
-    rows.extend(entry(1, encrypt_offset, 0));
-    rows.extend(entry(1, stream_offset, 0));
+    rows.extend(match encrypt_place {
+        Some(i) => {
+            let (stream, index) = place_of(i);
+            entry(2, stream, index as u16)
+        }
+        None => entry(1, encrypt_offset, 0),
+    });
+    stream_offsets
+        .iter()
+        .for_each(|&offset| rows.extend(entry(1, offset, 0)));
     rows.extend(entry(1, xref_offset, 0));
     out.extend(
         format!(

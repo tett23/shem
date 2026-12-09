@@ -2,16 +2,13 @@
 //! dictionary or of the JP2 header, the palette, and the opacity of
 //! `SMaskInData`.
 
-use super::{KEYS, Mask, Picture, Space, dimensions, eight_bits, soft_mask, unsupported};
-use crate::color::Device;
+use super::{Colors, KEYS, Mask, Picture, Space, dimensions, eight_bits, soft_mask, unsupported};
+use crate::color::{Device, Rendering};
 use crate::content::MAX_COMPONENTS;
 use crate::error::{Error, Result};
-use crate::fixed::Fixed;
-use crate::function::interpolate;
 use crate::jpx::{self, Colour};
 use crate::pdf::filter::Filters;
 use crate::pdf::{Dict, Document, MAX_STREAM_BYTES, Object, Stream};
-use std::collections::HashMap;
 
 /// Whether the last filter of an image is `JPXDecode`. A malformed
 /// `Filter` is left to the reader of other images, which reports it.
@@ -42,8 +39,9 @@ fn check_keys(doc: &Document, dict: &Dict) -> Result<()> {
     })
 }
 
-/// Reads and decodes a JPX image XObject.
-pub(super) fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
+/// Reads and decodes a JPX image XObject under a rendering
+/// (docs/adr/0066).
+pub(super) fn load(doc: &Document, stream: &Stream, rendering: Rendering) -> Result<Picture> {
     let dict = &stream.dict;
     check_keys(doc, dict)?;
     let embedded = match doc.get(dict, "SMaskInData")? {
@@ -56,7 +54,7 @@ pub(super) fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     }
     let space = doc
         .get(dict, "ColorSpace")?
-        .map(|s| Space::load(doc, &s))
+        .map(|s| Space::load(doc, &s, rendering))
         .transpose()?;
     let (width, height) = dimensions(doc, dict, 1)?;
     let filters = Filters::from_dict(dict, |o| doc.resolve(o), true)?;
@@ -109,13 +107,11 @@ pub(super) fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
                 .collect()
         });
     let premultiplied = embedded == 2;
-    let ranges = match &space {
-        Space::Other(other) => other.ranges(),
-        _ => Vec::new(),
-    };
-    let last = Fixed::from_int(255)?;
     // The colors of the samples of another space, computed once each.
-    let mut colors: HashMap<Vec<u8>, [u8; 3]> = HashMap::new();
+    let mut colors = match &space {
+        Space::Other(other) => Some(Colors::new(other, rendering)),
+        _ => None,
+    };
     let mut rgb = vec![0u8; width * height * 3];
     rgb.as_chunks_mut::<3>()
         .0
@@ -146,27 +142,10 @@ pub(super) fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
             }
             let color = match &space {
                 Space::Device(d) => d.rgb8(&comps[..n]),
-                Space::Other(other) => match colors.get(&comps[..n]) {
-                    Some(&color) => color,
-                    None => {
-                        let values = comps[..n]
-                            .iter()
-                            .zip(&ranges)
-                            .map(|(&c, &[lo, hi])| {
-                                interpolate(
-                                    Fixed::from_int(i64::from(c))?,
-                                    Fixed::ZERO,
-                                    last,
-                                    lo,
-                                    hi,
-                                )
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        let color = other.rgb(&values)?;
-                        colors.insert(comps[..n].to_vec(), color);
-                        color
-                    }
-                },
+                Space::Other(_) => colors
+                    .as_mut()
+                    .expect("the colors of another space")
+                    .get(&comps[..n])?,
                 Space::Indexed { .. } => unreachable!("handled above"),
             };
             out.copy_from_slice(&color);

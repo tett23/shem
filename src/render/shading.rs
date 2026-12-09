@@ -1,7 +1,7 @@
 //! Golem's axial and concentric shadings (docs/adr/0033).
 
 use super::Renderer;
-use crate::color::{ColorSpace, Device};
+use crate::color::{ColorSpace, Device, Rendering};
 use crate::error::{Error, Result, UnsupportedFeature};
 use crate::fixed::{Fixed, Matrix, math, round_shift};
 use crate::pdf::{Dict, Document, Object, mark};
@@ -176,7 +176,7 @@ impl Renderer<'_> {
                 String::from_utf8_lossy(name)
             ))
         })?;
-        let gradient = Gradient::load(self.doc, object)?;
+        let gradient = Gradient::load(self.doc, object, self.state.rendering)?;
         let Some(inverse) = Inverse::new(self.state.ctm)? else {
             return Ok(());
         };
@@ -188,7 +188,7 @@ impl Renderer<'_> {
                 gradient.geometry.relative(inverse.center(x, y)?)?;
             }
         }
-        if !self.paint {
+        if !self.paints() {
             return Ok(());
         }
         let clip = self.state.clip.map(|i| self.clips.get(i));
@@ -215,11 +215,14 @@ impl Renderer<'_> {
 struct Gradient {
     geometry: Geometry,
     space: Device,
+    /// The RGB profile of an ICCBased space, with the rendering of the
+    /// state (docs/adr/0066).
+    profile: Option<(ColorSpace, Rendering)>,
     segments: Vec<Segment>,
 }
 
 impl Gradient {
-    fn load(doc: &Document, object: &Object) -> Result<Self> {
+    fn load(doc: &Document, object: &Object, rendering: Rendering) -> Result<Self> {
         let Object::Dict(dict) = doc.resolve(object)? else {
             return Err(Error::new("shading is not a dictionary"));
         };
@@ -245,10 +248,13 @@ impl Gradient {
             _ => return Err(Error::new("unsupported shading Extend")),
         }
         let space = required(doc, &dict, "ColorSpace")?;
-        let space = match space.as_name() {
-            Some(b"DeviceCMYK") => Device::Cmyk,
+        let (space, profile) = match space.as_name() {
+            Some(b"DeviceCMYK") => (Device::Cmyk, None),
             _ => match ColorSpace::load(doc, &space)? {
-                ColorSpace::Device(Device::Rgb) => Device::Rgb,
+                ColorSpace::Device(Device::Rgb) => (Device::Rgb, None),
+                icc @ ColorSpace::Icc(_) if icc.components() == 3 => {
+                    (Device::Rgb, Some((icc, rendering)))
+                }
                 _ => return Err(Error::new("unsupported shading ColorSpace")),
             },
         };
@@ -256,6 +262,7 @@ impl Gradient {
             geometry: Geometry::load(doc, &dict)?,
             segments: segments(doc, &required(doc, &dict, "Function")?, space.components())?,
             space,
+            profile,
         })
     }
 
@@ -283,7 +290,10 @@ impl Gradient {
             let hi = i128::from(segment.to[i].raw());
             Fixed::from_raw(round_shift(lo * (ONE as i128 - weight) + hi * weight, 32) as i64)
         });
-        Ok(self.space.rgb(&components))
+        match &self.profile {
+            Some((profile, rendering)) => profile.rgb_with(&components[..3], *rendering),
+            None => Ok(self.space.rgb(&components)),
+        }
     }
 }
 
