@@ -953,6 +953,7 @@ fn sample_mask(mask: &Mask, u: i128, v: i128) -> u8 {
 /// composited as a fill is (docs/adr/0027).
 pub fn draw(
     canvas: &mut Canvas,
+    mut capture: Option<&mut crate::raster::Capture>,
     path: &Path,
     mapping: &Mapping,
     picture: &Picture,
@@ -963,7 +964,6 @@ pub fn draw(
         return;
     }
     let (width, height) = (canvas.width, canvas.height);
-    let pixels = &mut canvas.pixels;
     let alpha = picture.opacities();
     visit_rows(
         path,
@@ -997,10 +997,16 @@ pub fn draw(
                 }
                 if opacity > 0 {
                     let rgb = sample(picture, alpha, u.units(), v.units());
-                    let p = &mut pixels[(y * width + x) * 3..][..3];
-                    match opacity {
-                        255 => p.copy_from_slice(&rgb),
-                        a => (0..3).for_each(|k| p[k] = composite(rgb[k], a, p[k])),
+                    if let Some(capture) = capture.as_deref_mut() {
+                        // The object is captured to be composited with
+                        // transparency (docs/adr/0073).
+                        capture.paint_pixel(canvas, x, y, opacity, rgb);
+                    } else {
+                        let p = &mut canvas.pixels[(y * width + x) * 3..][..3];
+                        match opacity {
+                            255 => p.copy_from_slice(&rgb),
+                            a => (0..3).for_each(|k| p[k] = composite(rgb[k], a, p[k])),
+                        }
                     }
                 }
                 u = mapping.u.next(u, x + 1, y);

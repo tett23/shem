@@ -29,6 +29,7 @@ pub mod picture;
 pub mod png;
 pub mod raster;
 pub mod render;
+pub mod transparency;
 pub mod wasm;
 
 /// The encrypted PDFs of the tests (docs/adr/0063), shared by the unit

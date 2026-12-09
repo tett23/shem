@@ -4,13 +4,14 @@
 //! The entries that an operator also sets are read as that operator's
 //! operands, with its checks and its errors. The entries that only a
 //! printing device uses have their types checked and change no pixel. The
-//! transparency entries are accepted at their default values only, until
-//! docs/adr/0073. Other entries are skipped.
+//! transparency entries are read for the compositing of docs/adr/0073.
+//! Other entries are skipped.
 
 use super::{Operand, Operator, check_values, operator};
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
 use crate::pdf::{Dict, Document, Object, Ref};
+use crate::transparency::BlendMode;
 use std::borrow::Cow;
 
 /// What a graphics state dictionary sets: the operators of its entries, and
@@ -21,6 +22,24 @@ pub struct Settings {
     /// The black point compensation of `UseBlackPtComp`: on for `/ON`, off
     /// for `/OFF` and `/Default` (docs/adr/0066).
     pub black_point: Option<bool>,
+    /// The transparency entries (docs/adr/0073).
+    pub transparency: Transparency,
+}
+
+/// The transparency entries of a graphics state dictionary
+/// (docs/adr/0073); none for an entry that is absent.
+#[derive(Default)]
+pub struct Transparency {
+    /// `CA` and `ca`, clamped to 0 to 1.
+    pub stroke_alpha: Option<Fixed>,
+    pub fill_alpha: Option<Fixed>,
+    /// `BM`: the first name of a mode that is known, else `Normal`.
+    pub blend: Option<BlendMode>,
+    /// `SMask`: none for `/None`, else its dictionary.
+    pub soft_mask: Option<Option<Dict>>,
+    /// `AIS` and `TK`.
+    pub alpha_is_shape: Option<bool>,
+    pub knockout_text: Option<bool>,
 }
 
 /// The entries that set what an operator sets, with its keyword.
@@ -71,33 +90,8 @@ const DEVICE_ENTRIES: [(&str, Check); 14] = [
     }),
 ];
 
-/// The transparency entries, with whether a value is their default
-/// (docs/adr/0073).
-const TRANSPARENCY_ENTRIES: [(&str, Check); 6] = [
-    ("CA", |_, o| Ok(is_one(o))),
-    ("ca", |_, o| Ok(is_one(o))),
-    ("BM", |doc, o| {
-        Ok(is_normal(o)
-            || match o.as_array().and_then(<[Object]>::first) {
-                Some(first) => is_normal(&doc.resolve(first)?),
-                None => false,
-            })
-    }),
-    ("SMask", |_, o| Ok(is_name(o, &[b"None"]))),
-    ("AIS", |_, o| Ok(*o == Object::Bool(false))),
-    ("TK", |_, o| Ok(*o == Object::Bool(true))),
-];
-
 fn is_name(o: &Object, names: &[&[u8]]) -> bool {
     o.as_name().is_some_and(|n| names.contains(&n))
-}
-
-fn is_one(o: &Object) -> bool {
-    matches!(o.as_number(), Some(Ok(v)) if v == Fixed::ONE)
-}
-
-fn is_normal(o: &Object) -> bool {
-    is_name(o, &[b"Normal", b"Compatible"])
 }
 
 /// A function is a dictionary or a stream (ISO 32000-2 7.10).
@@ -196,15 +190,7 @@ pub fn settings(doc: &Document, dict: &Dict) -> Result<Settings> {
             }
             _ => Ok(()),
         })?;
-    TRANSPARENCY_ENTRIES
-        .iter()
-        .try_for_each(|(key, default)| match doc.get(dict, key)? {
-            Some(value) if !default(doc, &value)? => Err(Error::new(format!(
-                "unsupported ExtGState {key} {}",
-                value.describe()
-            ))),
-            _ => Ok(()),
-        })?;
+    let transparency = transparency(doc, dict)?;
     let black_point = doc
         .get(dict, "UseBlackPtComp")?
         .map(|value| value.as_name() == Some(b"ON"));
@@ -212,5 +198,67 @@ pub fn settings(doc: &Document, dict: &Dict) -> Result<Settings> {
         ops,
         font,
         black_point,
+        transparency,
     })
+}
+
+fn malformed(key: &str) -> Error {
+    Error::new(format!("malformed ExtGState {key}"))
+}
+
+/// Reads the transparency entries (docs/adr/0073).
+fn transparency(doc: &Document, dict: &Dict) -> Result<Transparency> {
+    let alpha = |key: &str| -> Result<Option<Fixed>> {
+        doc.get(dict, key)?
+            .map(|value| match value.as_number() {
+                Some(Ok(v)) => Ok(v.clamp(Fixed::ZERO, Fixed::ONE)),
+                _ => Err(malformed(key)),
+            })
+            .transpose()
+    };
+    let flag = |key: &str| -> Result<Option<bool>> {
+        doc.get(dict, key)?
+            .map(|value| match value {
+                Object::Bool(b) => Ok(b),
+                _ => Err(malformed(key)),
+            })
+            .transpose()
+    };
+    let blend = doc
+        .get(dict, "BM")?
+        .map(|value| blend_mode(doc, &value))
+        .transpose()?;
+    let soft_mask = doc
+        .get(dict, "SMask")?
+        .map(|value| match doc.resolve(&value)? {
+            Object::Name(n) if n == b"None" => Ok(None),
+            Object::Dict(d) => Ok(Some(d)),
+            _ => Err(malformed("SMask")),
+        })
+        .transpose()?;
+    Ok(Transparency {
+        stroke_alpha: alpha("CA")?,
+        fill_alpha: alpha("ca")?,
+        blend,
+        soft_mask,
+        alpha_is_shape: flag("AIS")?,
+        knockout_text: flag("TK")?,
+    })
+}
+
+/// The blend mode of `BM`: a name, or an array whose first known name is
+/// used; an unknown name, or an array without a known one, is `Normal`
+/// (ISO 32000-2 11.3.5).
+fn blend_mode(doc: &Document, value: &Object) -> Result<BlendMode> {
+    match value {
+        Object::Name(n) => Ok(BlendMode::from_name(n).unwrap_or(BlendMode::Normal)),
+        Object::Array(names) => Ok(names
+            .iter()
+            .find_map(|name| match doc.resolve(name).ok()? {
+                Object::Name(n) => BlendMode::from_name(&n),
+                _ => None,
+            })
+            .unwrap_or(BlendMode::Normal)),
+        _ => Err(malformed("BM")),
+    }
 }

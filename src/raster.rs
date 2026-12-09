@@ -1943,6 +1943,125 @@ impl Canvas {
     }
 }
 
+/// The opacities of the pixels that one object paints on a canvas of its
+/// own, before the object is composited with transparency
+/// (docs/adr/0073). Where the object paints a pixel again, the new paint is
+/// composited over the old one, or, for the glyphs of a text object in
+/// knockout (`union`), the larger opacity is kept with its color.
+#[derive(Clone, Debug, Default)]
+pub struct Capture {
+    alpha: Vec<u8>,
+    width: usize,
+    union: bool,
+    /// The box of the pixels painted, `(x0, y0, x1, y1)`, the ends excluded.
+    bounds: Option<(usize, usize, usize, usize)>,
+}
+
+impl Capture {
+    /// A capture of a `width` × `height` canvas that holds nothing.
+    pub fn new(width: usize, height: usize) -> Capture {
+        Capture {
+            alpha: vec![0; width * height],
+            width,
+            union: false,
+            bounds: None,
+        }
+    }
+
+    /// Whether the capture is for a canvas of this size.
+    pub fn fits(&self, width: usize, height: usize) -> bool {
+        self.width == width && self.alpha.len() == width * height
+    }
+
+    pub fn set_union(&mut self, union: bool) {
+        self.union = union;
+    }
+
+    pub fn bounds(&self) -> Option<(usize, usize, usize, usize)> {
+        self.bounds
+    }
+
+    /// The opacity of a pixel.
+    pub fn alpha(&self, x: usize, y: usize) -> u8 {
+        self.alpha[y * self.width + x]
+    }
+
+    /// Forgets the pixels painted.
+    pub fn clear(&mut self) {
+        if let Some((x0, y0, x1, y1)) = self.bounds.take() {
+            (y0..y1).for_each(|y| self.alpha[y * self.width + x0..y * self.width + x1].fill(0));
+        }
+    }
+
+    /// Paints a pixel of the canvas with color `rgb` and opacity `a`.
+    pub fn paint_pixel(&mut self, canvas: &mut Canvas, x: usize, y: usize, a: u8, rgb: [u8; 3]) {
+        if a == 0 {
+            return;
+        }
+        let i = y * self.width + x;
+        let old = self.alpha[i];
+        let p = &mut canvas.pixels[i * 3..i * 3 + 3];
+        if old == 0 || self.union && a > old {
+            p.copy_from_slice(&rgb);
+            self.alpha[i] = a;
+        } else if !self.union {
+            // The new paint over the old: opacity a + o (1 − a), color
+            // (c a + p o (1 − a)) / that, in units of 1/255².
+            let (a, o) = (u32::from(a), u32::from(old));
+            let total = a * 255 + o * (255 - a);
+            (0..3).for_each(|k| {
+                let n = u32::from(rgb[k]) * a * 255 + u32::from(p[k]) * o * (255 - a);
+                p[k] = ((n + total / 2) / total) as u8;
+            });
+            self.alpha[i] = ((total + 127) / 255) as u8;
+        }
+        self.bounds = Some(match self.bounds {
+            None => (x, y, x + 1, y + 1),
+            Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+        });
+    }
+
+    /// Fills a path as [`Canvas::fill_within`] does, the clip if there is
+    /// one, painting the pixels with [`Capture::paint_pixel`].
+    pub fn fill(
+        &mut self,
+        canvas: &mut Canvas,
+        path: &Path,
+        rule: FillRule,
+        rgb: [u8; 3],
+        scratch: &mut Scratch,
+        clip: Option<&Clip>,
+    ) {
+        if clip.is_some_and(Clip::is_empty) {
+            return;
+        }
+        let (width, height) = (canvas.width, canvas.height);
+        visit_rows(path, rule, width, height, scratch, |y, x0, alphas| {
+            alphas.iter().enumerate().for_each(|(k, &a)| {
+                let x = x0 + k;
+                let a = clip.map_or(a, |c| mul_alpha(a, c.value(x, y)));
+                self.paint_pixel(canvas, x, y, a, rgb);
+            });
+        });
+    }
+}
+
+/// Paints a pixel of a canvas, or of the capture of its object when there
+/// is one (docs/adr/0073).
+pub fn paint_on(
+    canvas: &mut Canvas,
+    capture: Option<&mut Capture>,
+    x: usize,
+    y: usize,
+    a: u8,
+    rgb: [u8; 3],
+) {
+    match capture {
+        Some(capture) => capture.paint_pixel(canvas, x, y, a, rgb),
+        None => canvas.paint_pixel(x, y, a, rgb),
+    }
+}
+
 /// Paints the pixels of `run`, three bytes each, with the opacities.
 fn paint_run(run: &mut [u8], alphas: &[u8], paint: impl Fn(&mut [u8], u8)) {
     run.as_chunks_mut::<3>()

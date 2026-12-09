@@ -293,15 +293,16 @@ fn forms_nest_eight_deep_and_not_nine() {
 
 #[test]
 fn unsupported_form_properties_are_errors() {
-    let e = error(
+    // A transparency group is drawn since docs/adr/0073.
+    let c = draw(
         "0 0 20 20",
         "/X1 Do",
         &[form(
             &format!("/BBox [0 0 100 100] /Group << /S /Transparency >> {NO_RESOURCES}"),
-            "",
+            "0 0 1 rg 0 0 10 10 re f",
         )],
     );
-    assert!(e.contains("unsupported Group"), "{e}");
+    assert_eq!(c.pixel(5, 15), [0, 0, 255]);
     let e = error(
         "0 0 20 20",
         "/X1 Do",

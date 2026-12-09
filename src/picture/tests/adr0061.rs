@@ -161,6 +161,7 @@ fn render(picture: &Picture, ctm: &Matrix, width: usize, height: usize) -> Canva
     if let Some((path, mapping)) = placed(picture, ctm) {
         draw(
             &mut canvas,
+            None,
             &path,
             &mapping,
             picture,

@@ -20,6 +20,12 @@ impl Renderer<'_> {
     /// `sh`: paints a shading of the resources over the clip, within its
     /// `BBox` in user space; `Background` is not used (docs/adr/0072).
     pub(super) fn shade(&mut self, name: &[u8]) -> Result<()> {
+        self.painting(false, |r| r.shade_within(name))
+    }
+
+    /// `sh` as an object that [`Renderer::painting`] composites
+    /// (docs/adr/0073).
+    fn shade_within(&mut self, name: &[u8]) -> Result<()> {
         let shadings = match self.resources.get(b"Shading".as_slice()) {
             Some(Object::Dict(dict)) => std::borrow::Cow::Borrowed(dict),
             _ => std::borrow::Cow::Owned(
@@ -65,7 +71,7 @@ impl Renderer<'_> {
                 None => Some((0, 0, self.width, self.height)),
             }
         };
-        let canvas = &mut self.canvas;
+        let (canvas, capture) = (&mut self.canvas, &mut self.capture);
         shading.paint(
             matrix,
             (self.width, self.height),
@@ -74,7 +80,7 @@ impl Renderer<'_> {
             &mut |x, y, rgb| {
                 let coverage = clip.map_or(255, |clip| clip.value(x, y));
                 if coverage > 0 {
-                    canvas.paint_pixel(x, y, coverage, rgb);
+                    crate::raster::paint_on(canvas, capture.as_mut(), x, y, coverage, rgb);
                 }
             },
         )

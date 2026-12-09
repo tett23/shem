@@ -11,10 +11,11 @@ use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
 use crate::raster::{
-    Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
-    StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
+    Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch,
+    Stroke, StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
     stroke_styled_into,
 };
+use crate::transparency::BlendMode;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 pub(crate) mod drawn;
 mod fallback;
+mod group;
 mod measure;
 mod mesh;
 mod pattern;
@@ -283,6 +285,16 @@ struct GraphicsState {
     // The rendering intent and the black point compensation
     // (docs/adr/0066).
     rendering: Rendering,
+    // The transparency of the state (docs/adr/0073): the constant
+    // opacities of the strokes (CA) and of the other painting (ca) from 0
+    // to 65535, the blend mode, the soft mask, whether the opacities are
+    // shape (AIS), and whether a text object is in knockout (TK).
+    stroke_alpha: u16,
+    fill_alpha: u16,
+    blend: BlendMode,
+    soft_mask: Option<Arc<group::SoftMask>>,
+    alpha_is_shape: bool,
+    knockout_text: bool,
     // The index of the clip's mask in the workspace's stack, or none
     // (docs/adr/0027).
     clip: Option<usize>,
@@ -365,6 +377,12 @@ impl GraphicsState {
             fill_values: None,
             stroke_values: None,
             rendering: Rendering::DEFAULT,
+            stroke_alpha: crate::transparency::ONE,
+            fill_alpha: crate::transparency::ONE,
+            blend: BlendMode::Normal,
+            soft_mask: None,
+            alpha_is_shape: false,
+            knockout_text: true,
             clip: None,
             clips: 0,
             own_clip: false,
@@ -409,6 +427,16 @@ struct Renderer<'a> {
     resources: Cow<'a, Dict>,
     page_resources: &'a Dict,
     canvas: Canvas,
+    // The opacities of the object being painted on `canvas` when it is
+    // composited with transparency, the transparency of the content, the
+    // levels of the groups that the content is within, and the pixels of
+    // the images of the groups of the page with their limit
+    // (docs/adr/0073).
+    capture: Option<Capture>,
+    transparency: group::Context,
+    group_depth: usize,
+    group_pixels: u128,
+    group_pixel_limit: u128,
     // The size of the image, and its frame, beyond which a curve is one
     // segment (docs/adr/0022).
     width: usize,
@@ -633,12 +661,15 @@ impl Renderer<'_> {
         if !self.paints() {
             return Ok(());
         }
-        match self.state.clip {
-            None => self.canvas.fill(path, rule, rgb, &mut self.scratch),
-            Some(i) => {
-                self.canvas
-                    .fill_within(path, rule, rgb, &mut self.scratch, self.clips.get(i))
+        let clip = self.state.clip.map(|i| self.clips.get(i));
+        match (&mut self.capture, clip) {
+            (Some(capture), clip) => {
+                capture.fill(&mut self.canvas, path, rule, rgb, &mut self.scratch, clip)
             }
+            (None, None) => self.canvas.fill(path, rule, rgb, &mut self.scratch),
+            (None, Some(clip)) => self
+                .canvas
+                .fill_within(path, rule, rgb, &mut self.scratch, clip),
         }
         Ok(())
     }
@@ -924,13 +955,16 @@ impl Renderer<'_> {
     fn end_path(&mut self, fill: Option<FillRule>, stroke: bool) -> Result<()> {
         let mut path = std::mem::take(&mut self.path);
         let filled = match fill {
-            Some(rule) => self.fill_with(&path, rule, self.state.fill.clone()),
+            Some(rule) => {
+                let paint = self.state.fill.clone();
+                self.painting(false, |r| r.fill_with(&path, rule, paint))
+            }
             None => Ok(()),
         };
         self.path = std::mem::take(&mut path);
         filled?;
         let stroked = if stroke {
-            self.stroke_current_path()
+            self.painting(true, Self::stroke_current_path)
         } else {
             Ok(())
         };
@@ -1009,6 +1043,28 @@ impl Renderer<'_> {
             self.note_substitution(&font);
             self.state.font = Some(font);
             self.state.font_size = size;
+        }
+        let transparency = settings.transparency;
+        let alpha = crate::transparency::from_fixed;
+        if let Some(a) = transparency.stroke_alpha {
+            self.state.stroke_alpha = alpha(a);
+        }
+        if let Some(a) = transparency.fill_alpha {
+            self.state.fill_alpha = alpha(a);
+        }
+        if let Some(mode) = transparency.blend {
+            self.state.blend = mode;
+        }
+        if let Some(shape) = transparency.alpha_is_shape {
+            self.state.alpha_is_shape = shape;
+        }
+        if let Some(knockout) = transparency.knockout_text {
+            self.state.knockout_text = knockout;
+        }
+        match transparency.soft_mask {
+            None => {}
+            Some(None) => self.state.soft_mask = None,
+            Some(Some(dict)) => self.state.soft_mask = self.soft_mask(&dict)?,
         }
         Ok(())
     }
@@ -1416,14 +1472,17 @@ impl Renderer<'_> {
                 self.text_clip.append(&path);
             }
             if fill {
-                self.fill(&path, self.state.fill.clone())?;
+                let paint = self.state.fill.clone();
+                self.painting(false, |r| r.fill(&path, paint))?;
             }
             if stroke {
-                let stroked = if affine {
-                    self.stroke_user_path()
-                } else {
-                    self.stroke_path(&path)
-                };
+                let stroked = self.painting(true, |r| {
+                    if affine {
+                        r.stroke_user_path()
+                    } else {
+                        r.stroke_path(&path)
+                    }
+                });
                 stroked.map_err(|e| {
                     if e.message() == "stroke outside the range of coordinates" {
                         Error::new("glyph stroke outside the range of coordinates")
@@ -1451,6 +1510,7 @@ impl Renderer<'_> {
     }
 
     fn finish_text(&mut self) -> Result<()> {
+        self.flush_pending();
         self.text = None;
         let clip = std::mem::take(&mut self.text_clip);
         let result = if clip.is_empty() {
@@ -1648,30 +1708,43 @@ impl Renderer<'_> {
             return Ok(());
         }
         let quad = std::mem::take(&mut self.quad);
-        let clip = self.state.clip.map(|i| self.clips.get(i));
-        picture::draw(
-            &mut self.canvas,
-            &quad,
-            &mapping,
-            picture,
-            clip,
-            &mut self.scratch,
-        );
+        let drawn = self.painting(false, |r| {
+            let clip = r.state.clip.map(|i| r.clips.get(i));
+            picture::draw(
+                &mut r.canvas,
+                r.capture.as_mut(),
+                &quad,
+                &mapping,
+                picture,
+                clip,
+                &mut r.scratch,
+            );
+            Ok(())
+        });
         self.quad = quad;
-        Ok(())
+        drawn
     }
 
     /// Draws a form: `q`, its `Matrix` on the CTM, the clip of its `BBox`,
     /// its content with its `Resources`, `Q` (ISO 32000-1 8.10.1,
     /// docs/adr/0027).
     fn form(&mut self, stream: &Stream, number: Option<u32>) -> Result<()> {
+        self.form_with(stream, number, None).map(|_| ())
+    }
+
+    /// Draws a form, within its transparency group if it has one, or as
+    /// the `G` of a soft mask, whose image is returned (docs/adr/0073).
+    fn form_with(
+        &mut self,
+        stream: &Stream,
+        number: Option<u32>,
+        mask: Option<group::MaskSetup>,
+    ) -> Result<Option<group::Layer>> {
         let dict = &stream.dict;
-        ["Group", "Ref"]
-            .iter()
-            .try_for_each(|key| match dict.get(key.as_bytes()) {
-                Some(v) => Err(Error::new(format!("unsupported {key} {}", v.describe()))),
-                None => Ok(()),
-            })?;
+        if let Some(v) = dict.get(b"Ref".as_slice()) {
+            return Err(Error::new(format!("unsupported Ref {}", v.describe())));
+        }
+        let group = self.group_attributes(dict)?;
         if let Some(t) = self.doc.get(dict, "FormType")?
             && t != Object::Int(1)
         {
@@ -1742,7 +1815,8 @@ impl Renderer<'_> {
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = self.within_optional(visible, |r| r.run_ops(&ops));
+            let drawn =
+                self.within_optional(visible, |r| r.run_group(group, mask, |r| r.run_ops(&ops)));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
@@ -2453,6 +2527,11 @@ fn interpret_ops<'c>(
         op_offset: 0,
         form_bounds: None,
         canvas,
+        capture: None,
+        transparency: group::Context::default(),
+        group_depth: 0,
+        group_pixels: 0,
+        group_pixel_limit: (width * height) as u128 * group::MAX_PAGES_OF_GROUPS,
         width,
         height,
         frame: Frame::around(width, height, 0),
@@ -2505,6 +2584,7 @@ fn interpret_ops<'c>(
             renderer.clip_rectangle(page.rendering_box)?;
         }
         renderer.run_ops(ops)?;
+        renderer.flush_pending();
         renderer.draw_dynamic_annotations(page, ctm)?;
         renderer.marking.finish(width, height)
     })();
@@ -2896,3 +2976,6 @@ mod ext_gstate_tests;
 
 #[cfg(test)]
 mod adr0072_tests;
+
+#[cfg(test)]
+mod adr0073_tests;
