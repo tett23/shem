@@ -103,6 +103,7 @@ In builds from the current source, `--box crop` renders the PDF's viewing area. 
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
 By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
 With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
+In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:

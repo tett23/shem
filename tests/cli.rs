@@ -1819,3 +1819,98 @@ fn adr0037_a2_errors_of_marks_and_known_operators_on_a_later_page_write_nothing(
         assert!(files(&out).is_empty(), "{i}");
     });
 }
+
+/// The bytes before the last `startxref`: a PDF whose cross-reference
+/// table must be rebuilt (docs/adr/0062).
+fn without_startxref(data: &[u8]) -> Vec<u8> {
+    let at = data.windows(9).rposition(|w| w == b"startxref").unwrap();
+    data[..at].to_vec()
+}
+
+#[test]
+fn adr0062_i7_images_and_warnings_do_not_depend_on_jobs() {
+    let dir = scratch("rebuilt-jobs");
+    let original = pdf(
+        &["0 0 1 rg 0 0 5 5 re f", "", "1 0 0 rg 2 2 4 4 re f", ""],
+        "0 0 10 10",
+    );
+    let input = write_pdf(&dir, "rebuilt.pdf", &without_startxref(&original));
+    let reference = write_pdf(&dir, "original.pdf", &original);
+    let expected_out = dir.join("original");
+    assert_eq!(
+        shem(&[
+            "render",
+            "--dpi",
+            "72",
+            &reference,
+            expected_out.to_str().unwrap()
+        ]),
+        (0, String::new(), String::new())
+    );
+    let runs: Vec<_> = ["1", "8"]
+        .iter()
+        .map(|jobs| {
+            let out = dir.join(format!("out-{jobs}"));
+            let (code, stdout, stderr) = shem(&[
+                "render",
+                "--dpi",
+                "72",
+                "--jobs",
+                jobs,
+                &input,
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+            assert_eq!(
+                stderr,
+                format!("shem: {input}: warning: rebuilt the cross-reference table\n")
+            );
+            (stderr, contents(&out))
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0].1, contents(&expected_out));
+}
+
+#[test]
+fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
+    let dir = scratch("rebuilt-marks");
+    let original = marker_pdf(
+        &[
+            ("", RED_PAGE),
+            ("", "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh"),
+            ("", "0 0 1 rg 0 0 5 5 re f"),
+        ],
+        &format!("{MARK_IMAGE} {JPX}"),
+        &format!("{MARK_MESH} {MARK_DECODE}"),
+    );
+    let input = write_pdf(&dir, "rebuilt.pdf", &without_startxref(&original));
+    let runs: Vec<_> = ["1", "8"]
+        .iter()
+        .map(|jobs| {
+            let out = dir.join(format!("out-{jobs}"));
+            let (code, _, stderr) = shem(&[
+                "render",
+                "--dpi",
+                "72",
+                "--on-unsupported",
+                "mark",
+                "--jobs",
+                jobs,
+                &input,
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!(code, 0, "{stderr}");
+            (stderr, contents(&out))
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1]);
+    let lines: Vec<_> = runs[0].0.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", runs[0].0);
+    assert_eq!(
+        lines[0],
+        format!("shem: {input}: warning: rebuilt the cross-reference table")
+    );
+    assert!(lines[1].contains("JPXDecode"), "{}", lines[1]);
+    assert!(lines[2].contains("ShadingType 4"), "{}", lines[2]);
+}
