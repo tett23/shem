@@ -354,8 +354,7 @@ fn adr0062_i6_a_prev_that_points_nowhere_is_rebuilt() {
     assert_eq!(doc.warnings(), [REBUILT]);
 }
 
-#[path = "../../tests/common/pdfcrypt.rs"]
-mod pdfcrypt;
+use crate::pdfcrypt;
 
 /// The table of an encrypted PDF with object streams is rebuilt with one
 /// scan of the file (docs/adr/0079).

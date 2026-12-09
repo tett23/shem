@@ -300,8 +300,7 @@ fn broken_pdfs_fail_without_a_panic() {
     assert!(panics.is_empty(), "{panics:?}");
 }
 
-#[path = "../../tests/common/pdfcrypt.rs"]
-mod pdfcrypt;
+use crate::pdfcrypt;
 
 /// `shem_open_with_password` opens an encrypted PDF with the password in
 /// an input; `shem_open` is the same as the empty password

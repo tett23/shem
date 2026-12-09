@@ -439,11 +439,8 @@ fn adr0079_i5_an_undecryptable_object_stream_is_skipped() {
             shem::pdf::Object::Name(b"Pages".to_vec()),
             "R {revision}"
         );
-        assert_eq!(
-            doc.load(6).unwrap(),
-            shem::pdf::Object::Null,
-            "R {revision}"
-        );
+        // Object 6 was only in the broken object stream.
+        assert!(doc.load(6).is_err(), "R {revision}");
     });
 }
 

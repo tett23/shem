@@ -41,18 +41,36 @@ struct Scan {
     entries: usize,
 }
 
-/// The document with a table rebuilt from its bytes, and with the warning
-/// of the rebuild.
-pub(super) fn rebuild(document: Document) -> Result<Document> {
+/// The document with a table rebuilt from its bytes, with the warning of
+/// the rebuild, and with the security handler of an encrypted PDF opened
+/// with `password` (docs/adr/0062, docs/adr/0079).
+///
+/// If the scan finds a trailer with `Root`, its `Encrypt` is opened with
+/// the table of the file objects alone, and the object streams are
+/// decrypted before they are read. Otherwise the latest catalog is the
+/// root, found after the object streams are read without decryption, and
+/// the document is read as not encrypted.
+pub(super) fn rebuild(document: Document, password: &str) -> Result<Document> {
     let scan = scan(&document.data)?;
     let direct: BTreeMap<u32, (usize, Entry)> = scan
         .objects
         .iter()
         .map(|(&num, &(offset, generation))| (num, (offset, Entry::Direct { offset, generation })))
         .collect();
-    let provisional = Document {
+    let trailer = scan
+        .trailers
+        .into_iter()
+        .rev()
+        .find(|trailer| trailer.contains_key(b"Root".as_slice()));
+    let unopened = Document {
         xref: entries_of(&direct),
+        trailer: trailer.clone().unwrap_or_default(),
         ..document
+    };
+    let provisional = Document {
+        security: unopened.security(password)?,
+        object_streams: Mutex::new(BTreeMap::new()),
+        ..unopened
     };
     let mut entries = scan.entries;
     let positioned = scan
@@ -77,12 +95,7 @@ pub(super) fn rebuild(document: Document) -> Result<Document> {
         object_streams: Mutex::new(BTreeMap::new()),
         ..provisional
     };
-    let trailer = match scan
-        .trailers
-        .into_iter()
-        .rev()
-        .find(|trailer| trailer.contains_key(b"Root".as_slice()))
-    {
+    let trailer = match trailer {
         Some(trailer) => trailer,
         None => {
             let root = last_catalog(&document, &positioned)
@@ -90,8 +103,6 @@ pub(super) fn rebuild(document: Document) -> Result<Document> {
             Dict::from([(b"Root".to_vec(), Object::Ref(root))])
         }
     };
-    // An `Encrypt` in the trailer is read as for an intact table
-    // (docs/adr/0062, docs/adr/0063).
     Ok(Document {
         trailer,
         warnings: vec![REBUILT.to_string()],
