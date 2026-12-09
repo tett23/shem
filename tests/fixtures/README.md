@@ -129,3 +129,27 @@ dd if=<image>-<mode>.tif of=<image>-<mode>.fax bs=1 skip=<offset> count=<length>
 
 `ppm2tiff` writes a PBM as `min-is-white`, so the strips code 1 as black
 and decode with `/BlackIs1 true` to the bytes of the PBM.
+
+## jpx/
+
+JPEG 2000 codestreams and JP2 files for the decoder of `JPXDecode`
+(docs/adr/0071), made by `opj_compress` and `opj_decompress` of OpenJPEG
+2.5.4 (nixpkgs `openjpeg`). The sources are small images whose samples
+follow simple formulas.
+
+| File | Contents |
+|---|---|
+| `rgb.ppm` | the 37 × 29 RGB source of the `rgb-*` files |
+| `rgb-lrcp.j2k`, `rgb-rlcp.j2k`, `rgb-rpcl.j2k`, `rgb-pcrl.j2k`, `rgb-cprl.j2k` | `rgb.ppm`, 5/3 and RCT, in each progression order: `-p <order> -n 3 -b 8,8 -c [16,16],[16,16],[16,16] -r 40,10,1` |
+| `rgb-tiles.j2k` | `rgb.ppm` in 16 × 16 tiles: `-t 16,16 -n 2` |
+| `rgb-styles.j2k` | BYPASS, RESET, VSC, PTERM and SEGMARK with SOP and EPH: `-M 59 -b 8,8 -r 30,4,1 -SOP -EPH -n 3` |
+| `rgb-termall.j2k` | TERMALL with BYPASS, RESET, VSC and PTERM: `-M 31 -b 8,8 -r 30,4,1 -n 3` |
+| `rgb-roi.j2k` | a region of interest by max-shift: `-ROI c=0,U=3 -n 3` |
+| `rgb.jp2` | `rgb.ppm` as a JP2 file: `-n 3` |
+| `rgb-97.j2k`, `rgb-97.ppm` | `rgb.ppm`, 9/7 and ICT at the ratio 5: `-I -r 5 -n 3`, and `opj_decompress`'s output |
+| `small-97.j2k`, `small-97.ppm` | an 8 × 8 RGB image, 9/7 and ICT: `-I -n 2`, and `opj_decompress`'s output |
+| `gray-1x1.j2k` | one gray sample 77: `-n 1` |
+| `gray16.j2k` | one 16-bit gray sample 511: `-n 1` |
+| `index.j2k` | 4 × 2 gray samples `0 1 2 3 0 1 2 3`, the indices of a palette: `-n 2` |
+| `yuv420.j2k`, `yuv.raw` | a 6 × 4 image of three components, the second and third subsampled by 2 × 2, without MCT: `-F 6,4,3,8,u@1x1:2x2:2x2 -mct 0 -n 2`, and its planar source |
+| `rgba.j2k`, `rgba.raw` | a 4 × 4 image of four components (RGB and an opacity): `-F 4,4,4,8,u@1x1:1x1:1x1:1x1 -n 2`, and its planar source |

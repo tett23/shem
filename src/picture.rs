@@ -360,6 +360,9 @@ fn opacity_at_centers(mask: &Mask, width: usize, height: usize) -> Vec<u8> {
 /// Reads and decodes an image XObject (docs/adr/0027).
 pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let dict = &stream.dict;
+    if jpx::uses_jpx(doc, dict) {
+        return jpx::load(doc, stream);
+    }
     check_keys(dict, IMAGE)?;
     let space = doc
         .get(dict, "ColorSpace")?
@@ -456,20 +459,7 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
                 })?;
         }
     }
-    let mask = match dict.get(b"SMask".as_slice()) {
-        None => None,
-        Some(obj) => {
-            let num = match obj {
-                Object::Ref(r) => Some(r.num),
-                _ => None,
-            };
-            let mask = match doc.resolve(obj)? {
-                Object::Stream(s) => load_mask(doc, &s),
-                other => Err(unsupported("SMask", &other)),
-            };
-            Some(mask.map_err(|e| num.map_or(e.clone(), |n| e.at_object(n)))?)
-        }
-    };
+    let mask = soft_mask(doc, dict)?;
     // A space whose colorants are all None paints nothing (docs/adr/0065).
     let mask = if visible {
         mask
@@ -481,6 +471,24 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
         })
     };
     Ok(Picture::new(width, height, rgb, mask))
+}
+
+/// The `SMask` of an image, if it has one.
+fn soft_mask(doc: &Document, dict: &Dict) -> Result<Option<Mask>> {
+    let Some(obj) = dict.get(b"SMask".as_slice()) else {
+        return Ok(None);
+    };
+    let num = match obj {
+        Object::Ref(r) => Some(r.num),
+        _ => None,
+    };
+    let mask = match doc.resolve(obj)? {
+        Object::Stream(s) => load_mask(doc, &s),
+        other => Err(unsupported("SMask", &other)),
+    };
+    Ok(Some(
+        mask.map_err(|e| num.map_or(e.clone(), |n| e.at_object(n)))?,
+    ))
 }
 
 /// Reads an 8-bit DeviceGray `SMask` using the byte filters.
@@ -518,6 +526,9 @@ fn load_mask_with(
     let filters = Filters::from_dict(dict, resolve_filter, true)?;
     if filters.is_jpeg() {
         return Err(Error::new("unsupported Filter DCTDecode of an SMask"));
+    }
+    if filters.is_jpx() {
+        return Err(Error::new("unsupported Filter JPXDecode of an SMask"));
     }
     let alpha = match samples(&filters, stream, width, height, 1, bits)? {
         Samples::Packed { data, .. } => data,
@@ -922,24 +933,21 @@ pub(crate) fn image_fallback(
         return Ok(None);
     };
     let dict = &stream.dict;
-    let jpx = feature == UnsupportedFeature::Jpx;
     let stencil = image_boolean(doc, dict, "ImageMask")?;
     let space = match mark::get(doc, dict, "ColorSpace")? {
-        None if jpx || stencil => None,
+        None if stencil => None,
         Some(space) if !stencil => Some(mark::color(doc, resources, &space)?),
         _ => return Err(mark::invalid("image ColorSpace")),
     };
     let bits = match mark::get(doc, dict, "BitsPerComponent")? {
-        None if jpx && !stencil => None,
         None if stencil => Some(1),
         Some(object) => match object.as_int() {
-            Some(bits @ (1 | 2 | 4 | 8 | 16)) if jpx && !stencil => Some(bits),
             Some(1) => Some(1),
             _ => return Err(mark::invalid("image BitsPerComponent")),
         },
         _ => return Err(mark::invalid("image BitsPerComponent")),
     };
-    if !jpx && space.as_ref().is_some_and(|space| space.components != 1) {
+    if space.as_ref().is_some_and(|space| space.components != 1) {
         return Err(mark::invalid("monochrome image ColorSpace"));
     }
     if let (Some(space), Some(bits)) = (&space, bits)
@@ -978,25 +986,19 @@ pub(crate) fn image_fallback(
             ) {
                 return Err(mark::invalid("image mask Decode"));
             }
-        } else if !jpx && components.is_some_and(|n| values.len() != n * 2) {
+        } else if components.is_some_and(|n| values.len() != n * 2) {
             return Err(mark::invalid("Decode"));
         }
     }
-    let embedded_alpha = match mark::get(doc, dict, "SMaskInData")? {
-        None => false,
-        Some(Object::Int(n @ 0..=2)) if jpx && !stencil => n != 0,
-        _ => return Err(mark::invalid("SMaskInData")),
-    };
-    let (width, height) = dimensions(
-        doc,
-        dict,
-        components.unwrap_or(4) + usize::from(embedded_alpha),
-    )?;
+    if mark::get(doc, dict, "SMaskInData")?.is_some() {
+        return Err(mark::invalid("SMaskInData"));
+    }
+    let (width, height) = dimensions(doc, dict, components.unwrap_or(1))?;
     if let Some(mask) = mark::get(doc, dict, "SMask")? {
         let Object::Stream(mask) = mask else {
             return Err(mark::invalid("SMask"));
         };
-        if stencil || embedded_alpha {
+        if stencil {
             return Err(mark::invalid("SMask"));
         }
         mark::get(doc, &mask.dict, "Subtype")?;
@@ -1098,6 +1100,8 @@ fn check_fallback_mask(
         _ => Err(mark::invalid("Mask")),
     }
 }
+
+mod jpx;
 
 #[cfg(test)]
 mod tests;
