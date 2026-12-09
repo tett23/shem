@@ -43,6 +43,8 @@ Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use t
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
+Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
+
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Status

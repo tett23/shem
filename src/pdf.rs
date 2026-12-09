@@ -12,10 +12,11 @@ mod rebuild;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
+use crate::optional::OptionalContent;
 use lexer::{Lexer, Token, parse_object};
 use xref::{Entry, Failure, ObjectStream, Xref};
 
@@ -163,6 +164,9 @@ pub struct Document {
     /// The ICC profiles by the numbers of their streams, read once each;
     /// none for a profile that cannot be read (docs/adr/0066).
     icc_profiles: Mutex<BTreeMap<u32, Option<Arc<crate::color::Icc>>>>,
+    /// The states of the optional content groups, read at their first use
+    /// (docs/adr/0074).
+    optional: OnceLock<Result<OptionalContent>>,
 }
 
 fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
@@ -230,17 +234,25 @@ impl Document {
             security: None,
             warnings: Vec::new(),
             icc_profiles: Mutex::new(BTreeMap::new()),
+            optional: OnceLock::new(),
         };
+        // A rebuilt table opens the encryption while it is rebuilt
+        // (docs/adr/0079).
         let mut document = match cross_references(data) {
-            Ok((xref, trailer)) => Document {
-                xref,
-                trailer,
-                ..unread
-            },
-            Err(Failure::Broken) => rebuild::rebuild(unread)?,
+            Ok((xref, trailer)) => {
+                let read = Document {
+                    xref,
+                    trailer,
+                    ..unread
+                };
+                Document {
+                    security: read.security(password)?,
+                    ..read
+                }
+            }
+            Err(Failure::Broken) => rebuild::rebuild(unread, password)?,
             Err(Failure::Fatal(error)) => return Err(error),
         };
-        document.security = document.security(password)?;
         // Object streams read while opening the encryption are not decrypted.
         document
             .object_streams
@@ -525,6 +537,18 @@ impl Document {
 
     pub fn trailer(&self) -> &Dict {
         &self.trailer
+    }
+
+    /// The states of the optional content groups under the default
+    /// configuration of the catalog's `OCProperties` (docs/adr/0074).
+    pub fn optional_content(&self) -> Result<&OptionalContent> {
+        self.optional
+            .get_or_init(|| {
+                self.catalog()
+                    .and_then(|catalog| OptionalContent::read(self, &catalog))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn catalog(&self) -> Result<Dict> {
