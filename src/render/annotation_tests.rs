@@ -234,6 +234,13 @@ fn adr0076_i4_appearances_and_dynamic_placeholders_overlap_in_array_order() {
 }
 
 #[test]
+fn adr0076_i5_rect_without_width_draws_nothing() {
+    let objects = [form("/BBox [0 0 10 10]", "0 0 1 rg 0 0 10 10 re f")];
+    let annots = "[<< /Subtype /Stamp /Rect [4 4 4 14] /AP << /N 6 0 R >> >>]";
+    assert_eq!(draw("", BACKGROUND, annots, &objects), plain(""));
+}
+
+#[test]
 fn adr0076_i7_appearance_whose_box_has_no_width_draws_nothing() {
     let objects = [
         form("/BBox [3 0 3 10]", "0 0 1 rg 0 0 10 10 re f"),
