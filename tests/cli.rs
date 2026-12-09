@@ -1136,12 +1136,10 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
 #[test]
 fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
     let dir = scratch("fallback-images");
-    for (codec, image) in [
-        (
-            "JBIG2Decode",
-            "/BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
-        ),
-    ] {
+    for (codec, image) in [(
+        "JBIG2Decode",
+        "/BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
+    )] {
         let input = write_pdf(
             &dir,
             &format!("{codec}.pdf"),
