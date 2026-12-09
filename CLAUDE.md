@@ -1,6 +1,6 @@
 # shem
 
-shem は、PDF のページを、どの機械でも同じバイト列の PNG に描くラスタライザである。
+shem は、PDF のページを、どの機械でも同じバイト列の PNG に描くラスタライザである（システムフォントを使わない入力に限る。[ADR 0078](docs/adr/0078-substitute-system-fonts.md)）。
 v0.1 は、今の Golem（https://github.com/tett23/golem ）が書く PDF の部分集合に合っていればよい。
 v1 では、汎用の PDF のラスタライザを目指す（docs/roadmap.md）。
 実装言語は Rust、ライセンスは MIT とする。
