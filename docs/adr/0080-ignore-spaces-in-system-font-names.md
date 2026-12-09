@@ -1,6 +1,6 @@
 # ADR 0080: システムフォントの名前を、空白を除いて比べる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

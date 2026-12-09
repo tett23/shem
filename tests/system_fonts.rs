@@ -802,3 +802,238 @@ fn adr0078_i7_the_wasm_module_does_not_use_the_system_fonts() {
         module.error()
     );
 }
+
+// docs/adr/0080: the names are compared without their spaces.
+
+/// `ZapfDingbats` without a font descriptor, as the PDFs that do not embed
+/// it.
+const ZAPF: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats /FirstChar 65 /LastChar 65 /Widths [1000] >>";
+
+/// A font of the names that draws `A` by its `(1, 0)` cmap.
+fn zapf_spec(postscript: &'static str, family: &'static str) -> Spec {
+    Spec::new(postscript, family).mac(&[(0x41, 1)])
+}
+
+/// Renders the `ZapfDingbats` PDF with the fonts of `fonts`.
+fn render_zapf(dir: &Path, fonts: &Path) -> (PathBuf, i32, String) {
+    let input = write(dir, "zapf.pdf", &pdf(&[ZAPF], &[SHOW_A]));
+    let (code, err, _) = render(fonts.to_str().unwrap(), &input, &dir.join("out"), "72");
+    (input, code, err)
+}
+
+/// Asserts that the `ZapfDingbats` PDF is drawn with `font` alone.
+fn assert_zapf_with(dir: &Path, fonts: &Path, font: &Path) {
+    let (input, code, err) = render_zapf(dir, fonts);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        err,
+        warnings(
+            &input,
+            &[substituted(font, 0, "ZapfDingbats"), DEPENDS.to_string()]
+        )
+    );
+}
+
+/// Asserts that no font is chosen for the `ZapfDingbats` PDF: the error
+/// of docs/adr/0078 without a font descriptor.
+fn assert_zapf_without(dir: &Path, fonts: &Path) {
+    let (_, code, err) = render_zapf(dir, fonts);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("a simple Type 1 font without a FontDescriptor"),
+        "{err}"
+    );
+    assert!(!err.contains("substituted system font"), "{err}");
+}
+
+/// A simple font of `base_font` that is not embedded, with a font
+/// descriptor, whose `A` is U+0BA4: the font and its descriptor, as the
+/// objects 3 and 4.
+fn tamil_described(base_font: &str) -> [String; 2] {
+    [
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 65 /LastChar 65 /Widths [1000] /Encoding << /Differences [65 /uni0BA4] >> /FontDescriptor 4 0 R >>"
+        ),
+        format!("<< /Type /FontDescriptor /FontName /{base_font} /Flags 32 >>"),
+    ]
+}
+
+/// Renders the Tamil PDF of `base_font` with the fonts of `fonts`: the
+/// status and stderr.
+fn render_tamil(dir: &Path, fonts: &Path, base_font: &str) -> (i32, String) {
+    let [font, descriptor] = tamil_described(base_font);
+    let input = write(dir, "tamil.pdf", &pdf(&[&font, &descriptor], &[SHOW_A]));
+    let (code, err, _) = render(fonts.to_str().unwrap(), &input, &dir.join("out"), "72");
+    (code, err)
+}
+
+// I1
+
+#[test]
+fn adr0080_i1_a_postscript_name_with_a_space_matches_first() {
+    let dir = scratch("0080-postscript-first");
+    let fonts = dir.join("fonts");
+    write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[zapf_spec("Other-Regular", "ZapfDingbats")]),
+    );
+    let a = write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[zapf_spec("Zapf Dingbats", "Other")]),
+    );
+    assert_zapf_with(&dir, &fonts, &a);
+}
+
+#[test]
+fn adr0080_i1_the_weight_decides_among_names_that_differ_by_spaces() {
+    let dir = scratch("0080-postscript-weight");
+    let fonts = dir.join("fonts");
+    let regular = write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[zapf_spec("Zapf Dingbats", "Zapf")]),
+    );
+    write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[zapf_spec("ZapfDingbats", "Zapf").weight(700)]),
+    );
+    assert_zapf_with(&dir, &fonts, &regular);
+}
+
+#[test]
+fn adr0080_i1_a_base_font_with_a_space_matches_the_postscript_name() {
+    let dir = scratch("0080-base-space");
+    let fonts = dir.join("fonts");
+    write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[Spec::new("Decoy", "Decoy").unicode(&[TA])]),
+    );
+    let foo = write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[Spec::new("FooBar", "Baz").unicode(&[TA])]),
+    );
+    let (code, err) = render_tamil(&dir, &fonts, "Foo#20Bar");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(&substituted(&foo, 0, "Foo Bar")), "{err}");
+    assert!(!err.contains("a.ttf"), "{err}");
+}
+
+// I2
+
+#[test]
+fn adr0080_i2_the_family_name_matches_without_its_space() {
+    let dir = scratch("0080-family-space");
+    let fonts = dir.join("fonts");
+    let font = write(
+        &fonts,
+        "ZapfDingbats.ttf",
+        &sfnt(&[zapf_spec("ZapfDingbatsITC", "Zapf Dingbats")]),
+    );
+    assert_zapf_with(&dir, &fonts, &font);
+}
+
+#[test]
+fn adr0080_i2_the_family_name_matches_without_its_two_spaces() {
+    let dir = scratch("0080-family-spaces");
+    let fonts = dir.join("fonts");
+    let font = write(
+        &fonts,
+        "ZapfDingbats.ttf",
+        &sfnt(&[zapf_spec("ZapfDingbatsITC", "Zapf  Dingbats")]),
+    );
+    assert_zapf_with(&dir, &fonts, &font);
+}
+
+#[test]
+fn adr0080_i2_a_hyphen_is_not_removed() {
+    let dir = scratch("0080-family-hyphen");
+    let fonts = dir.join("fonts");
+    write(
+        &fonts,
+        "ZapfDingbats.ttf",
+        &sfnt(&[zapf_spec("ZapfDingbatsITC", "Zapf-Dingbats")]),
+    );
+    assert_zapf_without(&dir, &fonts);
+}
+
+#[test]
+fn adr0080_i2_a_tab_is_not_removed() {
+    let dir = scratch("0080-family-tab");
+    let fonts = dir.join("fonts");
+    write(
+        &fonts,
+        "ZapfDingbats.ttf",
+        &sfnt(&[zapf_spec("ZapfDingbatsITC", "Zapf\tDingbats")]),
+    );
+    assert_zapf_without(&dir, &fonts);
+}
+
+#[test]
+fn adr0080_i2_a_family_name_with_a_space_takes_the_weight_of_the_style() {
+    let dir = scratch("0080-family-weight");
+    let fonts = dir.join("fonts");
+    write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[Spec::new("Decoy-Bold", "Decoy").unicode(&[TA]).weight(700)]),
+    );
+    write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[Spec::new("Foo-Regular", "Foo Bar").unicode(&[TA])]),
+    );
+    let bold = write(
+        &fonts,
+        "c.ttf",
+        &sfnt(&[Spec::new("Foo-Bold", "Foo Bar").unicode(&[TA]).weight(700)]),
+    );
+    let (code, err) = render_tamil(&dir, &fonts, "FooBar,Bold");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(&substituted(&bold, 0, "FooBar,Bold")), "{err}");
+    assert!(!err.contains("a.ttf"), "{err}");
+}
+
+// I3
+
+#[test]
+fn adr0080_i3_a_name_of_spaces_only_matches_nothing() {
+    let dir = scratch("0080-space-name");
+    let fonts = dir.join("fonts");
+    let a = write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[Spec::new("Space", " ").unicode(&[TA])]),
+    );
+    write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[Spec::new("Other", "Other").unicode(&[TA])]),
+    );
+    let (code, err) = render_tamil(&dir, &fonts, "#20");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(&substituted(&a, 0, " ")), "{err}");
+}
+
+#[test]
+fn adr0080_i3_a_family_of_spaces_only_matches_nothing() {
+    let dir = scratch("0080-space-family");
+    let fonts = dir.join("fonts");
+    let b = write(
+        &fonts,
+        "a.ttf",
+        &sfnt(&[Spec::new("Other", "Other").unicode(&[TA])]),
+    );
+    write(
+        &fonts,
+        "b.ttf",
+        &sfnt(&[Spec::new("Space", " ").unicode(&[TA])]),
+    );
+    let (code, err) = render_tamil(&dir, &fonts, "#20-Bold");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(&substituted(&b, 0, " -Bold")), "{err}");
+}

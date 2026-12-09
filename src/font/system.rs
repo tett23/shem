@@ -180,6 +180,8 @@ impl Index {
     /// The font that substitutes a font: by the PostScript name of
     /// `BaseFont`, else by the family before its `-`, else by the
     /// character; among several, the closest to the style, then the first.
+    /// The names are compared without their spaces (0x20), and a name that
+    /// is empty without them matches nothing (docs/adr/0080).
     /// With a character, only the fonts that have its glyph are taken.
     pub(crate) fn choose(
         &self,
@@ -192,12 +194,13 @@ impl Index {
         let family = &name[..name.iter().position(|&b| b == b'-').unwrap_or(name.len())];
         let usable = |entry: &&Entry| character.is_none_or(|c| entry.covers(c));
         let named = |name: &[u8], of: fn(&Entry) -> &[u8]| {
-            (!name.is_empty())
+            name.iter()
+                .any(|&b| b != b' ')
                 .then(|| {
                     closest(
                         self.0
                             .iter()
-                            .filter(|entry| of(entry).eq_ignore_ascii_case(name))
+                            .filter(|entry| same_name(of(entry), name))
                             .filter(usable),
                         wish,
                     )
@@ -210,6 +213,17 @@ impl Index {
                 character.and_then(|c| closest(self.0.iter().filter(|entry| entry.covers(c)), wish))
             })
     }
+}
+
+/// Whether two names are the same without their spaces (0x20), ASCII
+/// case ignored (docs/adr/0080).
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    fn letters(name: &[u8]) -> impl Iterator<Item = u8> + '_ {
+        name.iter()
+            .filter(|&&b| b != b' ')
+            .map(u8::to_ascii_lowercase)
+    }
+    letters(a).eq(letters(b))
 }
 
 /// The font closest to a style, the first of several.
@@ -528,6 +542,17 @@ mod tests {
     #[test]
     fn mac_roman_has_128_characters() {
         assert_eq!(MAC_ROMAN_HIGH.chars().count(), 128);
+    }
+
+    #[test]
+    fn adr0080_names_are_the_same_without_spaces_and_case() {
+        assert!(same_name(b"Zapf Dingbats", b"ZapfDingbats"));
+        assert!(same_name(b" zapf  DINGBATS ", b"ZapfDingbats"));
+        assert!(same_name(b"", b"  "));
+        assert!(!same_name(b"Zapf-Dingbats", b"ZapfDingbats"));
+        assert!(!same_name(b"Zapf\tDingbats", b"ZapfDingbats"));
+        assert!(!same_name(b"Zapf\xc2\xa0Dingbats", b"ZapfDingbats"));
+        assert!(!same_name(b"ZapfDingbat", b"ZapfDingbats"));
     }
 
     #[test]

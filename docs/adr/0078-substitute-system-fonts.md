@@ -1,6 +1,6 @@
 # ADR 0078: 同梱しないフォントをシステムフォントで代替する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"選び方","by":["docs/adr/0080-ignore-spaces-in-system-font-names.md"],"kind":"supplement"}]
 
 ## 文脈
 
