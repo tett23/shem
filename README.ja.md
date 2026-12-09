@@ -40,6 +40,7 @@ TrueType を埋め込んだ単純フォントは、`WinAnsiEncoding`、`MacRoman
 Type1C または `FontFile` のフォントプログラムを埋め込んだ単純 Type 1 フォントは、フォント内蔵のエンコーディング、PDF の名前付きエンコーディング、エンコーディング辞書を使って文字を描ける。`FontFile` では基本的な輪郭、局所サブルーチン、`seac` による合成グリフ、Flex の曲線、ヒント置換を扱う。
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
+Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
 
 計画は [docs/roadmap.md](docs/roadmap.md) にある。
 

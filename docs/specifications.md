@@ -130,6 +130,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
+`d0` と `d1` は、Type3 のフォントのグリフの手続きの最初の演算子としてだけ解釈し、ページと Form の内容では `unsupported operator d0` のようにエラーにする（[Type3 フォント](#type3-フォント)、[ADR 0075](adr/0075-type3-fonts.md)）。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
@@ -158,7 +159,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 一つのページで置く Form は、入れ子の中のものも数えて 4,096 回までとし、超えれば `more than 4096 forms in a page` のエラーにする。一つのページで解釈する Form の内容は合計 2^26 バイトまでとし、超えれば `form contents larger than 67108864 bytes in a page` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜きは 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。`W`、`W*`、Form の `BBox`、ページボックスの初期クリップ、`ET` で適用した文字のクリップを含み、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)、[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)、[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 一つの JPEG の走査は 256 個までとし、超えれば `JPEG with more than 256 scans` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
-- Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
+- Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。Type3 のグリフの手続きの中で Type3 のフォントを使う入れ子は 8 段までとし、9 段目のグリフで `Type3 fonts nested too deeply` のエラーにする（[ADR 0075](adr/0075-type3-fonts.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
 - 一つの文書で読む xref の項目は、すべての節を合計して 2^22（4,194,304）個までとする。
   古典的な xref の表、xref ストリーム、混在形式の `XRefStm` のストリーム、`Prev` をたどった先の節を合計に含める。
   項目を表に入れる前に数え、超えれば `more than 4194304 xref entries` のエラーにする（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
@@ -231,7 +232,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントと、グリフを内容の手続きで描く Type3 フォント（[Type3 フォント](#type3-フォント)）を扱う。ほかの `Subtype` は `unsupported font Subtype <値>` のエラーにする。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
 
 埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で、プログラムの種類（TrueType、CFF、Type1C、Type 1）ごとに、多くとも一度伸長して読む。
 同じストリームを参照するフォントは、そこから読んだ表を共有する。
@@ -257,7 +258,7 @@ CFF、Type1C、Type 1 の表は、要るものを写して持ち、伸長した�
 - `BT` はテキスト行列と行頭の行列を初期化し、`Tm` は両方を置き換える。`Td` は行頭から移動して両方を更新する。`TD` は第 2 被演算子の符号を反転した値を行送りに設定してから同じ移動をする。`T*` は行送りの符号を反転した値だけ、行頭から y 方向に移動する。現在位置を進める字送りは行頭を変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `Tc`、`Tw`、`TL`、`Ts` はそれぞれ字間、単語間、行送り、浮かし量を設定する。初期値は 0 で、グラフィックス状態に含める。`Tc` は横書きと縦書きの字送りに加える。`Ts` は描画位置にだけ加える。`Tw` は変換前の文字コードが 1 バイトで値 32 の場合にだけ字送りに加える。横書きでは字間と単語間を足してから `Tz` の倍率を掛ける（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 - `TJ` は文字列と数を順に処理する。文字列は `Tj` と同様に表示し、数はフォントサイズの千分の一単位で、横書きでは `Tz` の倍率も掛けて x から、縦書きでは y から引く。`'` は改行して表示する。`"` は `Tw` と `Tc` を設定してから同じ処理をする（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
-- `Tr` 0、1、2、3 はそれぞれ塗り、線、塗りと線、非表示とする。4〜7 は同じ処理に加えて輪郭をクリップに使う。描画モードによらず字送りは同じである。`ET` の前に `Tr` または `Q` で 4〜7 から 0〜3 に変えるとエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+- `Tr` 0、1、2、3 はそれぞれ塗り、線、塗りと線、非表示とする。4〜7 は同じ処理に加えて輪郭をクリップに使う。描画モードによらず字送りは同じである。`ET` の前に `Tr` または `Q` で 4〜7 から 0〜3 に変えるとエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。Type3 フォントのグリフはクリップに足さない（[Type3 フォント](#type3-フォント)）。
 
 ### 埋め込み CMap
 
@@ -349,6 +350,35 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 必須テーブルが欠けている場合や復号済みストリームの外を参照する場合、CFF2、フォントコレクション、`fvar` のある可変フォントでは事前検査でエラーを返す。
 事前検査でフォントのエラーが出た場合は、`--on-unsupported mark` を指定しても画像は出力しない（[ADR 0055](adr/0055-render-embedded-opentype-fonts.md)）。
+
+### Type3 フォント
+
+`/Subtype /Type3` のフォントは、各グリフを `CharProcs` の内容のストリーム（グリフの手続き）で描く（[ADR 0075](adr/0075-type3-fonts.md)）。
+フォントの辞書からは、`FontMatrix`（六つの数）、`FontBBox`（四つの数の矩形）、`CharProcs`、`Encoding`、`FirstChar`、`LastChar`、`Widths`、`Resources` を読む。
+`Encoding` は `Differences` を持つエンコーディング辞書でなければならず、ほかは `a Type3 font without an Encoding with Differences` のエラーにする。
+文字のコードは 1 バイトとし、`Differences`、無ければ `BaseEncoding` でグリフの名前にして、`CharProcs` から手続きを引く。
+名前が無いコードと、名前が `CharProcs` に無いコードは、何も描かずに送りだけを進める。
+
+字送りは、`Widths`（範囲の外は `FontDescriptor` の `MissingWidth`、無ければ 0）に `FontMatrix` の第 1 成分を掛け、文字の大きさを掛けたものとし、手続きの `d0` と `d1` の `wx` は使わない。
+`Tc`、`Tw`、`Tz` は、ほかの単純フォントと同じく字送りに加えて掛ける。
+
+グリフを描くときは、`q` をして、CTM を `FontMatrix × [Tfs·Th 0 0 Tfs 0 Ts] × Tm × CTM` にし、手続きを実行して `Q` をする。
+手続きの中で `q` と `Q` が釣り合わなければ `unbalanced q in a Type3 glyph` のエラーにする。
+手続きは、文字のオブジェクトの外（ページの直下と同じ位置）の内容として解析する。
+そのため、手続きの中ではパスの演算子と `Do` を使え、`BT` から `ET` は手続きの中の別の文字のオブジェクトになる。
+手続きの演算子は、フォントのキャッシュにグリフの名前ごとに一度だけ解析して持ち、画素は描くたびに求める。
+
+手続きの最初の演算子は `d0 wx wy` か `d1 wx wy llx lly urx ury` でなければならず、どちらでもなければ `Type3 glyph without d0 or d1` のエラーにする。
+`d0` のグリフは、手続きの中の色の演算子を使う。
+`d1` のグリフは、手続きの中の色の演算子（`g G rg RG k K cs CS sc SC scn`）を読み飛ばし、今の塗りの色と線の色で描く。`d1` のグリフの手続きの中で `Do` で置く画像は、`ImageMask true` のもの（ステンシルマスク）だけをほかの内容と同じ経路に渡し、ほかは読み飛ばす。ステンシルマスクは、[画像の XObject](#画像の-xobject)の規則で `ImageMask` の `true` のエラーになる。
+`d1` の `llx lly urx ury` でグリフを切り抜くことはしない。
+
+手続きは、フォントの `Resources` があればそれを、無ければフォントを使う内容（ページか Form）の資源を使う。
+手続きの中で Type3 フォントを使う入れ子は 8 段までとし、9 段目で `Type3 fonts nested too deeply` のエラーにする。
+
+`Tr` が 0、1、2、4、5、6 なら手続きを実行し、3 と 7 なら実行しない。
+クリップに足す描き方（4〜7）でも、Type3 のグリフはクリップに足さない。
+そのため、Type3 フォントだけで文字のクリップを作る文字のオブジェクトは、クリップを掛けない。ほかのフォントと混ぜれば、クリップはほかのフォントのグリフだけになる。
 
 ## 画像と図版
 

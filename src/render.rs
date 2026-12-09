@@ -2,9 +2,10 @@
 
 use crate::clip::ClipStack;
 use crate::color::{self, ColorSpace, Device};
-use crate::content::{self, Op, Operator, Text, TextItem};
+use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
+use crate::font::type3::{GlyphProcedure, Type3};
 use crate::font::{Font, FontCache, Segment};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Ref, Stream};
@@ -31,6 +32,8 @@ const MAX_PIXELS: u128 = 1 << 28;
 /// The most levels of forms within forms, the page being level 0
 /// (docs/adr/0027).
 const MAX_FORM_DEPTH: usize = 8;
+/// The most levels of Type3 glyphs within Type3 glyphs (docs/adr/0075).
+const MAX_TYPE3_DEPTH: usize = 8;
 // The limits on the forms placed in a page, the bytes of their contents,
 // the nesting of q (the q of a form included) and the clips that are
 // alive at once (docs/adr/0030).
@@ -334,6 +337,11 @@ struct Renderer<'a> {
     color_spaces: BTreeMap<Ref, Result<ResolvedColorSpaces>>,
     // How many forms the content being drawn is within (docs/adr/0027).
     form_depth: usize,
+    // How many Type3 glyphs the content being drawn is within, and
+    // whether one of them is a `d1` glyph, whose colors are ignored
+    // (docs/adr/0075).
+    type3_depth: usize,
+    uncolored: bool,
     // The forms placed in the page so far and the bytes of their contents
     // (docs/adr/0030).
     forms: usize,
@@ -817,7 +825,103 @@ impl Renderer<'_> {
         Ok(())
     }
 
+    /// Shows a glyph of a Type3 font: its procedure under the CTM times
+    /// the text rendering matrix and the `FontMatrix`, within `q` and `Q`,
+    /// unless the mode is 3 or 7; the procedure adds nothing to the clip.
+    /// The advance is the width of `Widths` mapped by the `FontMatrix`
+    /// (docs/adr/0075).
+    fn show_type3_glyph(
+        &mut self,
+        font: &Font,
+        type3: &Type3,
+        code: u16,
+        word_space: bool,
+    ) -> Result<()> {
+        let size = self.state.font_size;
+        let mut advance = font
+            .width(code)
+            .checked_mul(type3.matrix().a)?
+            .checked_mul(size)?
+            .checked_add(self.state.character_spacing)?;
+        if word_space {
+            advance = advance.checked_add(self.state.word_spacing)?;
+        }
+        if self.state.render_mode % 4 != 3
+            && let Some(procedure) = type3.procedure(self.doc, code)?
+        {
+            let scale = Matrix::new([
+                size.checked_mul(self.state.h_scale)?,
+                Fixed::ZERO,
+                Fixed::ZERO,
+                size,
+                Fixed::ZERO,
+                self.state.rise,
+            ]);
+            let text_to_user = scale.concat(&self.text_matrices().position)?;
+            let ctm = type3
+                .matrix()
+                .concat(&text_to_user.concat(&self.state.ctm)?)?;
+            self.glyph_procedure(&procedure, ctm, type3.resources())?;
+        }
+        self.advance_text(false, advance)
+    }
+
+    /// Runs the procedure of a Type3 glyph as content outside a text
+    /// object, under `ctm`, with the resources of the font or else of the
+    /// content, within `q` and `Q` (docs/adr/0075).
+    fn glyph_procedure(
+        &mut self,
+        procedure: &GlyphProcedure,
+        ctm: Matrix,
+        resources: Option<&Dict>,
+    ) -> Result<()> {
+        if self.type3_depth >= MAX_TYPE3_DEPTH {
+            return Err(Error::new("Type3 fonts nested too deeply"));
+        }
+        content::check_resources(
+            self.doc,
+            resources.unwrap_or(&*self.resources),
+            &procedure.ops,
+        )?;
+        // q
+        self.save()?;
+        let depth = self.stack.len();
+        let text_clip = std::mem::take(&mut self.text_clip);
+        let uncolored = self.uncolored;
+        self.text = None;
+        self.state.ctm = ctm;
+        self.uncolored |= procedure.kind == GlyphKind::Uncolored;
+        self.type3_depth += 1;
+        let own = resources.map(|resources| {
+            (
+                std::mem::replace(&mut self.resources, Cow::Owned(resources.clone())),
+                std::mem::take(&mut self.fonts),
+            )
+        });
+        let drawn = procedure.ops.iter().try_for_each(|op| self.dispatch(op));
+        if let Some((resources, fonts)) = own {
+            self.resources = resources;
+            self.fonts = fonts;
+        }
+        self.type3_depth -= 1;
+        self.uncolored = uncolored;
+        // Q, whatever the procedure left on the stack
+        self.stack.truncate(depth);
+        let saved = self.stack.pop().expect("the state saved before the glyph");
+        self.state = saved.graphics;
+        self.text = saved.text;
+        self.text_clip = text_clip;
+        self.path.clear();
+        self.user_path.clear();
+        self.pending_clip = None;
+        self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
+        drawn
+    }
+
     fn show_glyph(&mut self, font: &Font, cid: u16, word_space: bool) -> Result<()> {
+        if let Some(type3) = font.type3() {
+            return self.show_type3_glyph(font, type3, cid, word_space);
+        }
         let size = self.state.font_size;
         let scale = Matrix::new([
             size.checked_mul(self.state.h_scale)?,
@@ -1002,7 +1106,12 @@ impl Renderer<'_> {
             Object::Ref(r) => return Err(Error::new("an XObject is not a stream").at_object(r.num)),
             _ => None,
         };
-        let placed = match num.and_then(|n| self.pictures.cached(n)) {
+        // In a `d1` glyph, an image is read to see whether it is a
+        // stencil mask (docs/adr/0075).
+        let cached = num
+            .filter(|_| !self.uncolored)
+            .and_then(|n| self.pictures.cached(n));
+        let placed = match cached {
             Some(picture) => self.place(&picture),
             None => self.load_xobject(num, &entry),
         };
@@ -1025,6 +1134,12 @@ impl Renderer<'_> {
             .and_then(Object::as_name)
         {
             Some(b"Image") => {
+                // A `d1` glyph draws only stencil masks (docs/adr/0075).
+                if self.uncolored
+                    && self.doc.get(&stream.dict, "ImageMask")? != Some(Object::Bool(true))
+                {
+                    return Ok(());
+                }
                 if self.marking.collecting()
                     && let Some((feature, width, height)) =
                         picture::image_fallback(self.doc, &stream, &self.resources)?
@@ -1380,6 +1495,26 @@ impl Renderer<'_> {
     }
 
     fn op(&mut self, op: &Operator) -> Result<()> {
+        // A `d1` glyph is painted in the color of the text: its color
+        // operators are skipped (docs/adr/0075).
+        if self.uncolored
+            && matches!(
+                op,
+                Operator::FillCmyk(_)
+                    | Operator::StrokeCmyk(_)
+                    | Operator::FillGray(_)
+                    | Operator::StrokeGray(_)
+                    | Operator::FillRgb(_)
+                    | Operator::StrokeRgb(_)
+                    | Operator::FillSpace(_)
+                    | Operator::StrokeSpace(_)
+                    | Operator::FillComponents(_)
+                    | Operator::StrokeComponents(_)
+                    | Operator::FillColor(_)
+            )
+        {
+            return Ok(());
+        }
         match op {
             Operator::Save => self.save()?,
             Operator::Restore => {
@@ -1824,6 +1959,8 @@ fn interpret_ops<'c>(
         fonts: BTreeMap::new(),
         color_spaces: BTreeMap::new(),
         form_depth: 0,
+        type3_depth: 0,
+        uncolored: false,
     };
     renderer.stack.clear();
     renderer.path.clear();

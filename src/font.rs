@@ -1,10 +1,12 @@
-//! Type 0, simple TrueType and Type 1 fonts, and their glyph outlines.
+//! Type 0, simple TrueType and Type 1 fonts, and their glyph outlines;
+//! Type3 fonts and their glyph procedures (docs/adr/0075).
 
 pub mod cff;
 mod cmap;
 mod encoding;
 pub mod truetype;
 mod type1;
+pub mod type3;
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -19,6 +21,7 @@ use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
 use truetype::{SimpleEncoding, TrueType, opentype_cff, opentype_truetype};
 use type1::Type1;
+use type3::Type3;
 
 /// A segment of a glyph's outline, in glyph units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +42,9 @@ enum Program {
         /// Pairs of big-endian GIDs indexed by CID. None is the identity map.
         cid_to_gid: Option<Vec<u8>>,
     },
+    /// The procedures of a Type3 font, which has no outlines
+    /// (docs/adr/0075).
+    Type3(Box<Type3>),
 }
 
 impl Program {
@@ -47,6 +53,7 @@ impl Program {
             Self::Cff(font) => font.glyph_count(),
             Self::Type1(font) => font.glyph_count(),
             Self::TrueType { font, .. } => font.glyph_count(),
+            Self::Type3(_) => 0,
         }
     }
 }
@@ -401,6 +408,7 @@ impl Font {
             Some(Object::Name(n)) if n == b"Type1" => {
                 return Self::load_simple(doc, &font, SimpleFontKind::Type1, programs);
             }
+            Some(Object::Name(n)) if n == b"Type3" => return Self::load_type3(doc, &font),
             Some(other) => return Err(unsupported("font Subtype", &other)),
             None => return Err(Error::new("a font without a Subtype")),
         }
@@ -689,6 +697,86 @@ impl Font {
             SimpleFontKind::TrueType => Self::truetype_encoding(doc, font, &descriptor)?,
             SimpleFontKind::Type1 => PdfSimpleEncoding::load(doc, font)?,
         };
+        let (first_char, widths) = Self::simple_widths(doc, font)?;
+        let default_width = Self::missing_width(doc, Some(&descriptor))?;
+        let (program, gids) = match kind {
+            SimpleFontKind::TrueType => {
+                let font = Self::truetype(doc, &descriptor, true, programs)?;
+                let gids = match encoding {
+                    Some(PdfSimpleEncoding::Named(encoding)) => font.simple_gids(encoding)?,
+                    Some(PdfSimpleEncoding::Dictionary(encoding)) => {
+                        font.simple_gids_with_names(&encoding.glyph_names())?
+                    }
+                    None => font.direct_gids()?,
+                };
+                (
+                    Program::TrueType {
+                        font,
+                        cid_to_gid: None,
+                    },
+                    gids,
+                )
+            }
+            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding, programs)?,
+        };
+        Self::simple(program, gids, first_char, widths, default_width)
+    }
+
+    /// A Type3 font: a simple font whose glyphs are procedures
+    /// (docs/adr/0075).
+    fn load_type3(doc: &Document, font: &Dict) -> Result<Self> {
+        let type3 = Type3::load(doc, font)?;
+        let (first_char, widths) = Self::simple_widths(doc, font)?;
+        let descriptor = doc.get_dict(font, "FontDescriptor")?;
+        let default_width = Self::missing_width(doc, descriptor.as_ref())?;
+        Self::simple(
+            Program::Type3(Box::new(type3)),
+            [0; 256],
+            first_char,
+            widths,
+            default_width,
+        )
+    }
+
+    /// `MissingWidth` of a font descriptor, or 0.
+    fn missing_width(doc: &Document, descriptor: Option<&Dict>) -> Result<Fixed> {
+        match descriptor.map(|d| doc.get(d, "MissingWidth")).transpose()? {
+            Some(Some(value)) => doc.number(&value),
+            _ => Ok(Fixed::ZERO),
+        }
+    }
+
+    /// A simple font of a program, the glyph IDs of its codes and its
+    /// widths.
+    fn simple(
+        program: Program,
+        gids: [u16; 256],
+        first_char: u8,
+        widths: Vec<Fixed>,
+        default_width: Fixed,
+    ) -> Result<Self> {
+        let glyphs = program.glyph_count();
+        Ok(Self {
+            glyph_matrix: Self::compute_glyph_matrix(&program),
+            program,
+            outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
+            interpretations: AtomicUsize::new(0),
+            vertical: false,
+            encoding: Encoding::Simple(Box::new(SimpleFont {
+                gids,
+                first_char,
+                widths,
+            })),
+            widths: Metrics::new(Vec::new()),
+            default_width,
+            vertical_metrics: Metrics::new(Vec::new()),
+            default_vertical: (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
+        })
+    }
+
+    /// `FirstChar` and `Widths` of a simple font, checked against
+    /// `LastChar`.
+    fn simple_widths(doc: &Document, font: &Dict) -> Result<(u8, Vec<Fixed>)> {
         let code = |key: &str| match doc.get(font, key)? {
             Some(Object::Int(n)) => {
                 u8::try_from(n).map_err(|_| Error::new(format!("{key} is not a byte code")))
@@ -712,51 +800,19 @@ impl Font {
                 )));
             }
         };
-        let default_width = match doc.get(&descriptor, "MissingWidth")? {
-            Some(value) => doc.number(&value)?,
-            None => Fixed::ZERO,
-        };
-        let (program, gids) = match kind {
-            SimpleFontKind::TrueType => {
-                let font = Self::truetype(doc, &descriptor, true, programs)?;
-                let gids = match encoding {
-                    Some(PdfSimpleEncoding::Named(encoding)) => font.simple_gids(encoding)?,
-                    Some(PdfSimpleEncoding::Dictionary(encoding)) => {
-                        font.simple_gids_with_names(&encoding.glyph_names())?
-                    }
-                    None => font.direct_gids()?,
-                };
-                (
-                    Program::TrueType {
-                        font,
-                        cid_to_gid: None,
-                    },
-                    gids,
-                )
-            }
-            SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding, programs)?,
-        };
-        let glyphs = program.glyph_count();
-        Ok(Self {
-            glyph_matrix: Self::compute_glyph_matrix(&program),
-            program,
-            outlines: (0..glyphs).map(|_| OnceLock::new()).collect(),
-            interpretations: AtomicUsize::new(0),
-            vertical: false,
-            encoding: Encoding::Simple(Box::new(SimpleFont {
-                gids,
-                first_char,
-                widths,
-            })),
-            widths: Metrics::new(Vec::new()),
-            default_width,
-            vertical_metrics: Metrics::new(Vec::new()),
-            default_vertical: (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
-        })
+        Ok((first_char, widths))
     }
 
     pub fn is_vertical(&self) -> bool {
         self.vertical
+    }
+
+    /// The procedures of a Type3 font (docs/adr/0075).
+    pub fn type3(&self) -> Option<&Type3> {
+        match &self.program {
+            Program::Type3(font) => Some(font),
+            _ => None,
+        }
     }
 
     /// Shows each complete character code from one PDF string.
@@ -799,6 +855,7 @@ impl Font {
                 .mapped_gid(cid)
                 .is_some_and(|gid| usize::from(gid) < cff.glyph_count())),
             Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
+            Program::Type3(_) => Err(Error::new("a Type3 font cannot use a CID")),
             Program::TrueType {
                 font,
                 cid_to_gid: None,
@@ -836,6 +893,7 @@ impl Font {
             Program::TrueType { font, .. } => {
                 Fixed::ONE.checked_div(Fixed::from_int(i64::from(font.units_per_em()))?)?
             }
+            Program::Type3(font) => return Ok(font.matrix()),
         };
         Ok(Matrix::new([
             s,
@@ -859,6 +917,7 @@ impl Font {
         match &self.program {
             Program::Cff(c) => c.gid(cid),
             Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
+            Program::Type3(_) => Err(Error::new("a Type3 font cannot use a CID")),
             Program::TrueType {
                 cid_to_gid: None, ..
             } => Ok(cid),
@@ -917,6 +976,7 @@ impl Font {
             Program::Cff(c) => return c.outline_into(gid, out),
             Program::Type1(font) => font.outline(gid)?,
             Program::TrueType { font, .. } => font.outline(gid)?,
+            Program::Type3(_) => return Err(Error::new("a Type3 glyph has no outline")),
         };
         out.extend(segments);
         Ok(())

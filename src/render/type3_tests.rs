@@ -99,10 +99,14 @@ fn adr0075_i2_a_d0_square_matches_the_square_drawn_directly() {
             rng.decimal(0, 1000),
             rng.decimal(0, 1000)
         );
-        let tm = format!("1 0 0 1 {} {}", rng.decimal(1000, 4000), rng.decimal(1000, 4000));
+        let tm = format!(
+            "1 0 0 1 {} {}",
+            rng.decimal(1000, 4000),
+            rng.decimal(1000, 4000)
+        );
         let glyph = one_glyph(
             &fm,
-            "0 0 0 0 d0 0 0 1 1 re f",
+            "0 0 d0 0 0 1 1 re f",
             &format!("{ctm} cm BT /T 1 Tf {tm} Tm (a) Tj ET"),
         )
         .unwrap();
@@ -120,7 +124,8 @@ fn adr0075_i2_the_boundary_square_of_a_thousandth_font_matrix() {
         "BT /T 1000 Tf 1 0 0 1 20 30 Tm (a) Tj ET",
     )
     .unwrap();
-    let direct = plain("q 1 0 0 1 20 30 cm 1000 0 0 1000 0 0 cm 0.001 0 0 0.001 0 0 cm 0 0 1 1 re f Q");
+    let direct =
+        plain("q 1 0 0 1 20 30 cm 1000 0 0 1000 0 0 cm 0.001 0 0 0.001 0 0 cm 0 0 1 1 re f Q");
     assert!(glyph == direct);
     assert_eq!(glyph.pixel(20, 69), [0; 3]);
     assert_eq!(glyph.pixel(21, 69), [255; 3]);
@@ -386,4 +391,34 @@ fn adr0075_i7_a_font_without_resources_uses_those_of_the_content() {
         ],
     );
     assert!(render_pdf(&data, 72).unwrap() == plain("20 30 5 5 re f"));
+}
+
+#[test]
+fn a_type3_procedure_is_parsed_once_per_glyph() {
+    // The codes 97 and 98 both name /a.
+    let data = pdf(
+        "/Font << /T 5 0 R >>",
+        "",
+        &[
+            type3_font("1 0 0 1 0 0", "/a 6 0 R", "").replace("[97 /a /b /c]", "[97 /a /a /c]"),
+            stream("", "10 0 d0 0 0 10 10 re f"),
+        ],
+    );
+    let doc = crate::pdf::Document::parse(&data).unwrap();
+    let cache = crate::font::FontCache::new();
+    let reference = crate::pdf::Ref {
+        num: 5,
+        generation: 0,
+    };
+    let font = cache
+        .get(&doc, &crate::pdf::Object::Ref(reference))
+        .unwrap();
+    let type3 = font.type3().unwrap();
+    let first = type3.procedure(&doc, 97).unwrap().unwrap();
+    let again = type3.procedure(&doc, 97).unwrap().unwrap();
+    let same_name = type3.procedure(&doc, 98).unwrap().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    assert!(std::sync::Arc::ptr_eq(&first, &same_name));
+    assert!(type3.procedure(&doc, 99).unwrap().is_none());
+    assert!(type3.procedure(&doc, 32).unwrap().is_none());
 }
