@@ -1,6 +1,6 @@
 # ADR 0069: CCITTFaxDecode の復号器
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
