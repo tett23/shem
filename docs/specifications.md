@@ -43,7 +43,7 @@ shem --help
 
 ### 静的コンテンツの代替表示
 
-`--on-unsupported mark` の対象は、最終フィルタが `CCITTFaxDecode`、`JBIG2Decode`、`JPXDecode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
+`--on-unsupported mark` の対象は、最終フィルタが `CCITTFaxDecode`、`JBIG2Decode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
 
 代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。画像では CTM で写した単位正方形を使う。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
 
@@ -374,13 +374,13 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 - 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
-- バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
+- バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。`JPXDecode` も最後の段に置け、辞書は [JPEG 2000](#jpeg-2000) の規則で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 色空間は、`DeviceGray`、`DeviceCMYK`、`ICCBased`（`N` が 1、3、4）と、それらを基にする `Indexed` とする。名前の `DeviceRGB` を含むほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は文字列で、長さが `(hival + 1) × 基の色空間の成分の数` でなければエラーにする。`hival` は 0 から 255 とする。
 - `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
 - `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`）か、すべての組を反転した配列 `[1 0 …]` だけを認め、反転なら 8 ビットにした後に `255 − v` とする。`Indexed` の反転と、ほかの配列は `unsupported Decode <配列>` のエラーにする。
 - 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、`ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引き、表のバイトを 8 ビットの成分として基の色空間で RGB にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。
-- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
+- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask`、`JPXDecode` は `unsupported Filter JPXDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
 
 ### JPEG
 
@@ -392,6 +392,24 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - 12 ビットの標本は、色の変換の後に `div_round(v × 255, 4095)` で 8 ビットにする。
 - 画像の辞書の `Width`、`Height`、`BitsPerComponent` が SOF と合わなければ `<キー> <辞書の値> of the image does not match the JPEG frame (<SOF の値>)`、色空間の成分の数が SOF と合わなければ `the color space of the image has <n> components but the JPEG frame <m>` のエラーにする。
 - 壊れた JPEG（途中で切れたもの、表のない符号など）は `corrupt JPEG data: <内容>` のエラーにする。Adobe の反転した CMYK の JPEG は、`Decode [1 0 1 0 1 0 1 0]` で反転してから CMYK の変換に入れる。
+
+### JPEG 2000
+
+`JPXDecode` の標本は、自前の JPEG 2000 の復号器で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。
+計算はすべて整数で行う。
+
+- 符号は、`jP  ` の箱で始まる JP2 のファイルと、`FF4F` で始まる生の符号の流れを読む。箱は、`jp2h` の中の `colr`、`pclr`、`cmap`、`cdef` と、符号の流れの `jp2c` を読み、ほかの箱は読み飛ばす。
+- 符号の流れは、ISO/IEC 15444-1 の第 1 部を読む。全ての進行の順（LRCP、RLCP、RPCL、PCRL、CPRL）と `POC`、タイル、区画（precinct）、コードブロックの分け方、コードブロックの形式（`BYPASS`、`RESET`、`TERMALL`、`VSC`、`PTERM`、`SEGMARK`）、`SOP` と `EPH`、`PPM` と `PPT`、最大のずらしの関心領域（`RGN`）を読む。復号するのは、最高の解像度と全ての質の層である。データが途中で切れたタイルは、そこまでのパケットで描く。
+- 算術符号の復号器（MQ-coder）は、JBIG2 と共有する作りにする（[ADR 0070](adr/0070-jbig2-decoder.md)）。
+- 可逆の 5/3 のウェーブレットは整数で行う。非可逆の 9/7 は、標本を Q16、持ち上げの定数を Q20 の固定小数点で行い、積は半分を足して切り捨てる。成分の変換は、可逆なら RCT、非可逆なら ICT（Q16 の固定小数点）とする。量子化は、なし、スカラーの導出、スカラーの明示を読む。
+- 成分の精度は 1〜16 ビットとし、17 ビット以上は `unsupported JPEG 2000 precision <p>` のエラーにする。符号付きの成分は、符号なしの成分と同じく `2^(p − 1)` を足して 0 から `2^p − 1` にする。精度 `p` の標本は `div_round(v × 255, 2^p − 1)` で 8 ビットにする。
+- `XRsiz`、`YRsiz` でサブサンプリングした成分は、画像の各標本の位置を覆う成分の標本（参照の格子の座標を `XRsiz` で割って切り捨てた番号）で広げる。
+- 画像の辞書に `ColorSpace` があれば、それを使い、`colr` の箱を使わない。`ColorSpace` が `Indexed` なら、`pclr` の箱も使わず、成分の値をそのまま番号にする。`ColorSpace` が無ければ、`colr` の箱の列挙の色空間（sRGB、灰色、sYCC、CMYK）か、埋め込んだ ICC のプロファイルの色空間（`GRAY`、`RGB `、`CMYK`）で色空間を決め、どちらも無ければ色の成分の数（1 と 2 は灰色、3 は RGB、4 は CMYK）で決める。sYCC は RGB に変換してから描く。`pclr` の箱は、`cmap` の箱に従ってパレットとして引く。
+- `cdef` の箱があれば、色の成分を関連の番号の順に並べ、関連が 0 の不透明度（種類 1 か 2）の成分を不透明度とする。色空間の成分の数より色の成分が少なければ `the color space of the image has <n> components but the JPEG 2000 image <m>` のエラーにする。多い分は使わない。
+- `SMaskInData` が 1 なら、不透明度の成分を画像と同じ大きさの `SMask` として描く。2 なら、さらに色の各成分を 8 ビットで `min(255, div_round(c × 255, α))`（`α` が 0 なら 0）に戻す。不透明度の成分が無ければ、`SMaskInData` を 0 として描く。`SMaskInData` が 0 でなく `SMask` もあれば `SMask with SMaskInData` のエラーにする。
+- `BitsPerComponent` と `Decode` は読み飛ばす。`ImageMask` が `true` なら `unsupported ImageMask with JPXDecode` のエラーにする。辞書の `Width`、`Height` が符号の流れの画像と合わなければ `<キー> <辞書の値> of the image does not match the JPEG 2000 image (<符号の値>)` のエラーにする。
+- 画像の幅と高さは 2^16 まで、タイルの数は 2^16 まで、コードブロックの数は区画（precinct）の数と合わせて 2^22 までとし、超えれば `JPEG 2000 image too large` のエラーにする。全ての成分の標本の数は 2^26 以下とし、超えれば標本を作る前に `image larger than 67108864 samples` のエラーにする。
+- 第 2 部以降の拡張（`CAP`、`CPF`、`FF70` から `FF7F` の標記、`COD` の多成分の変換と任意のウェーブレット、第 2 部の形式の値）は `unsupported JPEG 2000 extension` のエラーにする。壊れた符号は `corrupt JPEG 2000 data: <内容>` のエラーにする。
 
 ### 画像を描く
 
@@ -416,7 +434,7 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 ### 検査とキャッシュ
 
-- 画像の復号の誤り（壊れた Flate の標本、壊れた JPEG、大きさの不一致、範囲の外の番号）は、描く前の検査で見つける。通常描画の画像は最後まですべて復号する。[代替表示の対象](#静的コンテンツの代替表示)では未対応のコーデックより前の復号段を検査する。
+- 画像の復号の誤り（壊れた Flate の標本、壊れた JPEG と JPEG 2000、大きさの不一致、範囲の外の番号）は、描く前の検査で見つける。通常描画の画像は最後まですべて復号する。[代替表示の対象](#静的コンテンツの代替表示)では未対応のコーデックより前の復号段を検査する。
 - 復号した画像は、`Session` の中で、オブジェクトの番号ごとに一度だけ作って共有する。
   共有の大きさは、標本（`SMask` の標本を含む）と標本の不透明度の表（[ADR 0061](adr/0061-interpolate-image-colors-weighted-by-opacity.md)）のバイトで 2^28 バイトまでとし、超える画像は置くたびに復号する。
   共有するかどうかで、出力は変わらない。

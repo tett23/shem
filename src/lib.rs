@@ -16,6 +16,8 @@ pub mod flate;
 pub mod font;
 pub mod image;
 pub mod jpeg;
+pub mod jpx;
+pub mod mq;
 pub mod parallel;
 pub mod pdf;
 pub mod picture;

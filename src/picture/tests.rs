@@ -5,10 +5,11 @@ use super::*;
 use crate::fixed::Fixed;
 
 mod adr0061;
+mod adr0071;
 
 #[test]
 fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
-    use crate::error::UnsupportedFeature::{CcittFax, Jbig2, Jpx};
+    use crate::error::UnsupportedFeature::{CcittFax, Jbig2};
     use crate::pdf::parse_object_bytes;
 
     let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n45\n%%EOF\n";
@@ -26,10 +27,8 @@ fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
     let resource = Dict::new();
     let fallback = |metadata, data| image_fallback(&doc, &stream(metadata, data), &resource);
     let mono = "/ColorSpace /DeviceGray /BitsPerComponent 1";
-    assert_eq!(
-        fallback("/Filter /JPXDecode", b"x").unwrap(),
-        Some((Jpx, 8, 8))
-    );
+    // JPXDecode is decoded, not marked (docs/adr/0071).
+    assert_eq!(fallback("/Filter /JPXDecode", b"x").unwrap(), None);
     let fax = format!(
         "{mono} /Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null << /Columns 8 /Rows 8 >>]"
     );
@@ -38,17 +37,17 @@ fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
     let jbig = format!("{mono} /Filter /JBIG2Decode");
     assert_eq!(fallback(&jbig, b"x").unwrap(), Some((Jbig2, 8, 8)));
     assert_eq!(
-        fallback("/Filter [/JPXDecode /ASCIIHexDecode]", b"x").unwrap(),
+        fallback("/Filter [/JBIG2Decode /ASCIIHexDecode]", b"x").unwrap(),
         None
     );
     for invalid in [
         "/Filter /JBIG2Decode /ColorSpace /DeviceGray /BitsPerComponent 8",
-        "/Filter /JPXDecode /Width -1",
-        "/Filter /JPXDecode /ColorSpace 99 0 R",
+        "/Filter /JBIG2Decode /ImageMask true /Width -1",
+        "/Filter /JBIG2Decode /BitsPerComponent 1 /ColorSpace 99 0 R",
         "/Filter 99 0 R /ColorSpace /DeviceGray /BitsPerComponent 8",
-        "/Filter /JPXDecode /SMask 99 0 R",
-        "/Filter /JPXDecode /Width 999999999",
-        "/Filter /JPXDecode /DecodeParms << /Columns 4 >>",
+        "/Filter /JBIG2Decode /ImageMask true /SMask 99 0 R",
+        "/Filter /JBIG2Decode /ImageMask true /Width 999999999",
+        "/Filter /JBIG2Decode /ImageMask true /DecodeParms << /Columns 4 >>",
         "/Filter /CCITTFaxDecode /ColorSpace /DeviceGray /BitsPerComponent 1 /DecodeParms << /Columns -1 >>",
         "/Filter /CCITTFaxDecode /ColorSpace /DeviceGray /BitsPerComponent 1 /DecodeParms << /Columns 8193 /Rows 8193 >>",
     ] {

@@ -26,7 +26,7 @@ fn fixture(content: &str, image: &str, shading: &str, form: &str) -> Vec<u8> {
     )
 }
 
-const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode";
+const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode";
 const MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 2 /Decode [0 20 0 20 0 1 0 1 0 1]";
 
 fn mark(pdf: &[u8]) -> Result<(Canvas, Vec<String>)> {

@@ -15,6 +15,7 @@ enum Kind {
     Lzw,
     Flate,
     Dct,
+    Jpx,
 }
 
 impl Kind {
@@ -26,6 +27,7 @@ impl Kind {
             Self::Lzw => "LZWDecode",
             Self::Flate => "FlateDecode",
             Self::Dct => "DCTDecode",
+            Self::Jpx => "JPXDecode",
         }
     }
 }
@@ -82,6 +84,7 @@ impl Filters {
                     Some(b"LZWDecode") => Kind::Lzw,
                     Some(b"FlateDecode") => Kind::Flate,
                     Some(b"DCTDecode") if image && i + 1 == names.len() => Kind::Dct,
+                    Some(b"JPXDecode") if image && i + 1 == names.len() => Kind::Jpx,
                     _ => return Err(unsupported("Filter", &name)),
                 };
                 let param = dictionaries.get(i).map(&mut resolve).transpose()?;
@@ -153,6 +156,11 @@ impl Filters {
         self.0.last().is_some_and(|stage| stage.kind == Kind::Dct)
     }
 
+    /// Whether the last filter is `JPXDecode` (docs/adr/0071).
+    pub(crate) fn is_jpx(&self) -> bool {
+        self.0.last().is_some_and(|stage| stage.kind == Kind::Jpx)
+    }
+
     pub(crate) fn bytes<'a>(
         &self,
         stream: &'a Stream,
@@ -196,7 +204,6 @@ pub(crate) fn image_fallback(
     let feature = match mark::value(doc, last)?.as_name() {
         Some(b"CCITTFaxDecode") => UnsupportedFeature::CcittFax,
         Some(b"JBIG2Decode") => UnsupportedFeature::Jbig2,
-        Some(b"JPXDecode") => UnsupportedFeature::Jpx,
         _ => return Ok(None),
     };
     let params = match mark::get(doc, dict, "DecodeParms")? {
@@ -297,7 +304,7 @@ impl Filters {
     ) -> Result<Cow<'a, [u8]>> {
         let mut data = Cow::Borrowed(data);
         for (i, stage) in self.0.iter().enumerate() {
-            if stage.kind == Kind::Dct {
+            if matches!(stage.kind, Kind::Dct | Kind::Jpx) {
                 break;
             }
             let limit = if i + 1 == self.0.len() {
@@ -522,7 +529,9 @@ impl Filter {
             Kind::RunLength => run_length(data, encoded_limit),
             Kind::Lzw => lzw(data, encoded_limit, self.early),
             Kind::Flate => flate::inflate_zlib(data, encoded_limit),
-            Kind::Dct => unreachable!("JPEG is decoded by the image reader"),
+            Kind::Dct | Kind::Jpx => {
+                unreachable!("JPEG and JPEG 2000 are decoded by the image reader")
+            }
         }?;
         self.predictor.invert(decoded, limit)
     }
