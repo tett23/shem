@@ -506,3 +506,6 @@ mod tests;
 
 #[cfg(test)]
 mod adr0065_tests;
+
+#[cfg(test)]
+mod adr0066_tests;
