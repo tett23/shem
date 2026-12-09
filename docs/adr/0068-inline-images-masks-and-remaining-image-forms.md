@@ -1,6 +1,6 @@
 # ADR 0068: インライン画像、マスク、残りの画像の形
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

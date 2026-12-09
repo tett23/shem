@@ -1,6 +1,6 @@
 # ADR 0077: 埋め込まないフォントの ToUnicode による代替と、複雑な文字の整形
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

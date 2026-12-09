@@ -1,6 +1,6 @@
 # ADR 0064: グラフィックス状態の辞書と、装置に依存する指定
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

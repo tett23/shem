@@ -1,6 +1,6 @@
 # ADR 0076: 保存済みの注釈の外観
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

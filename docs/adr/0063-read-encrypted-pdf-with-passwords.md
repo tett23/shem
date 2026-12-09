@@ -1,6 +1,6 @@
 # ADR 0063: 暗号化した PDF をパスワードで読む
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

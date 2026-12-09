@@ -1,6 +1,6 @@
 # ADR 0066: ICC のプロファイルによる色の変換とレンダリングインテント
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

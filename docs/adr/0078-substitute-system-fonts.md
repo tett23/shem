@@ -1,6 +1,6 @@
 # ADR 0078: 同梱しないフォントをシステムフォントで代替する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

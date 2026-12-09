@@ -1,6 +1,6 @@
 # ADR 0070: JBIG2Decode の復号器
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

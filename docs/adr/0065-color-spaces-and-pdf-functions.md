@@ -1,6 +1,6 @@
 # ADR 0065: 色空間と PDF の関数
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
