@@ -180,7 +180,7 @@ trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンド�
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
 - `sc` と `SC` は 1 個から 4 個の数を、`scn` と `SCN` は 1 個から 32 個の数を取る（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`CS` は名前 1 を取る。
-- `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
+- `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。ただし、タグが `OC` で属性が名前の `BDC` の区間は、[オプショナルコンテンツ](#オプショナルコンテンツ)として、見えなければ塗らない（[ADR 0074](adr/0074-optional-content.md)）。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
 - テキストオブジェクトの中では `cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - テキストオブジェクトの中の `q` と `Q` は、有効な版が PDF 2.0 以降のときに使える。両方のテキスト行列をグラフィックス状態とともに保存し、同じテキストオブジェクトの中で復元する（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `W` と `W*` の直後には、パスを終える演算子だけを置ける。ほかの演算子は `<演算子> after W` のエラーにする。
@@ -450,13 +450,14 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - `BBox` のない Form は `a form without a BBox`、6 個の数でない `Matrix` は `malformed Matrix <値>` のエラーにする。
 - Form の中では、`Do` で画像と Form を置ける。入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form は `forms nested deeper than 8` のエラーにする。自身を置く Form も、このエラーで止まる。
 - Form の文字はページと同じ演算子で描く。文字には Form の `Matrix` と `BBox` のクリップを適用する。呼び出し前に選んだフォントと文字の状態を受け継ぎ、Form 内の `Tf` の名前は Form に適用される資源から引く。`Do` から戻るときは、呼び出し元のフォント、文字の状態、クリップを復元する（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
-- `Group`、`Ref`、`OC` を持つ Form は `unsupported <キー> <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。
+- `OC` を持つ Form は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、内容を解釈して検査し、塗らない（[ADR 0074](adr/0074-optional-content.md)）。
+- `Group`、`Ref` を持つ Form は `unsupported <キー> <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。
 - Form の内容のエラーは、`offset` に Form の内容の中のバイトの位置を示す。
 - `BBox` の切り抜きは、ほかの切り抜きと同じく、塗りの覆いで縁をアンチエイリアスする。面積が 0 の `BBox` の Form は何も描かない。
 
 ### 画像の XObject
 
-- 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
+- 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`OC` は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、画像を復号して検査し、`Do` で描かない（[ADR 0074](adr/0074-optional-content.md)）。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
 - バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。`JPXDecode` も最後の段に置け、辞書は [JPEG 2000](#jpeg-2000) の規則で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 色空間は、[色](#色) の節の色空間のどれでもよい（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`Pattern` とほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は、[色](#色) の節と同じ規則で読む。`hival` は 0 から 255 とする。
@@ -523,6 +524,28 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
   共有の大きさは、標本（`SMask` の標本を含む）と標本の不透明度の表（[ADR 0061](adr/0061-interpolate-image-colors-weighted-by-opacity.md)）のバイトで 2^28 バイトまでとし、超える画像は置くたびに復号する。
   共有するかどうかで、出力は変わらない。
   `render_page` と `check_page` は、一つのページの中だけで共有する。
+
+## オプショナルコンテンツ
+
+オプショナルコンテンツ（レイヤー）は、文書の既定の設定で見えない区間、Form、画像の画素を捨てる（[ADR 0074](adr/0074-optional-content.md)）。
+見えるかどうかは、カタログの `OCProperties` の `D`（既定の設定）で決める。
+`OCProperties` を持たない PDF は、オプショナルコンテンツの無い PDF と同じに描く。
+`OCProperties` は、それを要る区間、Form、画像に初めて出会ったときに一度だけ読み、その誤りはそこでエラーにする。
+
+- OCG の状態は、次の順に決める。後の段は前の段を上書きする。
+  1. `OCProperties` の `OCGs` の全ての OCG に、`BaseState`（`ON`、`OFF`、`Unchanged`。既定と `Unchanged` は `ON`）を当てる。
+  2. `ON` の配列の OCG を見せ、次に `OFF` の配列の OCG を隠す。
+  3. `AS` の配列のうち、`Event` が `View` で `Category` に `View` を含む項目の OCG に、その OCG の `Usage` の `View` の `ViewState`（`ON` か `OFF`）を当てる。`Print` と `Export` の項目、`Zoom` の範疇は使わない。
+- `Configs`、`RBGroups`、`Intent`、`Order`、`Locked` は使わない。`OCProperties` の状態に無い OCG は見える。
+- OCG は、間接参照で同じかどうかを見分ける。直接の辞書の OCG は見える。
+- `OCMD` は、`VE` があれば、その論理式（`And`、`Or`、`Not`）の値で決める。`VE` の配列の入れ子は 16 段までとし、17 段目は `optional content expression nested too deeply` のエラーにする。`VE` が無ければ、`OCGs`（一つの OCG か配列）の状態を `P`（`AllOn`、`AnyOn`、`AnyOff`、`AllOff`。既定は `AnyOn`）で合わせる。`OCGs` が空なら見える。
+- `Type` が `OCG` でも `OCMD` でもない値は `malformed OC <値>`、決まりの外の `BaseState`、`ViewState`、`P`、`VE` は `malformed <キー> <値>` のエラーにする。null は見えるものとする。
+- `BDC /OC /名前` は、資源の `Properties` から名前の OCG か `OCMD` を引く。名前が無ければ `no property list /<名前> in the resources` のエラーにする。属性が辞書の `BDC /OC` は、ほかのマーク付き区間と同じに扱う。
+- 見えない区間では、対応する `EMC` まで、画素を塗る結果だけを捨てる。グラフィックス状態の演算子（`q`、`Q`、`cm`、色、`gs` など）は実行し、クリップ（`W n` など）は当てる。文字の演算子は、文字の行列と送りを更新し、グリフを塗らない。文字のクリップ（`Tr` 4〜7）にもグリフを足さない。区間の画素は、塗る演算子を `n` に、文字を `Tr 3` に置き換えた区間と同じになる。
+- 見えない区間の中の区間、Form、画像は、それ自身の状態によらず見えない。見えない Form の中も同じである。
+- 隠した内容も、見えるときと同じく読んで検査し、同じエラーにする。`Properties` の名前と `OC` の値は、見えない区間の中でも引いて検査する。
+- [代替表示](#静的コンテンツの代替表示)は、見えない内容には描かない。
+- 注釈の `OC` は、まだ読まない。
 
 ## 動的な注釈
 

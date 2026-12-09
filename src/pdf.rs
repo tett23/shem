@@ -12,10 +12,11 @@ mod rebuild;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
+use crate::optional::OptionalContent;
 use lexer::{Lexer, Token, parse_object};
 use xref::{Entry, Failure, ObjectStream, Xref};
 
@@ -160,6 +161,9 @@ pub struct Document {
     security: Option<encrypt::Security>,
     /// The warnings of reading the document (docs/adr/0062).
     warnings: Vec<String>,
+    /// The states of the optional content groups, read at their first use
+    /// (docs/adr/0074).
+    optional: OnceLock<Result<OptionalContent>>,
 }
 
 fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
@@ -226,6 +230,7 @@ impl Document {
             object_streams: Mutex::new(BTreeMap::new()),
             security: None,
             warnings: Vec::new(),
+            optional: OnceLock::new(),
         };
         // A rebuilt table opens the encryption while it is rebuilt
         // (docs/adr/0079).
@@ -496,6 +501,18 @@ impl Document {
 
     pub fn trailer(&self) -> &Dict {
         &self.trailer
+    }
+
+    /// The states of the optional content groups under the default
+    /// configuration of the catalog's `OCProperties` (docs/adr/0074).
+    pub fn optional_content(&self) -> Result<&OptionalContent> {
+        self.optional
+            .get_or_init(|| {
+                self.catalog()
+                    .and_then(|catalog| OptionalContent::read(self, &catalog))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn catalog(&self) -> Result<Dict> {

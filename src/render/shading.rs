@@ -188,7 +188,7 @@ impl Renderer<'_> {
                 gradient.geometry.relative(inverse.center(x, y)?)?;
             }
         }
-        if !self.paint {
+        if !self.paints() {
             return Ok(());
         }
         let clip = self.state.clip.map(|i| self.clips.get(i));

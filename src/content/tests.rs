@@ -527,6 +527,7 @@ fn show(ops: &[Op]) -> String {
         Do(n) => format!("Do({})", name(n)),
         Shade(n) => format!("sh({})", name(n)),
         BeginMarked => "BDC".into(),
+        BeginOptional(n) => format!("BDC(/OC,{})", name(n)),
         EndMarked => "EMC".into(),
         MarkPoint => "MP".into(),
         BeginCompat => "BX".into(),
@@ -644,6 +645,8 @@ const CASES_OF_OPERANDS: &[(&str, &str)] = &[
     ("/P (x) BDC EMC", "error: offset 7: wrong operands of BDC"),
     ("/P <01> BDC EMC", "error: offset 8: wrong operands of BDC"),
     ("/P << /MCID 1 >> BDC EMC", "BDC EMC"),
+    ("/OC /oc1 BDC EMC", "BDC(/OC,/oc1) EMC"),
+    ("/OC << /Type /OCMD >> BDC EMC", "BDC EMC"),
     ("/P << /MCID 2147483648 >> BDC EMC", "BDC EMC"),
     (
         "/P << /MCID 9223372036854775808 >> BDC EMC",

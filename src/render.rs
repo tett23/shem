@@ -353,6 +353,12 @@ struct Renderer<'a> {
     form_bytes: usize,
     // Whether pixels are drawn; without it, the page is only interpreted.
     paint: bool,
+    // How many marked-content sections are open, and the depth at which
+    // the outermost hidden section of optional content opened, or that of
+    // a hidden form or image; within it, nothing is painted, but the
+    // state, the clips and the text positions change (docs/adr/0074).
+    marked_depth: usize,
+    hidden_from: Option<usize>,
     // The buffers that the glyphs, the strokes and the fills of the page
     // reuse (docs/adr/0013).
     glyph: Path,
@@ -436,10 +442,64 @@ impl Renderer<'_> {
         self.fill_with(path, FillRule::NonZero, rgb);
     }
 
+    /// Whether pixels are painted: the page is rendered, and the content
+    /// is not hidden as optional content (docs/adr/0074).
+    fn paints(&self) -> bool {
+        self.paint && self.hidden_from.is_none()
+    }
+
+    /// Whether the content of an `OC` value is visible (docs/adr/0074).
+    fn optional_visible(&self, oc: &Object) -> Result<bool> {
+        self.doc.optional_content()?.visible(self.doc, oc)
+    }
+
+    /// `BDC /OC /name`: opens a section, hidden if the OCG or the OCMD of
+    /// `name` in the resources' `Properties` is not visible
+    /// (docs/adr/0074). The entry is read in a hidden section as well.
+    fn begin_optional(&mut self, name: &[u8]) -> Result<()> {
+        let properties = self
+            .doc
+            .get_dict(&self.resources, "Properties")?
+            .unwrap_or_default();
+        let entry = properties.get(name).ok_or_else(|| {
+            Error::new(format!(
+                "no property list {} in the resources",
+                content::keyword_name(name)
+            ))
+        })?;
+        let visible = self.optional_visible(entry)?;
+        if !visible && self.hidden_from.is_none() {
+            self.hidden_from = Some(self.marked_depth);
+        }
+        self.marked_depth += 1;
+        Ok(())
+    }
+
+    /// `EMC`: closes a section, and ends the hiding that it began.
+    fn end_marked(&mut self) {
+        self.marked_depth = self.marked_depth.saturating_sub(1);
+        if self.hidden_from == Some(self.marked_depth) {
+            self.hidden_from = None;
+        }
+    }
+
+    /// Runs `f` with the content hidden if `visible` is false, as for a
+    /// form or an image whose `OC` is not visible (docs/adr/0074).
+    fn within_optional<T>(&mut self, visible: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = (self.marked_depth, self.hidden_from);
+        if !visible && self.hidden_from.is_none() {
+            self.hidden_from = Some(self.marked_depth);
+        }
+        let result = f(self);
+        (self.marked_depth, self.hidden_from) = saved;
+        result
+    }
+
     /// Fills a path under a rule with a color, within the clip if there is
-    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065).
+    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065), nor
+    /// does hidden optional content (docs/adr/0074).
     fn fill_with(&mut self, path: &Path, rule: FillRule, rgb: Option<[u8; 3]>) {
-        let Some(rgb) = rgb.filter(|_| self.paint) else {
+        let Some(rgb) = rgb.filter(|_| self.paints()) else {
             return;
         };
         match self.state.clip {
@@ -544,7 +604,7 @@ impl Renderer<'_> {
             if path.points().iter().any(|&(x, y)| beyond(x) || beyond(y)) {
                 return Err(Error::new("stroke outside the range of coordinates"));
             }
-            if self.paint {
+            if self.paints() {
                 let style = Stroke {
                     half,
                     cap: self.state.cap,
@@ -661,7 +721,7 @@ impl Renderer<'_> {
                 outline.close();
                 Ok(())
             });
-            if mapped.is_ok() && self.paint {
+            if mapped.is_ok() && self.paints() {
                 let rgb = self.state.stroke;
                 self.fill(&outline, rgb);
             }
@@ -702,7 +762,7 @@ impl Renderer<'_> {
             &mut outline,
             map,
         );
-        if result.is_ok() && self.paint {
+        if result.is_ok() && self.paints() {
             self.fill(&outline, self.state.stroke);
         }
         self.outline = outline;
@@ -991,7 +1051,7 @@ impl Renderer<'_> {
         let fill = base_mode == 0 || base_mode == 2;
         let stroke = base_mode == 1 || base_mode == 2;
         let affine = stroke && self.builds_user_path()?;
-        let draw_outline = clipping || stroke && !affine || self.paint && fill;
+        let draw_outline = clipping || stroke && !affine || self.paints() && fill;
         let frame = if stroke {
             self.curve_frame()
         } else {
@@ -1069,7 +1129,7 @@ impl Renderer<'_> {
                 )?;
             }
 
-            if clipping {
+            if clipping && self.hidden_from.is_none() {
                 self.text_clip.append(&path);
             }
             if fill {
@@ -1177,7 +1237,12 @@ impl Renderer<'_> {
                     && let Some((feature, width, height)) =
                         picture::image_fallback(self.doc, &stream, &self.resources)?
                 {
-                    return self.mark_image(feature, num, width, height);
+                    let visible = match stream.dict.get(b"OC".as_slice()) {
+                        Some(oc) => self.optional_visible(oc)?,
+                        None => true,
+                    };
+                    return self
+                        .within_optional(visible, |r| r.mark_image(feature, num, width, height));
                 }
                 let doc = self.doc;
                 let picture = match num {
@@ -1279,8 +1344,13 @@ impl Renderer<'_> {
 
     /// Draws a decoded image: the unit square of image space under the
     /// CTM (ISO 32000-1 8.9.4), filled with the interpolated samples
-    /// (docs/adr/0027). A singular CTM draws nothing.
+    /// (docs/adr/0027). A singular CTM draws nothing, nor does an image
+    /// whose `OC` is not visible (docs/adr/0074).
     fn place(&mut self, picture: &Picture) -> Result<()> {
+        let visible = match &picture.optional {
+            Some(oc) => self.optional_visible(oc)?,
+            None => true,
+        };
         let corners = self.quad_of([Fixed::ZERO, Fixed::ZERO, Fixed::ONE, Fixed::ONE])?;
         if signed_area(&corners) == 0 {
             return Ok(());
@@ -1290,7 +1360,7 @@ impl Renderer<'_> {
         else {
             return Ok(());
         };
-        if !self.paint {
+        if !self.paints() || !visible {
             return Ok(());
         }
         let quad = std::mem::take(&mut self.quad);
@@ -1312,7 +1382,7 @@ impl Renderer<'_> {
     /// docs/adr/0027).
     fn form(&mut self, stream: &Stream, number: Option<u32>) -> Result<()> {
         let dict = &stream.dict;
-        ["Group", "Ref", "OC"]
+        ["Group", "Ref"]
             .iter()
             .try_for_each(|key| match dict.get(key.as_bytes()) {
                 Some(v) => Err(Error::new(format!("unsupported {key} {}", v.describe()))),
@@ -1367,6 +1437,12 @@ impl Renderer<'_> {
         let mut ops = Vec::new();
         content::parse_into_for_version(&content, &mut ops, self.doc.version())?;
         content::check_resources(self.doc, &resources, &ops)?;
+        // A form whose OC is not visible is interpreted without painting
+        // (docs/adr/0074).
+        let visible = match dict.get(b"OC".as_slice()) {
+            Some(oc) => self.optional_visible(oc)?,
+            None => true,
+        };
         // q
         self.save()?;
         let depth = self.stack.len();
@@ -1380,7 +1456,8 @@ impl Renderer<'_> {
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = ops.iter().try_for_each(|op| self.dispatch(op));
+            let drawn =
+                self.within_optional(visible, |r| ops.iter().try_for_each(|op| r.dispatch(op)));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
@@ -1703,11 +1780,10 @@ impl Renderer<'_> {
             Operator::StrokeColor(c) => {
                 self.state.stroke = self.state.stroke_space.scn("SCN", c.as_slice())?;
             }
-            Operator::BeginMarked
-            | Operator::EndMarked
-            | Operator::MarkPoint
-            | Operator::BeginCompat
-            | Operator::EndCompat => {}
+            Operator::BeginMarked => self.marked_depth += 1,
+            Operator::BeginOptional(name) => self.begin_optional(name)?,
+            Operator::EndMarked => self.end_marked(),
+            Operator::MarkPoint | Operator::BeginCompat | Operator::EndCompat => {}
             Operator::BeginText => self.text = Some(TextMatrices::new(Matrix::IDENTITY)),
             Operator::EndText => self.finish_text()?,
             Operator::Font(name, size) => {
@@ -1968,6 +2044,8 @@ fn interpret_ops<'c>(
         height,
         frame: Frame::around(width, height, 0),
         paint,
+        marked_depth: 0,
+        hidden_from: None,
         glyph: std::mem::take(&mut ws.glyph),
         outline: std::mem::take(&mut ws.outline),
         scratch: std::mem::take(&mut ws.scratch),
@@ -2359,6 +2437,9 @@ mod fallback_tests;
 
 #[cfg(test)]
 mod color_space_tests;
+
+#[cfg(test)]
+mod optional_tests;
 
 #[cfg(test)]
 mod type3_tests;
