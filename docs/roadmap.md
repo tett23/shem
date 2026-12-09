@@ -26,7 +26,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - **CI の 300 秒予算（実装済み、受けいれの確かめ待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用してプルリクエストの必須チェックを短縮する実装は入っている。
   実装の後の試行が 20 件たまり、第 95 百分位が 300 秒以下であることの確かめを待っている（[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、`ImageMask`、`Mask`、`Matte`、透明のグループ、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode` である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、`ImageMask`、`Mask`、`Matte`、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode` である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
@@ -44,7 +44,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 - **追加のフォント資源**：埋め込まない `Symbol` と `ZapfDingbats` の代替（[ADR 0078](adr/0078-substitute-system-fonts.md)）を扱う。
 - 内容のストリーム：インライン画像
 - Type 3 フォント：`d1` のグリフの手続きの中のステンシルマスクを、塗りの色で描く（ステンシルマスクの実装の後）。
-- 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState` の透明の項目
 - 画像：`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
 
 ## 目視検査の項目
@@ -60,6 +59,7 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **差分の画像**：Golem の fixture の一字を変えた PDF を作って前と後を描き、`shem diff` のディレクトリの比較の差分の画像で、変わった字の場所がすぐにわかること（[ADR 0010](adr/0010-diff-images.md)）。
 - **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
+- **透明**：16 種類のブレンドモードと、isolated と knockout の 4 つの組のグループを並べた PDF を手で作り、shem と PDFKit で描いて並べる。色と重なりが PDFKit と合うこと（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md) の A2）。ページの直下の `Normal` でないブレンドモードと、CMYK のグループの合成は、違ってよい。
 
 ## 未決事項
 

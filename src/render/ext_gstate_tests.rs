@@ -202,7 +202,7 @@ fn message(entries: &str, content: &str) -> String {
 }
 
 #[test]
-fn adr0064_i5_missing_names_and_transparency_are_errors() {
+fn adr0064_i5_missing_names_and_malformed_transparency_are_errors() {
     assert_eq!(message("/LW 1", "/GS9 gs"), "no ExtGState GS9");
     assert_eq!(
         render_pdf(&page_pdf("0 0 20 20", "", "/GS1 gs", &[]), 72)
@@ -210,26 +210,23 @@ fn adr0064_i5_missing_names_and_transparency_are_errors() {
             .message(),
         "no ExtGState GS1"
     );
+    // The transparency entries are read since docs/adr/0073; values of
+    // the wrong types are errors.
     let cases = [
-        ("/ca 0.5", "unsupported ExtGState ca 0.5"),
-        ("/CA 0", "unsupported ExtGState CA 0"),
-        ("/BM /Multiply", "unsupported ExtGState BM Multiply"),
-        (
-            "/BM [/Multiply /Normal]",
-            "unsupported ExtGState BM [Multiply Normal]",
-        ),
-        (
-            "/SMask << /S /Luminosity >>",
-            "unsupported ExtGState SMask <<...>>",
-        ),
-        ("/AIS true", "unsupported ExtGState AIS true"),
-        ("/TK false", "unsupported ExtGState TK false"),
+        ("/ca /Half", "malformed ExtGState ca"),
+        ("/CA (0)", "malformed ExtGState CA"),
+        ("/BM 3", "malformed ExtGState BM"),
+        ("/SMask /Other", "malformed ExtGState SMask"),
+        ("/SMask << /S /Other >>", "unsupported SMask S Other"),
+        ("/SMask << /S /Alpha >>", "an SMask without a form G"),
+        ("/AIS 1", "malformed ExtGState AIS"),
+        ("/TK 0", "malformed ExtGState TK"),
     ];
     for (entries, expected) in cases {
         assert_eq!(message(entries, "/GS1 gs"), expected, "{entries}");
     }
     // The error is at the keyword gs.
-    let e = with_gs("/ca 0.5", "1 w /GS1 gs").unwrap_err();
+    let e = with_gs("/ca /Half", "1 w /GS1 gs").unwrap_err();
     assert_eq!(e.offset(), Some(9));
 }
 

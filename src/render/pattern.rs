@@ -476,7 +476,7 @@ impl Renderer<'_> {
                 (m.x0, m.y0, m.x0 + m.width, m.y0 + m.height)
             });
             let mut painted = vec![false; mask.as_ref().map_or(0, |m| m.alpha.len())];
-            let canvas = &mut self.canvas;
+            let (canvas, capture) = (&mut self.canvas, &mut self.capture);
             shading.paint(
                 fill.device,
                 (self.width, self.height),
@@ -487,7 +487,7 @@ impl Renderer<'_> {
                     let a = mask.get(x, y);
                     painted[(y - mask.y0) * mask.width + (x - mask.x0)] = true;
                     if a > 0 {
-                        canvas.paint_pixel(x, y, a, rgb);
+                        crate::raster::paint_on(canvas, capture.as_mut(), x, y, a, rgb);
                     }
                 },
             )?;
@@ -495,7 +495,14 @@ impl Renderer<'_> {
                 for (i, (&a, &done)) in mask.alpha.iter().zip(&painted).enumerate() {
                     if a > 0 && !done {
                         let (x, y) = (mask.x0 + i % mask.width, mask.y0 + i / mask.width);
-                        self.canvas.paint_pixel(x, y, a, rgb);
+                        crate::raster::paint_on(
+                            &mut self.canvas,
+                            self.capture.as_mut(),
+                            x,
+                            y,
+                            a,
+                            rgb,
+                        );
                     }
                 }
             }
@@ -605,8 +612,7 @@ impl Renderer<'_> {
                         }
                         let cell =
                             self.cell_pixel(&mut source, tiling, fill, &lattice, (cx, cy))?;
-                        let i = (y * self.width + x) * 3;
-                        composite(&mut self.canvas.pixels[i..i + 3], &cell, a);
+                        self.lay_pixel(x, y, &cell, a);
                     }
                 }
             }
@@ -629,8 +635,31 @@ impl Renderer<'_> {
                     continue;
                 }
                 let cell = &image.pixels[(y - y0) as usize * image.width + (x - x0) as usize];
-                let i = (y as usize * self.width + x as usize) * 3;
+                self.lay_pixel(x as usize, y as usize, cell, a);
+            }
+        }
+    }
+
+    /// Composites a pixel of a cell over the canvas with coverage `a`, or
+    /// paints it on the capture of the object as a color and an opacity:
+    /// the largest opacity of its channels, and the color over black
+    /// divided by it (docs/adr/0073).
+    fn lay_pixel(&mut self, x: usize, y: usize, cell: &[u8; 6], a: u8) {
+        match &mut self.capture {
+            None => {
+                let i = (y * self.width + x) * 3;
                 composite(&mut self.canvas.pixels[i..i + 3], cell, a);
+            }
+            Some(capture) => {
+                let alpha = cell[3].max(cell[4]).max(cell[5]);
+                if alpha == 0 {
+                    return;
+                }
+                let rgb = [0, 1, 2].map(|k| {
+                    let c = u32::from(cell[k]) * 255;
+                    ((c + u32::from(alpha) / 2) / u32::from(alpha)).min(255) as u8
+                });
+                capture.paint_pixel(&mut self.canvas, x, y, mul_alpha(a, alpha), rgb);
             }
         }
     }
@@ -772,6 +801,8 @@ impl Renderer<'_> {
         }
         let saved = Isolated {
             canvas: std::mem::replace(&mut self.canvas, canvas.unwrap_or_default()),
+            capture: self.capture.take(),
+            transparency: std::mem::take(&mut self.transparency),
             width: std::mem::replace(&mut self.width, width),
             height: std::mem::replace(&mut self.height, height),
             frame: std::mem::replace(
@@ -805,7 +836,10 @@ impl Renderer<'_> {
             self.run_ops(&ops)
         })();
         self.pattern_depth -= 1;
+        self.flush_pending();
         let canvas = std::mem::replace(&mut self.canvas, saved.canvas);
+        self.capture = saved.capture;
+        self.transparency = saved.transparency;
         self.width = saved.width;
         self.height = saved.height;
         self.frame = saved.frame;
@@ -833,6 +867,8 @@ impl Renderer<'_> {
 /// The parts of the renderer that the content of a cell replaces.
 struct Isolated<'a> {
     canvas: Canvas,
+    capture: Option<crate::raster::Capture>,
+    transparency: super::group::Context,
     width: usize,
     height: usize,
     frame: crate::raster::Frame,
