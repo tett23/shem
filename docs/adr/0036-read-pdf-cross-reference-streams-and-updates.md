@@ -1,6 +1,6 @@
 # ADR 0036: xref ストリーム、オブジェクトストリーム、増分更新を読む
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0063-read-encrypted-pdf-with-passwords.md"],"part":"`Encrypt` はエラーにする"}]
 
 ## 文脈
 
