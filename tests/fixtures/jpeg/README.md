@@ -34,8 +34,13 @@ optimized, `-dct int`.
 | `ycbcr-adobe.jpg` | SOF0, 8-bit | 3, 2×2 1×1 1×1 | APP14 transform 1, no JFIF | |
 | `rgb-adobe.jpg` | SOF0, 8-bit | 3, 1×1 | APP14 transform 0 | no colour transform; component ids `R`, `G`, `B` |
 | `sequential-noninterleaved.jpg` | SOF0, 8-bit | 3, 1×1 | JFIF | three scans of one component each (`cjpeg -scans`) |
-| `arithmetic.jpg` | SOF9 | 3 | JFIF | `cjpeg -arithmetic`: must be refused |
-| `lossless.jpg` | SOF3 | 3 | APP14 | `cjpeg -lossless 1`: must be refused |
+| `arithmetic.jpg` | SOF9 | 3, 2×2 1×1 1×1 | JFIF | `cjpeg -arithmetic` (docs/adr/0068) |
+| `arithmetic-restart.jpg` | SOF9 | 3, 2×2 1×1 1×1 | JFIF, DRI | `cjpeg -arithmetic -restart 1` (docs/adr/0068) |
+| `arithmetic-progressive.jpg` | SOF10 | 3, 2×2 1×1 1×1 | JFIF | `cjpeg -arithmetic -progressive` (docs/adr/0068) |
+| `arithmetic-huffman.jpg` | SOF0 | 3, 2×2 1×1 1×1 | JFIF | `jpegtran` of `arithmetic.jpg`: the same coefficients in Huffman coding |
+| `lossless.jpg` | SOF3, 8-bit | 3 | APP14 | `cjpeg -lossless 1`; its samples are those of `baseline-444.pnm` |
+| `lossless-16bit-gray-p1.jpg` … `-p7.jpg` | SOF3, 16-bit | 1 | | `cjpeg -precision 16 -lossless <1 to 7>` of `gray16.pgm` (docs/adr/0068) |
+| `lossless-16bit-rgb-p6.jpg` | SOF3, 16-bit | 3 | APP14 | `cjpeg -precision 16 -lossless 6 -restart 1` of `rgb16.ppm` |
 | `idct-8bit.jpg` | SOF0, 8-bit | 1 | JFIF | 48 × 8: six blocks of chosen coefficients, quantization table of ones (`coefs.c`) |
 | `idct-12bit.jpg` | SOF1, 12-bit | 1 | JFIF | the same for 12 bits |
 | `photo.jpg` | SOF0, 8-bit | 3, 2×2 1×1 1×1 | JFIF, APP1, APP13, DRI 1 | Golem's `figures/images/photo.jpg` (2 × 3 pixels) |
@@ -89,6 +94,13 @@ describes them so that they can be written again):
   (`JDCT_ISLOW`, fancy upsampling, block smoothing) and
   `jpeg_read_scanlines`, writing the `.raw` format above.
 
+`gray16.pgm` and `rgb16.ppm` are 19 × 13 sources of 16-bit samples, which
+a throwaway script wrote: the sample `k` (0 for gray, 1 to 3 for RGB) of
+`(x, y)` is `(x × 3001 + y × 2203 + k × 13001 + 7 r) mod 65536`, with `r`
+the next value `(s >> 16) & 0x7fff` of the generator above seeded 42, the
+gray samples first. The lossless files decode with `djpeg` to the bytes
+of their sources.
+
 The cjpeg files, from `djpeg -pnm baseline-444.jpg`:
 
 ```sh
@@ -96,4 +108,9 @@ printf '0;\n1;\n2;\n' > scans.txt
 cjpeg -quality 75 -sample 1x1 -scans scans.txt -outfile sequential-noninterleaved.jpg in.ppm
 cjpeg -quality 75 -arithmetic -outfile arithmetic.jpg in.ppm
 cjpeg -lossless 1 -outfile lossless.jpg in.ppm
+cjpeg -quality 75 -arithmetic -sample 2x2 -restart 1 -outfile arithmetic-restart.jpg in.ppm
+cjpeg -quality 75 -arithmetic -progressive -outfile arithmetic-progressive.jpg in.ppm
+jpegtran -outfile arithmetic-huffman.jpg arithmetic.jpg
+cjpeg -precision 16 -lossless <p> -outfile lossless-16bit-gray-p<p>.jpg gray16.pgm
+cjpeg -precision 16 -lossless 6 -restart 1 -outfile lossless-16bit-rgb-p6.jpg rgb16.ppm
 ```

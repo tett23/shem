@@ -26,7 +26,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - **CI の 300 秒予算（実装済み、受けいれの確かめ待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用してプルリクエストの必須チェックを短縮する実装は入っている。
   実装の後の試行が 20 件たまり、第 95 百分位が 300 秒以下であることの確かめを待っている（[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、`ImageMask`、`Mask`、`Matte`、JPEG の算術符号とロスレスと階層の符号化、`JPXDecode` である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、JPEG の算術符号の可逆（SOF11）と階層の符号化である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
@@ -41,9 +41,7 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- 内容のストリーム：インライン画像
-- Type 3 フォント：`d1` のグリフの手続きの中のステンシルマスクを、塗りの色で描く（ステンシルマスクの実装の後）。
-- 画像：`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
+- 画像：JPEG の算術符号の可逆（SOF11）。[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md) で読むと決めたが、確かめに使える符号化器が無い（libjpeg-turbo 3.2.0 の `cjpeg -lossless -arithmetic` は `arithmetic coding is not implemented` で止まる）ため、まだ入れていない。
 
 ## 目視検査の項目
 
@@ -59,6 +57,7 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **システムフォントによる代替**：macOS の既定の場所で、埋め込まない `Symbol` と `ZapfDingbats` の PDF を描き、警告で `/System/Library/Fonts/Symbol.ttf` と `ZapfDingbats.ttf` を選ぶことを確かめる。Linux で `fonts-noto-core` などを入れた環境の既定の場所で、Tamil の文字を描けることを確かめる（[ADR 0078](adr/0078-substitute-system-fonts.md) の `A2`、`A3`）。
 - **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
+- **Type3 のビットマップのフォント**：`dvipdfmx` か `pdftex` で、ビットマップのフォント（PK）を使った PDF を作り、shem と PDFKit で描いて並べる。字の形と位置が PDFKit と合うこと（[ADR 0075](adr/0075-type3-fonts.md) の A2）。
 - **透明**：16 種類のブレンドモードと、isolated と knockout の 4 つの組のグループを並べた PDF を手で作り、shem と PDFKit で描いて並べる。色と重なりが PDFKit と合うこと（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md) の A2）。ページの直下の `Normal` でないブレンドモードと、CMYK のグループの合成は、違ってよい。
 - **注釈の外観**：Preview でテキストの注釈、スタンプ、図形を付け、フォームに記入した PDF を手で作り、shem と PDFKit で描いて並べる。保存済みの外観の位置、大きさ、向き、重なりの順が PDFKit と合うこと（[ADR 0076](adr/0076-stored-annotation-appearances.md) の A2）。`NoZoom` と `NoRotate` の注釈と、外観を持たない注釈は、違ってよい。
 

@@ -13,7 +13,7 @@
 use crate::clip::{Clip, mul_alpha};
 use crate::color::{ColorSpace, Device, Rendering};
 use crate::error::{Error, Result};
-use crate::fixed::{Fixed, Matrix};
+use crate::fixed::{Fixed, Matrix, div_round};
 use crate::function::interpolate;
 use crate::jpeg;
 use crate::pdf::filter::Filters;
@@ -42,6 +42,9 @@ pub struct Picture {
     /// The `OC` entry of the image, whose visibility `Do` decides
     /// (docs/adr/0074).
     pub optional: Option<Object>,
+    /// Whether the image is a stencil mask, whose mask is painted in the
+    /// fill color and which has no samples of its own (docs/adr/0068).
+    pub stencil: bool,
 }
 
 /// The opacity of an `SMask`: `width × height` bytes, row by row from
@@ -68,6 +71,20 @@ impl Picture {
             mask,
             opacity,
             optional: None,
+            stencil: false,
+        }
+    }
+
+    /// The picture of a stencil mask (docs/adr/0068).
+    pub fn stencil(mask: Mask) -> Picture {
+        Picture {
+            width: mask.width,
+            height: mask.height,
+            rgb: Vec::new(),
+            mask: Some(mask),
+            opacity: None,
+            optional: None,
+            stencil: true,
         }
     }
 
@@ -153,83 +170,159 @@ fn positive(doc: &Document, dict: &Dict, key: &str) -> Result<usize> {
     }
 }
 
-/// Whether the `Decode` array inverts the samples: `None` or the default
-/// array `[0 1 …]` (`[0 hival]` for `Indexed`) is `false`, `[1 0 …]` is
-/// `true`, and any other array is an error (docs/adr/0027).
-fn inverted(doc: &Document, dict: &Dict, space: &Space) -> Result<bool> {
+/// The `Decode` array of an image as the pairs `[Dmin Dmax]` of its
+/// components, or `None` without one (docs/adr/0068).
+fn decode_pairs(doc: &Document, dict: &Dict, n: usize) -> Result<Option<Vec<[Fixed; 2]>>> {
     let Some(decode) = doc.get(dict, "Decode")? else {
-        return Ok(false);
+        return Ok(None);
     };
     let values = match &decode {
-        Object::Array(a) => a
+        Object::Array(a) if a.len() == 2 * n => a
             .iter()
             .map(|v| doc.number(v))
             .collect::<Result<Vec<_>>>()?,
         _ => return Err(unsupported("Decode", &decode)),
     };
-    let n = space.components();
-    let top = match space {
-        Space::Indexed { hival, .. } => crate::fixed::Fixed::from_int(i64::from(*hival))?,
-        _ => crate::fixed::Fixed::ONE,
-    };
-    let pairs = || values.chunks(2);
-    if values.len() != 2 * n {
-        return Err(unsupported("Decode", &decode));
-    }
-    // Another space takes the ranges of its components (docs/adr/0065).
-    if let Space::Other(other) = space {
-        if pairs()
-            .zip(other.ranges())
-            .all(|(p, [lo, hi])| p[0] == lo && p[1] == hi)
-        {
-            return Ok(false);
-        }
-        return Err(unsupported("Decode", &decode));
-    }
-    if pairs().all(|p| p[0] == crate::fixed::Fixed::ZERO && p[1] == top) {
-        return Ok(false);
-    }
-    if matches!(space, Space::Device(_))
-        && pairs().all(|p| p[0] == crate::fixed::Fixed::ONE && p[1] == crate::fixed::Fixed::ZERO)
-    {
-        return Ok(true);
-    }
-    Err(unsupported("Decode", &decode))
+    Ok(Some(values.chunks(2).map(|p| [p[0], p[1]]).collect()))
 }
 
-/// The keys of the dictionary of an image, and the mask they are read in:
-/// the image, its `SMask`, or both (docs/adr/0027).
+/// What the `Decode` array does to the samples of a space
+/// (docs/adr/0068): nothing (the default array), the affine map of each
+/// 8-bit component of a device space, the map of an index, or the ranges
+/// that the 8-bit components of another space map to.
+enum Decoding {
+    Identity,
+    Device(Vec<[Fixed; 2]>),
+    Index { pair: [Fixed; 2], max: i128 },
+    Ranges(Vec<[Fixed; 2]>),
+}
+
+impl Decoding {
+    fn new(pairs: Option<Vec<[Fixed; 2]>>, space: &Space, bits: u32) -> Decoding {
+        let max = (1i64 << bits) - 1;
+        match (pairs, space) {
+            (None, Space::Other(other)) => Decoding::Ranges(other.ranges()),
+            (None, _) => Decoding::Identity,
+            (Some(pairs), Space::Device(_)) => {
+                if pairs.iter().all(|&p| p == [Fixed::ZERO, Fixed::ONE]) {
+                    Decoding::Identity
+                } else {
+                    Decoding::Device(pairs)
+                }
+            }
+            (Some(pairs), Space::Indexed { hival, .. }) => {
+                let top = |v: i64| Fixed::from_raw(v << 32);
+                // `[0 hival]` keeps the indices as docs/adr/0027 did.
+                if pairs[0] == [Fixed::ZERO, top(i64::from(*hival))]
+                    || pairs[0] == [Fixed::ZERO, top(max)]
+                {
+                    Decoding::Identity
+                } else {
+                    Decoding::Index {
+                        pair: pairs[0],
+                        max: i128::from(max),
+                    }
+                }
+            }
+            (Some(pairs), Space::Other(_)) => Decoding::Ranges(pairs),
+        }
+    }
+
+    /// The 8-bit component `c` of a device space after the map:
+    /// `Dmin × 255 + c × (Dmax − Dmin)`, rounded to the nearest (ties to
+    /// even) and kept within 0 to 255.
+    fn device(&self, k: usize, c: u8) -> u8 {
+        match self {
+            Decoding::Device(pairs) => {
+                let [lo, hi] = pairs[k];
+                let n =
+                    255 * i128::from(lo.raw()) + i128::from(c) * i128::from(hi.raw() - lo.raw());
+                div_round(n, 1 << 32).clamp(0, 255) as u8
+            }
+            _ => c,
+        }
+    }
+
+    /// The index of a sample `v`: `Dmin + v × (Dmax − Dmin) / (2^b − 1)`,
+    /// rounded to the nearest (ties to even).
+    fn index(&self, v: u32) -> i128 {
+        match self {
+            Decoding::Index {
+                pair: [lo, hi],
+                max,
+            } => div_round(
+                i128::from(lo.raw()) * max + i128::from(v) * i128::from(hi.raw() - lo.raw()),
+                max << 32,
+            ),
+            _ => i128::from(v),
+        }
+    }
+
+    /// The range `[lo hi]` that the 8-bit components map to, for `Matte`.
+    fn range(&self, k: usize) -> [Fixed; 2] {
+        match self {
+            Decoding::Ranges(ranges) => ranges[k],
+            _ => [Fixed::ZERO, Fixed::ONE],
+        }
+    }
+}
+
+/// The keys of the dictionary of an image, and the kinds of dictionaries
+/// they are read in: an image, an `SMask`, or a stencil mask (an image
+/// whose `ImageMask` is true, or the stream of a `Mask`) (docs/adr/0027,
+/// docs/adr/0068). The entries of [`SKIPPED`] are read nowhere.
 const IMAGE: u8 = 1;
 const SMASK: u8 = 2;
-const KEYS: [(&[u8], u8); 13] = [
-    (b"Type", IMAGE | SMASK),
-    (b"Subtype", IMAGE | SMASK),
-    (b"Width", IMAGE | SMASK),
-    (b"Height", IMAGE | SMASK),
-    (b"BitsPerComponent", IMAGE | SMASK),
+const STENCIL: u8 = 4;
+const KEYS: [(&[u8], u8); 18] = [
+    (b"Type", IMAGE | SMASK | STENCIL),
+    (b"Subtype", IMAGE | SMASK | STENCIL),
+    (b"Width", IMAGE | SMASK | STENCIL),
+    (b"Height", IMAGE | SMASK | STENCIL),
+    (b"BitsPerComponent", IMAGE | SMASK | STENCIL),
     (b"ColorSpace", IMAGE | SMASK),
-    (b"Filter", IMAGE | SMASK),
-    (b"Decode", IMAGE | SMASK),
-    (b"Length", IMAGE | SMASK),
-    (b"DecodeParms", IMAGE | SMASK),
+    (b"Filter", IMAGE | SMASK | STENCIL),
+    (b"Decode", IMAGE | SMASK | STENCIL),
+    (b"Length", IMAGE | SMASK | STENCIL),
+    (b"DecodeParms", IMAGE | SMASK | STENCIL),
+    (b"Interpolate", IMAGE | SMASK | STENCIL),
     (b"SMask", IMAGE),
-    (b"Intent", IMAGE),
-    (b"OC", IMAGE),
+    (b"Mask", IMAGE),
+    (b"SMaskInData", IMAGE),
+    (b"Intent", IMAGE | STENCIL),
+    (b"OC", IMAGE | STENCIL),
+    (b"ImageMask", STENCIL),
+    (b"Matte", SMASK),
 ];
 
-/// Checks the keys of an image or an SMask: `ImageMask` and
-/// `Interpolate` may be false, and any other key not in [`KEYS`] is an
-/// error (`Mask`, `Matte` and the rest).
+/// The entries of an image that are skipped (docs/adr/0068).
+const SKIPPED: [&[u8]; 10] = [
+    b"Alternates",
+    b"Name",
+    b"StructParent",
+    b"ID",
+    b"OPI",
+    b"Metadata",
+    b"OC",
+    b"Measure",
+    b"PtData",
+    b"AF",
+];
+
+/// Checks the keys of an image, an SMask or a stencil mask: those of
+/// [`KEYS`] for the kind and of [`SKIPPED`], `ImageMask` false in an
+/// image, and no other.
 fn check_keys(dict: &Dict, kind: u8) -> Result<()> {
     dict.iter().try_for_each(|(k, v)| {
+        let k = k.as_slice();
         if KEYS
             .iter()
-            .any(|(key, kinds)| *key == k.as_slice() && kinds & kind != 0)
+            .any(|(key, kinds)| *key == k && kinds & kind != 0)
+            || SKIPPED.contains(&k)
         {
             return Ok(());
         }
-        if kind == IMAGE && (k == b"ImageMask" || k == b"Interpolate") && *v == Object::Bool(false)
-        {
+        if kind == IMAGE && k == b"ImageMask" && *v == Object::Bool(false) {
             return Ok(());
         }
         Err(unsupported(&String::from_utf8_lossy(k), v))
@@ -381,10 +474,20 @@ pub(crate) struct Colors<'s> {
 
 impl<'s> Colors<'s> {
     pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering) -> Colors<'s> {
+        Colors::with_ranges(space, rendering, space.ranges())
+    }
+
+    /// The colors of 8-bit components mapped to `ranges`, those of the
+    /// `Decode` of an image (docs/adr/0068).
+    pub(crate) fn with_ranges(
+        space: &'s ColorSpace,
+        rendering: Rendering,
+        ranges: Vec<[Fixed; 2]>,
+    ) -> Colors<'s> {
         Colors {
             space,
             rendering,
-            ranges: space.ranges(),
+            ranges,
             table: HashMap::new(),
         }
     }
@@ -435,10 +538,18 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
 }
 
 /// Reads and decodes an image XObject under the rendering of the graphics
-/// state (docs/adr/0027, docs/adr/0066).
+/// state (docs/adr/0027, docs/adr/0066): a stencil mask, or an image with
+/// its `SMask`, its `Mask` or its `Matte` (docs/adr/0068).
 pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Result<Picture> {
     let dict = &stream.dict;
     let rendering = image_rendering(doc, dict, rendering)?;
+    if doc.get(dict, "ImageMask")? == Some(Object::Bool(true)) {
+        let mask = stencil(doc, stream, |o| doc.resolve(o))?;
+        return Ok(Picture {
+            optional: dict.get(b"OC".as_slice()).cloned(),
+            ..Picture::stencil(mask)
+        });
+    }
     if jpx::uses_jpx(doc, dict) {
         return jpx::load(doc, stream, rendering);
     }
@@ -451,80 +562,110 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
     let (width, height) = dimensions(doc, dict, n)?;
     let filters = Filters::from_dict(dict, |o| doc.resolve(o), true)?;
     let dct = filters.is_jpeg();
-    let allowed: &[i64] = match (&space, dct) {
-        (_, true) => &[8, 12],
-        (Space::Indexed { .. }, false) => &[1, 2, 4, 8],
-        (_, false) => &[1, 2, 4, 8, 16],
+    let allowed: &[i64] = if dct {
+        &[2, 4, 8, 12, 16]
+    } else {
+        &[1, 2, 4, 8, 16]
     };
     let bits = bits_per_component(doc, dict, allowed)?;
-    let invert = inverted(doc, dict, &space)?;
     let samples = samples(&filters, stream, width, height, n, bits)?;
+    // The bits of a raw sample: those of the dictionary, or 8 for the
+    // samples of a JPEG after its colour transform.
+    let raw_bits = match &samples {
+        Samples::Packed { bits, .. } => *bits,
+        Samples::Jpeg(_) => 8,
+    };
+    let decoding = Decoding::new(decode_pairs(doc, dict, n)?, &space, raw_bits);
+    let row_bytes = (width * n * raw_bits as usize).div_ceil(8);
+    let raw = |i: usize, k: usize| match &samples {
+        Samples::Jpeg(data) => u32::from(data[i * n + k]),
+        Samples::Packed { data, bits } => {
+            let (y, x) = (i / width, i % width);
+            packed(&data[y * row_bytes..], x * n + k, *bits)
+        }
+    };
+    // The SMask wins over a Mask (ISO 32000-2 8.9.6.1).
+    let (soft, matte) = match soft_mask(doc, dict)? {
+        Some((mask, matte)) => (Some(mask), matte),
+        None => (None, None),
+    };
+    let mask = match soft {
+        Some(mask) => Some(mask),
+        None => match image_mask(doc, dict, n)? {
+            Some(MaskEntry::Stencil(mask)) => Some(mask),
+            Some(MaskEntry::Key(ranges)) => Some(key_mask(&ranges, width, height, n, raw)),
+            None => None,
+        },
+    };
+    // The opacity of each sample, for the colors of `Matte`.
+    let matte = match (matte, &mask) {
+        (Some(matte), Some(mask)) => {
+            if matte.len() != n {
+                return Err(Error::new(format!(
+                    "Matte of {} components for an image of {n}",
+                    matte.len()
+                )));
+            }
+            if matches!(space, Space::Indexed { .. }) {
+                return Err(Error::new("unsupported Matte of an Indexed image"));
+            }
+            let alpha = if (mask.width, mask.height) == (width, height) {
+                mask.alpha.clone()
+            } else {
+                opacity_at_centers(mask, width, height)
+            };
+            Some((matte, alpha))
+        }
+        _ => None,
+    };
     let mut rgb = vec![0u8; width * height * 3];
     let mut comps = [0u8; crate::content::MAX_COMPONENTS];
     // The colors of the samples of another space, computed once each.
+    let ranges: Vec<[Fixed; 2]> = (0..n).map(|k| decoding.range(k)).collect();
     let mut colors = match &space {
-        Space::Other(other) => Some(Colors::new(other, rendering)),
+        Space::Other(other) => Some(Colors::with_ranges(other, rendering, ranges)),
         _ => None,
     };
-    let mut convert =
-        |comps: &mut [u8; crate::content::MAX_COMPONENTS], out: &mut [u8]| -> Result<()> {
+    rgb.as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .try_for_each(|(i, out)| {
             let color = match &space {
-                Space::Device(d) => {
-                    if invert {
-                        comps.iter_mut().for_each(|c| *c = 255 - *c);
-                    }
-                    d.rgb8(&comps[..n])
-                }
                 Space::Indexed { hival, palette } => {
-                    let index = usize::from(comps[0]);
-                    if index > usize::from(*hival) {
+                    let index = decoding.index(raw(i, 0));
+                    if !(0..=i128::from(*hival)).contains(&index) {
                         return Err(Error::new(format!(
                             "index {index} out of range of an Indexed color space of hival {hival}"
                         )));
                     }
-                    palette[index]
+                    palette[index as usize]
                 }
-                Space::Other(_) => colors
-                    .as_mut()
-                    .expect("the colors of another space")
-                    .get(&comps[..n])?,
+                _ => {
+                    (0..n).for_each(|k| {
+                        let c = match &samples {
+                            Samples::Jpeg(_) => raw(i, k) as u8,
+                            Samples::Packed { bits, .. } => eight_bits(raw(i, k), *bits),
+                        };
+                        comps[k] = decoding.device(k, c);
+                    });
+                    if let Some((matte, alpha)) = &matte {
+                        (0..n).for_each(|k| {
+                            comps[k] = unmatte(comps[k], alpha[i], matte[k], decoding.range(k));
+                        });
+                    }
+                    match &space {
+                        Space::Device(d) => d.rgb8(&comps[..n]),
+                        _ => colors
+                            .as_mut()
+                            .expect("the colors of another space")
+                            .get(&comps[..n])?,
+                    }
+                }
             };
             out.copy_from_slice(&color);
             Ok(())
-        };
-    match &samples {
-        Samples::Jpeg(data) => data
-            .chunks_exact(n)
-            .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
-            .try_for_each(|(pixel, out)| {
-                comps[..n].copy_from_slice(pixel);
-                convert(&mut comps, out)
-            })?,
-        Samples::Packed { data, bits } => {
-            let row_bytes = (width * n * *bits as usize).div_ceil(8);
-            let indexed = matches!(space, Space::Indexed { .. });
-            data.chunks_exact(row_bytes)
-                .zip(rgb.chunks_exact_mut(width * 3))
-                .try_for_each(|(row, out)| {
-                    out.as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .enumerate()
-                        .try_for_each(|(x, out)| {
-                            (0..n).for_each(|k| {
-                                let v = packed(row, x * n + k, *bits);
-                                comps[k] = if indexed {
-                                    v as u8
-                                } else {
-                                    eight_bits(v, *bits)
-                                };
-                            });
-                            convert(&mut comps, out)
-                        })
-                })?;
-        }
-    }
-    let mask = soft_mask(doc, dict)?;
+        })?;
     // A space whose colorants are all None paints nothing (docs/adr/0065).
     let mask = if visible {
         mask
@@ -541,8 +682,92 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
     })
 }
 
-/// The `SMask` of an image, if it has one.
-fn soft_mask(doc: &Document, dict: &Dict) -> Result<Option<Mask>> {
+/// The color of a component `c` (8 bits of the range `[lo hi]`) of a
+/// sample whose color was premultiplied over the `Matte` component `m`
+/// with the opacity `alpha`: `m + (c − m) / α`, rounded to the nearest
+/// (ties to even) within 0 to 255, and `m` where α is 0 (ISO 32000-2
+/// 11.6.5.3, docs/adr/0068).
+fn unmatte(c: u8, alpha: u8, m: Fixed, [lo, hi]: [Fixed; 2]) -> u8 {
+    let d = i128::from(hi.raw()) - i128::from(lo.raw());
+    if d == 0 {
+        return c;
+    }
+    // m as 8 bits of the range: M / d.
+    let m = 255 * (i128::from(m.raw()) - i128::from(lo.raw()));
+    let a = i128::from(alpha);
+    let (num, den) = if a == 0 {
+        (m, d)
+    } else {
+        (m * a + (i128::from(c) * d - m) * 255, d * a)
+    };
+    div_round(num, den).clamp(0, 255) as u8
+}
+
+/// The `Mask` of an image: a stencil mask, or the ranges of a color key
+/// (docs/adr/0068).
+enum MaskEntry {
+    Stencil(Mask),
+    Key(Vec<[i64; 2]>),
+}
+
+/// Reads the `Mask` of an image of `n` components, if it has one.
+fn image_mask(doc: &Document, dict: &Dict, n: usize) -> Result<Option<MaskEntry>> {
+    let Some(obj) = dict.get(b"Mask".as_slice()) else {
+        return Ok(None);
+    };
+    let num = match obj {
+        Object::Ref(r) => Some(r.num),
+        _ => None,
+    };
+    match doc.resolve(obj)? {
+        Object::Stream(s) => stencil(doc, &s, |o| doc.resolve(o))
+            .map(|m| Some(MaskEntry::Stencil(m)))
+            .map_err(|e| num.map_or(e.clone(), |n| e.at_object(n))),
+        Object::Array(a) if a.len() == 2 * n => {
+            let values = a
+                .iter()
+                .map(|v| {
+                    doc.resolve(v)?
+                        .as_int()
+                        .ok_or_else(|| unsupported("Mask", v))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Some(MaskEntry::Key(
+                values.chunks(2).map(|p| [p[0], p[1]]).collect(),
+            )))
+        }
+        other => Err(unsupported("Mask", &other)),
+    }
+}
+
+/// The opacity of a color key mask: 0 for the samples whose components
+/// are all within their ranges, ends included, before `Decode`, and 255
+/// for the others (docs/adr/0068).
+fn key_mask(
+    ranges: &[[i64; 2]],
+    width: usize,
+    height: usize,
+    n: usize,
+    raw: impl Fn(usize, usize) -> u32,
+) -> Mask {
+    let alpha = (0..width * height)
+        .map(|i| {
+            let keyed = (0..n).all(|k| {
+                let [lo, hi] = ranges[k];
+                (lo..=hi).contains(&i64::from(raw(i, k)))
+            });
+            if keyed { 0 } else { 255 }
+        })
+        .collect();
+    Mask {
+        width,
+        height,
+        alpha,
+    }
+}
+
+/// The `SMask` of an image, if it has one, with its `Matte`.
+fn soft_mask(doc: &Document, dict: &Dict) -> Result<Option<(Mask, Option<Vec<Fixed>>)>> {
     let Some(obj) = dict.get(b"SMask".as_slice()) else {
         return Ok(None);
     };
@@ -559,9 +784,10 @@ fn soft_mask(doc: &Document, dict: &Dict) -> Result<Option<Mask>> {
     ))
 }
 
-/// Reads an 8-bit DeviceGray `SMask` using the byte filters.
-/// The mask may have its own size (docs/adr/0027).
-fn load_mask(doc: &Document, stream: &Stream) -> Result<Mask> {
+/// Reads a DeviceGray `SMask` of 1, 2, 4, 8 or 16 bits using the byte
+/// filters, with its `Decode` and its `Matte`. The mask may have its own
+/// size (docs/adr/0027, docs/adr/0068).
+fn load_mask(doc: &Document, stream: &Stream) -> Result<(Mask, Option<Vec<Fixed>>)> {
     load_mask_with(doc, stream, |v| doc.resolve(v))
 }
 
@@ -569,7 +795,7 @@ fn load_mask_with(
     doc: &Document,
     stream: &Stream,
     resolve_filter: impl FnMut(&Object) -> Result<Object>,
-) -> Result<Mask> {
+) -> Result<(Mask, Option<Vec<Fixed>>)> {
     let dict = &stream.dict;
     check_keys(dict, SMASK)?;
     if let Some(sub) = doc.get(dict, "Subtype")?
@@ -587,10 +813,21 @@ fn load_mask_with(
         )));
     }
     let (width, height) = dimensions(doc, dict, 1)?;
-    let bits = bits_per_component(doc, dict, &[8])?;
-    if inverted(doc, dict, &Space::Device(Device::Gray))? {
-        return Err(Error::new("unsupported Decode [1 0] of an SMask"));
-    }
+    let bits = bits_per_component(doc, dict, &[1, 2, 4, 8, 16])?;
+    let decoding = Decoding::new(
+        decode_pairs(doc, dict, 1)?,
+        &Space::Device(Device::Gray),
+        bits,
+    );
+    let matte = match doc.get(dict, "Matte")? {
+        None => None,
+        Some(Object::Array(a)) => Some(
+            a.iter()
+                .map(|v| doc.number(v))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        Some(other) => return Err(unsupported("Matte", &other)),
+    };
     let filters = Filters::from_dict(dict, resolve_filter, true)?;
     if filters.is_jpeg() {
         return Err(Error::new("unsupported Filter DCTDecode of an SMask"));
@@ -598,10 +835,79 @@ fn load_mask_with(
     if filters.is_jpx() {
         return Err(Error::new("unsupported Filter JPXDecode of an SMask"));
     }
-    let alpha = match samples(&filters, stream, width, height, 1, bits)? {
+    let data = match samples(&filters, stream, width, height, 1, bits)? {
         Samples::Packed { data, .. } => data,
         Samples::Jpeg(_) => unreachable!("the filter is not DCTDecode"),
     };
+    let row_bytes = (width * bits as usize).div_ceil(8);
+    let alpha = (0..width * height)
+        .map(|i| {
+            let v = packed(&data[(i / width) * row_bytes..], i % width, bits);
+            decoding.device(0, eight_bits(v, bits))
+        })
+        .collect();
+    Ok((
+        Mask {
+            width,
+            height,
+            alpha,
+        },
+        matte,
+    ))
+}
+
+/// Reads a stencil mask, the image of a `Do` whose `ImageMask` is true or
+/// the stream of a `Mask`: its 1-bit samples as the opacity 255 where it
+/// paints (the samples 0, or 1 with `Decode [1 0]`) and 0 elsewhere
+/// (docs/adr/0068).
+pub(crate) fn stencil(
+    doc: &Document,
+    stream: &Stream,
+    resolve_filter: impl FnMut(&Object) -> Result<Object>,
+) -> Result<Mask> {
+    let dict = &stream.dict;
+    check_keys(dict, STENCIL)?;
+    match doc.get(dict, "ImageMask")? {
+        Some(Object::Bool(true)) => {}
+        other => {
+            return Err(Error::new(format!(
+                "a Mask whose ImageMask is not true: {}",
+                other.map_or("none".into(), |o| o.describe())
+            )));
+        }
+    }
+    let (width, height) = dimensions(doc, dict, 1)?;
+    if let Some(bits) = doc.get(dict, "BitsPerComponent")?
+        && bits != Object::Int(1)
+    {
+        return Err(unsupported("BitsPerComponent", &bits));
+    }
+    let paint_one = match decode_pairs(doc, dict, 1)?.as_deref() {
+        None | Some([[Fixed::ZERO, Fixed::ONE]]) => false,
+        Some([[Fixed::ONE, Fixed::ZERO]]) => true,
+        Some(_) => {
+            let decode = doc.get(dict, "Decode")?.unwrap_or(Object::Null);
+            return Err(unsupported("Decode", &decode));
+        }
+    };
+    let filters = Filters::from_dict(dict, resolve_filter, true)?;
+    if filters.is_jpx() {
+        return Err(Error::new("unsupported ImageMask with JPXDecode"));
+    }
+    if filters.is_jpeg() {
+        return Err(Error::new("unsupported Filter DCTDecode of a stencil mask"));
+    }
+    let data = match samples(&filters, stream, width, height, 1, 1)? {
+        Samples::Packed { data, .. } => data,
+        Samples::Jpeg(_) => unreachable!("the filter is not DCTDecode"),
+    };
+    let row_bytes = width.div_ceil(8);
+    let alpha = (0..width * height)
+        .map(|i| {
+            let v = packed(&data[(i / width) * row_bytes..], i % width, 1);
+            if (v == 1) == paint_one { 255 } else { 0 }
+        })
+        .collect();
     Ok(Mask {
         width,
         height,
@@ -938,6 +1244,25 @@ pub(crate) fn sample(picture: &Picture, alpha: Option<&[u8]>, u: i128, v: i128) 
         let up = 2 * r > d || (2 * r == d && q & 1 == 1);
         (q + u64::from(up)) as u8
     })
+}
+
+/// Multiplies the coverages `values` of the pixels `x0..` of row `y` by
+/// the opacity of the stencil mask of `picture` at their centers,
+/// interpolated as an `SMask` is (docs/adr/0068).
+pub fn stencil_row(mapping: &Mapping, picture: &Picture, y: usize, x0: usize, values: &mut [u8]) {
+    let Some(mask) = picture.mask.as_ref() else {
+        return;
+    };
+    let mut u = mapping.u.at(x0, y);
+    let mut v = mapping.v.at(x0, y);
+    values.iter_mut().enumerate().for_each(|(i, value)| {
+        let x = x0 + i;
+        if *value > 0 {
+            *value = mul_alpha(*value, sample_mask(mask, u.units(), v.units()));
+        }
+        u = mapping.u.next(u, x + 1, y);
+        v = mapping.v.next(v, x + 1, y);
+    });
 }
 
 /// The opacity of the mask at `(u, v)` in 2^−16 units of the mask.

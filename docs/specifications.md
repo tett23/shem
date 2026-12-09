@@ -119,7 +119,7 @@ shem --help
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。
-エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator BI` の形で示す。
+エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator d0` の形で示す。
 
 ### ファイルの構造
 
@@ -171,7 +171,7 @@ trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンド�
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn SCN BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
+解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn SCN BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do BI ID EI sh BMC BDC EMC MP DP BX EX` である。`BI`、`ID`、`EI` は[インライン画像](#インライン画像)の規則で読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `d0` と `d1` は、Type3 のフォントのグリフの手続きの最初の演算子としてだけ解釈し、ページと Form の内容では `unsupported operator d0` のようにエラーにする（[Type3 フォント](#type3-フォント)、[ADR 0075](adr/0075-type3-fonts.md)）。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
@@ -647,7 +647,7 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 
 手続きの最初の演算子は `d0 wx wy` か `d1 wx wy llx lly urx ury` でなければならず、どちらでもなければ `Type3 glyph without d0 or d1` のエラーにする。
 `d0` のグリフは、手続きの中の色の演算子を使う。
-`d1` のグリフは、手続きの中の色の演算子（`g G rg RG k K cs CS sc SC scn`）を読み飛ばし、今の塗りの色と線の色で描く。`d1` のグリフの手続きの中で `Do` で置く画像は、`ImageMask true` のもの（ステンシルマスク）だけをほかの内容と同じ経路に渡し、ほかは読み飛ばす。ステンシルマスクは、[画像の XObject](#画像の-xobject)の規則で `ImageMask` の `true` のエラーになる。
+`d1` のグリフは、手続きの中の色の演算子（`g G rg RG k K cs CS sc SC scn`）を読み飛ばし、今の塗りの色と線の色で描く。`d1` のグリフの手続きの中で `Do` かインライン画像で置く画像は、`ImageMask true` のもの（ステンシルマスク）だけを[ステンシルマスク](#ステンシルマスク)の規則で今の塗りの色で塗り、ほかは読み飛ばす（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。
 `d1` の `llx lly urx ury` でグリフを切り抜くことはしない。
 
 手続きは、フォントの `Resources` があればそれを、無ければフォントを使う内容（ページか Form）の資源を使う。
@@ -681,24 +681,56 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 
 ### 画像の XObject
 
-- 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`OC` は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、画像を復号して検査し、`Do` で描かない（[ADR 0074](adr/0074-optional-content.md)）。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
+- 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`DecodeParms`、`Decode`、`SMask`、`Mask`、`ImageMask`、`Intent` である。`Type`、`Subtype`、`Length`、`Interpolate`、`SMaskInData`（`JPXDecode` のほか）、`Alternates`、`Name`、`StructParent`、`ID`、`OPI`、`Metadata`、`Measure`、`PtData`、`AF` は読み飛ばす（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。`Interpolate` が `true` でも、`false` と同じ補間で同じ画素に描く。`OC` は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、画像を復号して検査し、`Do` で描かない（[ADR 0074](adr/0074-optional-content.md)）。ほかの項目は `unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
 - バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。`JPXDecode` も最後の段に置け、辞書は [JPEG 2000](#jpeg-2000) の規則で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。`JBIG2Decode` も最後の段に置け、標本は [JBIG2](#jbig2) の規則で読む（[ADR 0070](adr/0070-jbig2-decoder.md)）。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 色空間は、[色](#色) の節の色空間のどれでもよい（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`Pattern` とほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は、[色](#色) の節と同じ規則で読む。`hival` は 0 から 255 とする。
-- `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
+- `BitsPerComponent` は、JPEG 以外なら、どの色空間でも 1、2、4、8、16 とする（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。`DCTDecode` なら JPEG の SOF の精度と同じ 2、4、8、12、16 のどれかとする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
-- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`、CIE、Separation、DeviceN では各成分の既定の範囲）を認める。デバイス色空間と `ICCBased` では、すべての組を反転した配列 `[1 0 …]` も認め、反転なら 8 ビットにした後に `255 − v` とする。ほかの配列は `unsupported Decode <配列>` のエラーにする。
-- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、`ICCBased`、Separation、DeviceN は、8 ビットの成分を各成分の範囲に線形に写してから変換し、同じ標本の色を一度だけ求める。求めた色は、画像ごとに 2^16 組まで覚え、それを超えた組は毎回求める（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。`ICCBased` と、それを基や代替に持つ色空間の画像は、画像の `Intent` があればそのインテントで、無ければ `Do` の時点のインテントで変換する。黒点の補正は `Do` の時点のものを使う。色材の名前がどれも `None` の色空間の画像は、何も描かない。
-- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask`、`JPXDecode` は `unsupported Filter JPXDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
+- `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。JPEG の標本は、色の変換の後の 8 ビットの値をそのまま使う。
+- `Decode` は、成分ごとに数の組 `[Dmin Dmax]` を取り、組の数が成分の数と合わなければ `unsupported Decode <配列>` のエラーにする（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。デバイス色空間では、8 ビットにした成分 `c` を `Dmin × 255 + c × (Dmax − Dmin)` にし、最も近い整数に丸めて（同じ近さなら偶数）0 から 255 に切り詰める。既定の `[0 1]` は `c` を変えず、`[1 0]` は `255 − c` にする。`Indexed` では、標本 `v` を `Dmin + v × (Dmax − Dmin) / (2^b − 1)` の最も近い整数（同じ近さなら偶数）の番号にする。`[0 hival]` と `[0 2^b − 1]` は標本をそのまま番号にする。CIE、`ICCBased`、Separation、DeviceN では、8 ビットの成分を `[Dmin Dmax]` に線形に写す。`Decode` が無ければ、各成分の既定の範囲に写す。
+- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。0 より小さい番号と `hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、`ICCBased`、Separation、DeviceN は、写した値を変換し、同じ標本の色を一度だけ求める。求めた色は、画像ごとに 2^16 組まで覚え、それを超えた組は毎回求める（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。`ICCBased` と、それを基や代替に持つ色空間の画像は、画像の `Intent` があればそのインテントで、無ければ `Do` の時点のインテントで変換する。黒点の補正は `Do` の時点のものを使う。色材の名前がどれも `None` の色空間の画像は、何も描かない。
+- `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 1、2、4、8、16 の画像を認める（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。標本は画像と同じ式で 8 ビットにし、`Decode` を画像の DeviceGray と同じ規則で掛けて不透明度にする。バイト列のフィルタは画像と同じ規則で読む。`ColorSpace` のほかの値は `unsupported ColorSpace <値> of an SMask`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask`、`JPXDecode` は `unsupported Filter JPXDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
+- `SMask` の `Matte` は、画像の色空間の成分の数の数の配列とする。配列でなければ `unsupported Matte <値>`、数が成分の数と違えば `Matte of <数> components for an image of <成分の数>`、`Indexed` の画像では `unsupported Matte of an Indexed image` のエラーにする。`Matte` があれば、8 ビットにして `Decode` を掛けた成分 `c'` を、その標本の不透明度 `α`（`SMask` の大きさが違えば下の表の値）で `c = m + (c' − m) × 255 / α` に戻してから色に変換する（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。`m` は `Matte` の値を成分の範囲（デバイス色空間では `[0 1]`）の 8 ビットに写したものである。計算は整数で、最も近い整数に丸め（同じ近さなら偶数）、0 から 255 に切り詰める。`α` が 0 なら色は `m` とする。
+- `Mask` が配列なら色キーのマスクとし、成分の数の 2 倍の整数 `[min0 max0 …]` を取る（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。`Decode` を掛ける前の標本の値（JPEG は 8 ビットの値、`Indexed` は番号）の各成分が、両端を含めて範囲の中にある標本を透明（不透明度 0）にし、ほかを不透明にする。長さの違う配列と整数でない要素は `unsupported Mask <値>` のエラーにする。
+- `Mask` がストリームなら明示のマスクとし、[ステンシルマスク](#ステンシルマスク)と同じ規則で読む。ステンシルマスクが塗る標本を不透明度 255、ほかを 0 として、`SMask` と同じ規則（大きさが違えば下の表）で描く（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。`ImageMask` が `true` でないストリームは `a Mask whose ImageMask is not true: <値>` のエラーにする。`Mask` のエラーは、`Mask` のオブジェクトの番号で示す。
+- `SMask` と `Mask` を両方持つ画像は、`SMask` を使い、`Mask` を読まない（ISO 32000-2 の 8.9.6.1）。
+
+### ステンシルマスク
+
+`ImageMask` が `true` の画像は、ステンシルマスクとして描く（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。
+
+- 読む辞書の項目は、`Width`、`Height`、`ImageMask`、`BitsPerComponent`、`Decode`、`Filter`、`DecodeParms` である。`Type`、`Subtype`、`Length`、`Interpolate`、`Intent` と、画像の XObject で読み飛ばす項目は読み飛ばす。`OC` は画像の XObject と同じく読む。ほかの項目は `unsupported <キー> <値>` のエラーにする。
+- `BitsPerComponent` は省略か 1 とし、ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。標本は 1 ビットで、行の端はバイトの境目にそろえる。
+- `Decode` が省略か `[0 1]` なら標本 0 を、`[1 0]` なら標本 1 を塗る。ほかの配列は `unsupported Decode <配列>` のエラーにする。
+- `DCTDecode` は `unsupported Filter DCTDecode of a stencil mask`、`JPXDecode` は `unsupported ImageMask with JPXDecode` のエラーにする。
+- 塗る標本を不透明度 255、ほかを 0 とし、画素の中心で `SMask` と同じ双線形の補間をした値を覆いとする。画像の単位正方形の覆いとクリップに、この覆いを掛け、今の塗りの色で塗る。塗りの色はどの色空間の色でもよく、パターンなら[パターン](#パターン)の規則で塗る。透明の規則は塗りと同じとする。
+
+### インライン画像
+
+`BI`、`ID`、`EI` のインライン画像は、画像の XObject と同じ規則で描く（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。
+
+- `BI` から `ID` までは、名前と値の組の辞書とする。略した名前（`W`、`H`、`BPC`、`CS`、`F`、`DP`、`D`、`IM`、`I`、`L`）は、それぞれ `Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`DecodeParms`、`Decode`、`ImageMask`、`Interpolate`、`Length` に直す。`ColorSpace` の値（配列の中を含む）の `G`、`RGB`、`CMYK`、`I` は `DeviceGray`、`DeviceRGB`、`DeviceCMYK`、`Indexed` に、`Filter` の値の `AHx`、`A85`、`LZW`、`Fl`、`RL`、`CCF`、`DCT` はそれぞれのフィルタの名前に直す。
+- `ColorSpace` の名前がデバイス色空間の名前でなければ、内容に適用される資源の `ColorSpace` から引く。無ければ `no color space <名前> in the resources` のエラーにする。
+- `ID` の後の空白の文字 1 つの次からがデータである。データの終わりは次の順で決める。
+  1. `Length` があれば、その長さとする。
+  2. フィルタがあれば、最初のフィルタのデータの終わりとする。`ASCIIHexDecode` は `>`、`ASCII85Decode` は `~>`、`RunLengthDecode` は 128、`LZWDecode` は EOD の符号（最後のバイトを含む）、`FlateDecode` は zlib の流れの Adler-32 の後、`DCTDecode` は EOI の印の後、`CCITTFaxDecode` は復号の読んだバイトの後である。`ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode` の終わりが無ければ `<フィルタ> data without its end` のエラーにし、ほかのフィルタはそれぞれの復号のエラーにする。`JPXDecode` と `JBIG2Decode` は `unsupported Filter <名前> of an inline image` のエラーにする。
+  3. フィルタが無ければ、`ceil(Width × 成分の数 × BitsPerComponent / 8) × Height` バイトとする（`ImageMask` が `true` なら成分 1、1 ビット）。
+- データは 2^20 バイトまでとし、超えれば `inline image too large (over 1048576 bytes)` のエラーにする。
+- データの終わりの後は、任意の空白、`EI`、空白か区切りの文字か内容の終わり、の順でなければならない。違えば `malformed inline image` のエラーにする。`ID` の後に空白が無いときと、`BI` から `ID` までに名前と値の組でないものがあるときも同じエラーにする。`BI` の前に被演算子があれば `wrong operands of BI` のエラーにする。
+- インライン画像は、`Do` と同じく、ページの記述の水準にだけ置ける。画像のキャッシュには入れない。
 
 ### JPEG
 
 `DCTDecode` の標本は、自前の JPEG の復号器で読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
-- ベースライン（SOF0）、拡張の順次（SOF1、ハフマン符号、8 ビットと 12 ビット）、プログレッシブ（SOF2、8 ビットと 12 ビット）を読む。算術符号、ロスレス、階層の符号化は `unsupported JPEG <SOF の番号>` のエラーにする。成分の数は 1、3、4、標本化の係数は 1 から 4 とし、リスタートの間隔（DRI と RSTn）を読む。
+- ベースライン（SOF0）、拡張の順次（SOF1、ハフマン符号、8 ビットと 12 ビット）、プログレッシブ（SOF2、8 ビットと 12 ビット）を読む。算術符号の順次（SOF9）とプログレッシブ（SOF10）も読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。算術符号は ISO/IEC 10918-1 の付録 D の QM-coder で、DAC の条件づけ（既定は DC の `L` 0 と `U` 1、AC の `Kx` 5）を読み、libjpeg の `jdarith.c` と同じ手順で係数を求める。成分の数は 1、3、4、標本化の係数は 1 から 4 とし、リスタートの間隔（DRI と RSTn）を読む。
+- ハフマン符号の可逆（SOF3）を読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
+- 算術符号の可逆（SOF11）と、階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
+- SOF の高さが 0 なら、最初の走査の後の DNL の印の高さを使う（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。最初の走査を読む前に、走査のデータの中の RST でない最初の印まで進み、それが DNL でなければ `corrupt JPEG data: no DNL marker after the first scan of a frame of height 0`、DNL の高さが 0 なら `corrupt JPEG data: DNL with height 0` のエラーにする。高さは 2^16 − 1 までである。高さのある SOF の後の DNL は `corrupt JPEG data: DNL marker in a frame with a height` のエラーにする。
 - 逆 DCT は、libjpeg の `jidctint.c` の整数の式（`CONST_BITS` 13、`PASS1_BITS` は 8 ビットで 2、12 ビットで 1）と同じ計算で、標本を 0 から `2^精度 − 1` に切り詰める。色差の補間は、標本化が 2×1 と 2×2 の成分では `jdsample.c` の fancy upsampling と同じ式、ほかの比は標本の繰り返しとする。
 - 色の変換は、APP14（Adobe）の `transform` が 1 なら YCbCr、2 なら YCCK、0 なら変換なしとする。APP14 がなければ、成分 3 は YCbCr、1 と 4 は変換なしとする。`transform` が 2 を超えれば、成分の数によらず `unsupported JPEG APP14 transform <t>` のエラーにする。成分 1 では、`transform` が 0、1、2 のどれでも変換をしない（[ADR 0031](adr/0031-corrections-to-image-range-and-app14.md)）。YCbCr から RGB への変換は、`jdcolor.c` の整数の表（`SCALEBITS` 16）と同じ式とする。YCCK は、YCbCr を RGB にした値を `2^精度 − 1` から引いて CMY とし、K はそのままとする。
-- 12 ビットの標本は、色の変換の後に `div_round(v × 255, 4095)` で 8 ビットにする。
+- 12 ビットの標本は、色の変換の後に `div_round(v × 255, 4095)` で 8 ビットにする。可逆の標本は上の式で 8 ビットにする。
 - 画像の辞書の `Width`、`Height`、`BitsPerComponent` が SOF と合わなければ `<キー> <辞書の値> of the image does not match the JPEG frame (<SOF の値>)`、色空間の成分の数が SOF と合わなければ `the color space of the image has <n> components but the JPEG frame <m>` のエラーにする。
 - 壊れた JPEG（途中で切れたもの、表のない符号など）は `corrupt JPEG data: <内容>` のエラーにする。Adobe の反転した CMYK の JPEG は、`Decode [1 0 1 0 1 0 1 0]` で反転してから CMYK の変換に入れる。
 
@@ -716,7 +748,7 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 - 画像の辞書に `ColorSpace` があれば、それを使い、`colr` の箱を使わない。`ColorSpace` が `Indexed` なら、`pclr` の箱も使わず、成分の値をそのまま番号にする。`ColorSpace` が無ければ、`colr` の箱の列挙の色空間（sRGB、灰色、sYCC、CMYK）か、埋め込んだ ICC のプロファイルの色空間（`GRAY`、`RGB `、`CMYK`）で色空間を決め、どちらも無ければ色の成分の数（1 と 2 は灰色、3 は RGB、4 は CMYK）で決める。sYCC は RGB に変換してから描く。`pclr` の箱は、`cmap` の箱に従ってパレットとして引く。
 - `cdef` の箱があれば、色の成分を関連の番号の順に並べ、関連が 0 の不透明度（種類 1 か 2）の成分を不透明度とする。色空間の成分の数より色の成分が少なければ `the color space of the image has <n> components but the JPEG 2000 image <m>` のエラーにする。多い分は使わない。
 - `SMaskInData` が 1 なら、不透明度の成分を画像と同じ大きさの `SMask` として描く。2 なら、さらに色の各成分を 8 ビットで `min(255, div_round(c × 255, α))`（`α` が 0 なら 0）に戻す。不透明度の成分が無ければ、`SMaskInData` を 0 として描く。`SMaskInData` が 0 でなく `SMask` もあれば `SMask with SMaskInData` のエラーにする。
-- `BitsPerComponent` と `Decode` は読み飛ばす。`ImageMask` が `true` なら `unsupported ImageMask with JPXDecode` のエラーにする。辞書の `Width`、`Height` が符号の流れの画像と合わなければ `<キー> <辞書の値> of the image does not match the JPEG 2000 image (<符号の値>)` のエラーにする。
+- `BitsPerComponent` と `Decode` は読み飛ばす。`ImageMask` が `true` なら `unsupported ImageMask with JPXDecode` のエラーにする。ほかの項目は[画像の XObject](#画像の-xobject)と同じく読み、`SMask` も不透明度の成分も無ければ `Mask` を読む。色キーのマスクは、符号の流れの標本の値で比べる（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。辞書の `Width`、`Height` が符号の流れの画像と合わなければ `<キー> <辞書の値> of the image does not match the JPEG 2000 image (<符号の値>)` のエラーにする。
 - 画像の幅と高さは 2^16 まで、タイルの数は 2^16 まで、コードブロックの数は区画（precinct）の数と合わせて 2^22 までとし、超えれば `JPEG 2000 image too large` のエラーにする。全ての成分の標本の数は 2^26 以下とし、超えれば標本を作る前に `image larger than 67108864 samples` のエラーにする。
 - 第 2 部以降の拡張（`CAP`、`CPF`、`FF70` から `FF7F` の標記、`COD` の多成分の変換と任意のウェーブレット、第 2 部の形式の値）は `unsupported JPEG 2000 extension` のエラーにする。壊れた符号は `corrupt JPEG 2000 data: <内容>` のエラーにする。
 

@@ -146,6 +146,35 @@ impl Clip {
         self.shrink_to(tight);
     }
 
+    /// Changes the coverages row by row with `f`, which gets the row, the
+    /// column of its first pixel and its coverages, and keeps the pixels
+    /// above 0: the clip of a stencil mask (docs/adr/0068).
+    pub fn modulate(&mut self, mut f: impl FnMut(usize, usize, &mut [u8])) {
+        let Some((x0, y0, _, _)) = self.bounds() else {
+            return;
+        };
+        let mut tight = (usize::MAX, usize::MAX, 0usize, 0usize);
+        self.data
+            .chunks_exact_mut(self.width)
+            .enumerate()
+            .for_each(|(j, row)| {
+                let y = y0 + j;
+                f(y, x0, row);
+                row.iter()
+                    .zip(x0..)
+                    .filter(|&(&v, _)| v > 0)
+                    .for_each(|(_, x)| {
+                        tight = (
+                            tight.0.min(x),
+                            tight.1.min(y),
+                            tight.2.max(x + 1),
+                            tight.3.max(y + 1),
+                        );
+                    });
+            });
+        self.shrink_to(tight);
+    }
+
     fn set_empty(&mut self) {
         (self.x0, self.y0, self.width, self.height) = (0, 0, 0, 0);
         self.data.clear();
@@ -198,6 +227,10 @@ impl ClipStack {
 
     pub fn get(&self, index: usize) -> &Clip {
         &self.masks[index]
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> &mut Clip {
+        &mut self.masks[index]
     }
 
     /// The mask made last, if any is in use.

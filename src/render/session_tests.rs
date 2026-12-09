@@ -90,13 +90,13 @@ fn pdf(contents: &[&str]) -> Vec<u8> {
 
 #[test]
 fn check_pages_reports_the_first_bad_page() {
-    let data = pdf(&["", "q /GS BI Q", "", "q /RI BI Q", ""]);
+    let data = pdf(&["", "q /GS d0 Q", "", "q /RI d0 Q", ""]);
     let doc = Document::parse(&data).unwrap();
     let session = Session::new(&doc, 72).unwrap();
     for j in [1, 8] {
         for _ in 0..20 {
             let e = session.check_pages(&[0, 1, 2, 3, 4], jobs(j)).unwrap_err();
-            assert_eq!(e.to_string(), "page 2: offset 6: unsupported operator BI");
+            assert_eq!(e.to_string(), "page 2: offset 6: unsupported operator d0");
         }
     }
     assert!(session.check_pages(&[0, 2, 4], jobs(4)).is_ok());

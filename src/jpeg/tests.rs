@@ -242,17 +242,9 @@ fn sof1_with_eight_bits_decodes_as_baseline() {
 }
 
 #[test]
-fn arithmetic_lossless_and_hierarchical_frames_are_unsupported() {
-    assert_eq!(
-        decode(&fixture("arithmetic.jpg")).unwrap_err().message(),
-        "unsupported JPEG SOF9"
-    );
-    assert_eq!(
-        decode(&fixture("lossless.jpg")).unwrap_err().message(),
-        "unsupported JPEG SOF3"
-    );
+fn adr0068_i11_hierarchical_frames_are_unsupported() {
     let baseline = fixture("baseline-444.jpg");
-    [3u8, 5, 6, 7, 9, 10, 11, 13, 14, 15].iter().for_each(|&n| {
+    [5u8, 6, 7, 13, 14, 15].iter().for_each(|&n| {
         let e = decode(&with_sof(&baseline, 0xC0 + n)).unwrap_err();
         assert_eq!(e.message(), format!("unsupported JPEG SOF{n}"));
     });
@@ -327,11 +319,12 @@ fn an_image_over_the_limit_is_refused_before_anything_is_read() {
         decode(&under).unwrap_err().message(),
         "image larger than 67108864 samples"
     );
+    // A height of 0 needs a DNL marker after the first scan (docs/adr/0068).
     let mut zero = data.clone();
     zero[start + 5..start + 9].copy_from_slice(&[0, 0, 0, 19]);
     assert_eq!(
         decode(&zero).unwrap_err().message(),
-        "unsupported JPEG frame with height 0 (DNL)"
+        "corrupt JPEG data: no DNL marker after the first scan of a frame of height 0"
     );
 }
 
@@ -707,4 +700,106 @@ fn a_jpeg_has_at_most_256_scans() {
     assert!(decode(&with_scans(&data, 256)).is_ok());
     let e = decode(&with_scans(&data, 257)).unwrap_err().to_string();
     assert!(e.contains("JPEG with more than 256 scans"), "{e}");
+}
+
+// ---------------------------------------------------------------------------
+// docs/adr/0068: arithmetic coding, lossless frames and DNL.
+
+/// The samples of a PNM source, as 8 bits by `div_round(v × 255, maxval)`.
+fn source_as_eight_bits(name: &str) -> Vec<u8> {
+    expected(name).samples.iter().map(|&v| v as u8).collect()
+}
+
+#[test]
+fn adr0068_i6_arithmetic_coding_decodes_as_the_same_coefficients_in_huffman() {
+    let huffman = decode(&fixture("arithmetic-huffman.jpg")).unwrap();
+    [
+        "arithmetic.jpg",
+        "arithmetic-progressive.jpg",
+        "arithmetic-restart.jpg",
+    ]
+    .iter()
+    .for_each(|name| {
+        let image = decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(image == huffman, "{name}");
+    });
+    // The SOF of each file: SOF9, SOF10 and SOF9 with DRI.
+    let sof = |name: &str| {
+        segments(&fixture(name))
+            .into_iter()
+            .find(|&(m, _, _)| (0xC0..=0xCF).contains(&m) && ![0xC4, 0xC8, 0xCC].contains(&m))
+            .unwrap()
+            .0
+    };
+    assert_eq!(sof("arithmetic.jpg"), 0xC9);
+    assert_eq!(sof("arithmetic-progressive.jpg"), 0xCA);
+    assert_eq!(sof("arithmetic-restart.jpg"), 0xC9);
+    assert_eq!(sof("arithmetic-huffman.jpg"), 0xC0);
+}
+
+#[test]
+fn adr0068_i7_lossless_samples_are_the_source_reduced_by_div_round() {
+    let gray = source_as_eight_bits("gray16.pgm");
+    (1..=7).for_each(|p| {
+        let name = format!("lossless-16bit-gray-p{p}.jpg");
+        let image = decode(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            (image.width, image.height, image.components, image.precision),
+            (19, 13, 1, 16),
+            "{name}"
+        );
+        assert!(image.samples == gray, "{name}");
+    });
+    let image = decode(&fixture("lossless-16bit-rgb-p6.jpg")).unwrap();
+    assert_eq!((image.components, image.precision), (3, 16));
+    assert!(image.samples == source_as_eight_bits("rgb16.ppm"));
+    // An 8-bit lossless file (SOF3, predictor 1) is its source exactly.
+    let image = decode(&fixture("lossless.jpg")).unwrap();
+    assert_eq!(image.precision, 8);
+    assert!(image.samples == source_as_eight_bits("baseline-444.pnm"));
+}
+
+#[test]
+fn adr0068_i7_a_lossless_sample_of_precision_p_is_reduced_by_div_round() {
+    [
+        (2u8, 1u16, 85u8),
+        (16, 0x8000, 128),
+        (16, 0xFFFF, 255),
+        (10, 512, 128),
+    ]
+    .iter()
+    .for_each(|&(p, v, want)| assert_eq!(to_eight_bits(v, p), want, "{p} {v}"));
+}
+
+/// `baseline-444.jpg` with the height of its frame 0 and a DNL segment of
+/// `height` after its scan.
+fn with_dnl(height: u16) -> Vec<u8> {
+    let data = fixture("baseline-444.jpg");
+    let (_, start, _) = segments(&data)
+        .into_iter()
+        .find(|&(m, _, _)| m == 0xC0)
+        .unwrap();
+    let mut out = data.clone();
+    out[start + 5..start + 7].copy_from_slice(&[0, 0]);
+    let eoi = out.len() - 2;
+    assert_eq!(&out[eoi..], &[0xFF, 0xD9]);
+    let [hi, lo] = height.to_be_bytes();
+    out.splice(eoi..eoi, [0xFF, 0xDC, 0, 4, hi, lo]);
+    out
+}
+
+#[test]
+fn adr0068_a_dnl_marker_gives_the_height_of_the_frame() {
+    let image = decode(&with_dnl(13)).unwrap();
+    assert!(image == decode(&fixture("baseline-444.jpg")).unwrap());
+    // The rows of the last MCU past the 13 of the file are the encoder's
+    // padding: a height of 16 decodes them too.
+    let image = decode(&with_dnl(16)).unwrap();
+    assert_eq!(image.height, 16);
+    let full = decode(&fixture("baseline-444.jpg")).unwrap();
+    assert_eq!(image.samples[..19 * 13 * 3], full.samples[..]);
+    assert_eq!(
+        decode(&with_dnl(0)).unwrap_err().message(),
+        "corrupt JPEG data: DNL with height 0"
+    );
 }

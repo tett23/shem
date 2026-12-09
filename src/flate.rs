@@ -71,6 +71,17 @@ pub fn too_large(limit: usize) -> Error {
 /// [`too_large`] where a byte would go past `limit` bytes, before that byte
 /// is written (docs/adr/0021).
 pub fn inflate_zlib(data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    inflate_zlib_with_length(data, limit).map(|(out, _)| out)
+}
+
+/// The length of the zlib stream at the start of `data`, its Adler-32
+/// included, which is checked (docs/adr/0068).
+pub fn zlib_length(data: &[u8], limit: usize) -> Result<usize> {
+    inflate_zlib_with_length(data, limit).map(|(_, length)| length)
+}
+
+/// [`inflate_zlib`] and the bytes of the stream.
+fn inflate_zlib_with_length(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize)> {
     let (cmf, flg) = match data {
         [cmf, flg, ..] => (*cmf, *flg),
         _ => return Err(corrupt("no zlib header")),
@@ -95,7 +106,7 @@ pub fn inflate_zlib(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     if u32::from_be_bytes([check[0], check[1], check[2], check[3]]) != adler32(&out) {
         return Err(corrupt("wrong Adler-32"));
     }
-    Ok(out)
+    Ok((out, end + 4))
 }
 
 struct BitReader<'a> {

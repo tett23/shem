@@ -8,7 +8,7 @@
 use crate::color::Device;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
-use crate::pdf::lexer::{Lexer, Token, hex_bytes, object_from};
+use crate::pdf::lexer::{Lexer, Token, hex_bytes, is_regular, is_whitespace, object_from};
 use crate::pdf::{Dict, Document, Object};
 use std::borrow::Cow;
 
@@ -107,6 +107,246 @@ pub enum Operator<'a> {
     ExtGState(Cow<'a, [u8]>),
     /// `ri` (docs/adr/0064).
     RenderingIntent(RenderingIntent),
+    /// `BI` … `ID` … `EI` (docs/adr/0068).
+    InlineImage(Box<InlineImage<'a>>),
+}
+
+/// An inline image (`BI` … `ID` … `EI`): its dictionary, with the full
+/// names of its keys and of the names of its color space and filters,
+/// and its data (docs/adr/0068).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineImage<'a> {
+    pub dict: Dict,
+    pub data: Cow<'a, [u8]>,
+}
+
+impl InlineImage<'_> {
+    fn into_owned(self) -> InlineImage<'static> {
+        InlineImage {
+            dict: self.dict,
+            data: Cow::Owned(self.data.into_owned()),
+        }
+    }
+}
+
+/// The most bytes of the data of an inline image (docs/adr/0068).
+pub const MAX_INLINE_IMAGE: usize = 1 << 20;
+
+/// The number of components of the color space of an inline image.
+pub type Spaces<'s> = &'s dyn Fn(&Object) -> Result<usize>;
+
+/// The full name of an abbreviated key of an inline image (ISO 32000-2
+/// Table 91).
+fn full_key(k: &[u8]) -> &[u8] {
+    match k {
+        b"BPC" => b"BitsPerComponent",
+        b"CS" => b"ColorSpace",
+        b"D" => b"Decode",
+        b"DP" => b"DecodeParms",
+        b"F" => b"Filter",
+        b"H" => b"Height",
+        b"IM" => b"ImageMask",
+        b"I" => b"Interpolate",
+        b"W" => b"Width",
+        b"L" => b"Length",
+        other => other,
+    }
+}
+
+/// The full name of an abbreviated color space or filter name (ISO
+/// 32000-2 Table 92).
+fn full_value(key: &[u8], name: &[u8]) -> Vec<u8> {
+    let full: &[u8] = match (key, name) {
+        (b"ColorSpace", b"G") => b"DeviceGray",
+        (b"ColorSpace", b"RGB") => b"DeviceRGB",
+        (b"ColorSpace", b"CMYK") => b"DeviceCMYK",
+        (b"ColorSpace", b"I") => b"Indexed",
+        (b"Filter", b"AHx") => b"ASCIIHexDecode",
+        (b"Filter", b"A85") => b"ASCII85Decode",
+        (b"Filter", b"LZW") => b"LZWDecode",
+        (b"Filter", b"Fl") => b"FlateDecode",
+        (b"Filter", b"RL") => b"RunLengthDecode",
+        (b"Filter", b"CCF") => b"CCITTFaxDecode",
+        (b"Filter", b"DCT") => b"DCTDecode",
+        (_, name) => name,
+    };
+    full.to_vec()
+}
+
+/// A value of an inline image with the full names of its color space and
+/// filters, in an array as well (the base of an Indexed space).
+fn full_object(key: &[u8], value: Object) -> Object {
+    match value {
+        Object::Name(n) => Object::Name(full_value(key, &n)),
+        Object::Array(items) if key == b"ColorSpace" || key == b"Filter" => {
+            Object::Array(items.into_iter().map(|o| full_object(key, o)).collect())
+        }
+        other => other,
+    }
+}
+
+/// The components of the color space of an inline image without the
+/// resources: a device space, or an Indexed one (docs/adr/0068).
+pub fn inline_components(space: &Object) -> Result<usize> {
+    match space {
+        Object::Name(n) => Device::from_name(n).map(|d| d.components()).ok_or_else(|| {
+            Error::new(format!(
+                "no color space {} in the resources",
+                keyword_name(n)
+            ))
+        }),
+        Object::Array(a) if a.first().and_then(Object::as_name) == Some(b"Indexed") => Ok(1),
+        other => Err(Error::new(format!(
+            "unsupported ColorSpace {} of an inline image",
+            other.describe()
+        ))),
+    }
+}
+
+/// The components of the color space of an inline image, whose name is
+/// looked up in the `ColorSpace` of `resources` (docs/adr/0068).
+pub(crate) fn space_components<'d>(
+    doc: &'d Document,
+    resources: Option<&'d Dict>,
+) -> impl Fn(&Object) -> Result<usize> + 'd {
+    move |space| match space {
+        Object::Name(n) if Device::from_name(n).is_none() => {
+            let spaces = match resources {
+                Some(r) => doc.get_dict(r, "ColorSpace")?.unwrap_or_default(),
+                None => Dict::new(),
+            };
+            let obj = spaces.get(n.as_slice()).ok_or_else(|| {
+                Error::new(format!(
+                    "no color space {} in the resources",
+                    keyword_name(n)
+                ))
+            })?;
+            Ok(crate::color::ColorSpace::load(doc, obj)?.components())
+        }
+        Object::Array(a) if a.first().and_then(Object::as_name) != Some(b"Indexed") => {
+            Ok(crate::color::ColorSpace::load(doc, space)?.components())
+        }
+        other => inline_components(other),
+    }
+}
+
+fn malformed_inline_image() -> Error {
+    Error::new("malformed inline image")
+}
+
+fn inline_too_large() -> Error {
+    Error::new(format!(
+        "inline image too large (over {MAX_INLINE_IMAGE} bytes)"
+    ))
+}
+
+/// The length of the data of an inline image at the start of `data`
+/// (docs/adr/0068): its `Length`; or the data of its first filter to the
+/// end of that filter's data; or, without a filter, the bytes of its
+/// samples.
+fn inline_length(dict: &Dict, data: &[u8], spaces: Spaces) -> Result<usize> {
+    if let Some(l) = dict.get(b"Length".as_slice()) {
+        let n = l
+            .as_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "malformed Length {} of an inline image",
+                    l.describe()
+                ))
+            })?;
+        if n > MAX_INLINE_IMAGE {
+            return Err(inline_too_large());
+        }
+        return Ok(n);
+    }
+    let filters = crate::pdf::filter::Filters::from_dict(dict, |o| Ok(o.clone()), true)?;
+    if !filters.is_empty() {
+        let limit = 2 * crate::jpeg::MAX_SAMPLES as usize;
+        return filters.encoded_length(data, limit);
+    }
+    let int = |key: &[u8]| {
+        dict.get(key)
+            .and_then(Object::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "an inline image without a positive {}",
+                    String::from_utf8_lossy(key)
+                ))
+            })
+    };
+    let (width, height) = (int(b"Width")?, int(b"Height")?);
+    let (components, bits) = if dict.get(b"ImageMask".as_slice()) == Some(&Object::Bool(true)) {
+        (1, 1)
+    } else {
+        let space = dict
+            .get(b"ColorSpace".as_slice())
+            .ok_or_else(|| Error::new("an inline image without ColorSpace"))?;
+        (spaces(space)?, int(b"BitsPerComponent")?)
+    };
+    width
+        .checked_mul(components)
+        .and_then(|n| n.checked_mul(bits))
+        .map(|n| n.div_ceil(8))
+        .and_then(|row| row.checked_mul(height))
+        .filter(|&n| n <= MAX_INLINE_IMAGE)
+        .ok_or_else(inline_too_large)
+}
+
+/// Reads an inline image after its `BI`: the pairs of its dictionary to
+/// `ID`, a white-space character, its data, and `EI` after optional
+/// white space, followed by white space, a delimiter or the end
+/// (docs/adr/0068).
+fn inline_image<'a>(lx: &mut Lexer<'a>, at: usize, spaces: Spaces) -> Result<InlineImage<'a>> {
+    let mut dict = Dict::new();
+    loop {
+        let Some((pos, token)) = lx.next_token()? else {
+            return Err(malformed_inline_image().at_offset(at));
+        };
+        match token {
+            Token::Keyword(b"ID") => break,
+            Token::Name(key) => {
+                let Some((value_at, value)) = lx.next_token()? else {
+                    return Err(malformed_inline_image().at_offset(pos));
+                };
+                let key = full_key(&key).to_vec();
+                let value = object_from(lx, value_at, value, false)?;
+                let value = full_object(&key, value);
+                dict.insert(key, value);
+            }
+            _ => return Err(malformed_inline_image().at_offset(pos)),
+        }
+    }
+    let data = lx.data();
+    let id_end = lx.position();
+    if !data.get(id_end).is_some_and(|&c| is_whitespace(c)) {
+        return Err(malformed_inline_image().at_offset(id_end));
+    }
+    let start = id_end + 1;
+    let length = inline_length(&dict, &data[start..], spaces).map_err(|e| e.at_offset(start))?;
+    if length > MAX_INLINE_IMAGE {
+        return Err(inline_too_large().at_offset(start));
+    }
+    let end = start + length;
+    if end > data.len() {
+        return Err(malformed_inline_image().at_offset(start));
+    }
+    let ei = end
+        + data[end..]
+            .iter()
+            .take_while(|&&c| is_whitespace(c))
+            .count();
+    let after = data.get(ei + 2).copied();
+    if data.get(ei..ei + 2) != Some(b"EI") || after.is_some_and(is_regular) {
+        return Err(malformed_inline_image().at_offset(ei));
+    }
+    lx.set_position(ei + 2);
+    Ok(InlineImage {
+        dict,
+        data: Cow::Borrowed(&data[start..end]),
+    })
 }
 
 /// A rendering intent (ISO 32000-2 8.6.5.8). Its effect is that of
@@ -314,6 +554,7 @@ impl Operator<'_> {
             MarkPoint => MarkPoint,
             BeginCompat => BeginCompat,
             EndCompat => EndCompat,
+            InlineImage(image) => InlineImage(Box::new(image.into_owned())),
         }
     }
 }
@@ -899,7 +1140,18 @@ pub(crate) fn parse_into_for_version<'a>(
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
 ) -> Result<()> {
-    parse_with(content, ops, version, None)
+    parse_with(content, ops, version, None, &inline_components)
+}
+
+/// [`parse_into_for_version`] with the color spaces of the inline images
+/// from `spaces` (docs/adr/0068).
+pub(crate) fn parse_into_with_spaces<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+    spaces: Spaces,
+) -> Result<()> {
+    parse_with(content, ops, version, None, spaces)
 }
 
 /// The kind of a Type3 glyph: `d0` for a glyph with its own colors, `d1`
@@ -913,13 +1165,14 @@ pub enum GlyphKind {
 /// Reads and checks the procedure of a Type3 glyph: `d0` or `d1` first,
 /// then the operators of content outside a text object, with `q` and `Q`
 /// in balance (docs/adr/0075).
-pub(crate) fn parse_glyph_procedure(
-    content: &[u8],
+pub(crate) fn parse_glyph_procedure<'a>(
+    content: &'a [u8],
     version: (u16, u16),
-) -> Result<(GlyphKind, Vec<Op<'_>>)> {
+    spaces: Spaces,
+) -> Result<(GlyphKind, Vec<Op<'a>>)> {
     let mut ops = Vec::new();
     let mut kind = None;
-    parse_with(content, &mut ops, version, Some(&mut kind))?;
+    parse_with(content, &mut ops, version, Some(&mut kind), spaces)?;
     let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
     Ok((kind, ops))
 }
@@ -944,6 +1197,7 @@ fn parse_with<'a>(
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
     mut glyph: Option<&mut Option<GlyphKind>>,
+    spaces: Spaces,
 ) -> Result<()> {
     ops.clear();
     let mut lx = Lexer::new(content, 0);
@@ -960,6 +1214,20 @@ fn parse_with<'a>(
                     *kind =
                         Some(glyph_kind(k, &operands).map_err(|m| Error::new(m).at_offset(at))?);
                     operands.clear();
+                    continue;
+                }
+                if k == b"BI" {
+                    if !operands.is_empty() {
+                        return Err(Error::new("wrong operands of BI").at_offset(at));
+                    }
+                    let op = Operator::InlineImage(Box::new(inline_image(&mut lx, at, spaces)?));
+                    state
+                        .check(k, &op, Place::Page)
+                        .map_err(|m| Error::new(m).at_offset(at))?;
+                    ops.push(Op {
+                        offset: at,
+                        operator: op,
+                    });
                     continue;
                 }
                 let (op, place) = match operator(k, &mut operands) {

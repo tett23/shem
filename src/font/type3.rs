@@ -123,7 +123,8 @@ impl Type3 {
                     return Err(Error::new("a Type3 glyph procedure is not a stream"));
                 };
                 let content = doc.stream_data(&stream)?;
-                let (kind, ops) = parse_glyph_procedure(&content, doc.version())?;
+                let spaces = crate::content::space_components(doc, self.resources.as_ref());
+                let (kind, ops) = parse_glyph_procedure(&content, doc.version(), &spaces)?;
                 Ok(Arc::new(GlyphProcedure {
                     kind,
                     ops: ops.into_iter().map(Op::into_owned).collect(),

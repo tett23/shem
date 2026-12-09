@@ -788,7 +788,8 @@ impl Renderer<'_> {
             return Err(Error::new("patterns nested too deeply"));
         }
         let mut ops = Vec::new();
-        content::parse_into_for_version(&tiling.content, &mut ops, self.doc.version())?;
+        let spaces = content::space_components(self.doc, Some(&tiling.resources));
+        content::parse_into_with_spaces(&tiling.content, &mut ops, self.doc.version(), &spaces)?;
         content::check_resources(self.doc, &tiling.resources, &ops)?;
         let paint = canvas.is_some();
         let (width, height) = canvas

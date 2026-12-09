@@ -207,6 +207,56 @@ impl Filters {
         self.0.last().is_some_and(|stage| stage.kind == Kind::Jpx)
     }
 
+    /// Whether there is no filter.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The length of the data of the first filter at the start of `data`:
+    /// up to its end-of-data marker, the end of its zlib stream or of its
+    /// JPEG, or the rows of CCITT data, for the data of an inline image
+    /// (docs/adr/0068). An error if the data ends first.
+    pub(crate) fn encoded_length(&self, data: &[u8], limit: usize) -> Result<usize> {
+        let Some(first) = self.0.first() else {
+            return Ok(0);
+        };
+        let ends = || Error::new(format!("{} data without its end", first.kind.name()));
+        match first.kind {
+            Kind::Hex => data
+                .iter()
+                .position(|&b| b == b'>')
+                .map(|i| i + 1)
+                .ok_or_else(ends),
+            Kind::Ascii85 => data
+                .windows(2)
+                .position(|w| w == b"~>")
+                .map(|i| i + 2)
+                .ok_or_else(ends),
+            Kind::RunLength => {
+                let mut i = 0usize;
+                loop {
+                    match data.get(i) {
+                        None => return Err(ends()),
+                        Some(128) => return Ok(i + 1),
+                        Some(&n @ 0..=127) => i += usize::from(n) + 2,
+                        Some(_) => i += 2,
+                    }
+                }
+            }
+            Kind::Lzw => lzw_with_end(data, limit, first.early).map(|(_, end)| end),
+            Kind::Flate => flate::zlib_length(data, limit),
+            Kind::Ccitt => {
+                let (params, height) = first.fax.unwrap_or_default();
+                ccitt::decoded_length(data, &params, height, limit)
+            }
+            Kind::Dct => crate::jpeg::length(data),
+            Kind::Jpx | Kind::Jbig2 => Err(Error::new(format!(
+                "unsupported Filter {} of an inline image",
+                first.kind.name()
+            ))),
+        }
+    }
+
     pub(crate) fn bytes<'a>(
         &self,
         stream: &'a Stream,
@@ -446,6 +496,12 @@ fn run_length(mut data: &[u8], limit: usize) -> Result<Vec<u8>> {
 }
 
 fn lzw(data: &[u8], limit: usize, early: usize) -> Result<Vec<u8>> {
+    lzw_with_end(data, limit, early).map(|(out, _)| out)
+}
+
+/// LZW data decoded to its end-of-data code, and the bytes it took, the
+/// last one whole.
+fn lzw_with_end(data: &[u8], limit: usize, early: usize) -> Result<(Vec<u8>, usize)> {
     let mut out = Vec::new();
     let mut prefixes = [0u16; 4096];
     let mut suffixes = [0; 4096];
@@ -470,7 +526,7 @@ fn lzw(data: &[u8], limit: usize, early: usize) -> Result<Vec<u8>> {
                 previous = None;
                 continue;
             }
-            257 => return Ok(out),
+            257 => return Ok((out, position.div_ceil(8))),
             _ => {}
         }
         let special = code == next && previous.is_some() && next < 4096;

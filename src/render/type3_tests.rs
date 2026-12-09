@@ -153,7 +153,6 @@ fn adr0075_i3_a_d1_glyph_ignores_its_colors_and_uses_the_fill_color() {
 }
 
 #[test]
-#[ignore = "stencil masks are drawn from ADR 0068"]
 fn adr0075_i3_a_d1_glyph_paints_a_stencil_mask_in_the_fill_color() {
     let data = pdf(
         "/Font << /T 5 0 R >>",
@@ -161,7 +160,7 @@ fn adr0075_i3_a_d1_glyph_paints_a_stencil_mask_in_the_fill_color() {
         &[
             type3_font("1 0 0 1 0 0", "/a 6 0 R", "/Resources << /XObject << /M 7 0 R >> >>"),
             stream("", "10 0 0 0 10 10 d1 q 10 0 0 10 0 0 cm /M Do Q"),
-            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /Decode [1 0] /Length 1 >>\nstream\n\u{0}\nendstream"
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /Length 1 >>\nstream\n\u{0}\nendstream"
                 .to_string(),
         ],
     );

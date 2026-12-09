@@ -1,8 +1,12 @@
 //! JPEG (ITU-T T.81) for `DCTDecode` streams (docs/adr/0027).
 //!
 //! The decoder reads baseline (SOF0), extended sequential (SOF1) and
-//! progressive (SOF2) frames with Huffman coding, 8 or 12 bits, 1, 3 or 4
-//! components, sampling factors 1 to 4 and restart intervals. The inverse
+//! progressive (SOF2) frames with Huffman coding, the sequential and
+//! progressive frames with arithmetic coding (SOF9, SOF10), 8 or 12 bits,
+//! and the lossless frames with Huffman coding (SOF3) of 2 to 16 bits
+//! (docs/adr/0068); 1, 3 or 4 components, sampling factors 1 to 4 (1 for
+//! the lossless frames), restart intervals, and the height of a DNL
+//! marker. The inverse
 //! DCT is the integer one of libjpeg's `jidctint.c` (`jpeg_idct_islow`),
 //! the chroma upsampling the "fancy" triangle filter of `jdsample.c`, and
 //! the colour transform the integer one of `jdcolor.c`, all written again
@@ -32,7 +36,8 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub components: u8,
-    /// The precision of the frame (8 or 12); the samples are 8 bits either way.
+    /// The precision of the frame (8 or 12, or 2 to 16 for a lossless
+    /// frame); the samples are 8 bits either way.
     pub precision: u8,
     pub samples: Vec<u8>,
 }
@@ -445,10 +450,27 @@ struct Component {
     /// order.
     coefs: Vec<i16>,
     dc_pred: i32,
+    /// The samples of a lossless frame, `width × height`, before the point
+    /// transform, and the point transform of the component's scan.
+    plane: Vec<u16>,
+    point_transform: u32,
+    /// Whether a scan of a lossless frame had the component.
+    scanned: bool,
+}
+
+/// The entropy coding of a frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Coding {
+    Huffman,
+    Arithmetic,
 }
 
 struct Frame {
     progressive: bool,
+    coding: Coding,
+    lossless: bool,
+    /// Whether the height comes from a DNL marker (docs/adr/0068).
+    dnl: bool,
     precision: u8,
     width: u32,
     height: u32,
@@ -460,21 +482,32 @@ struct Frame {
 }
 
 fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
-    let progressive = marker == 0xC2;
+    let progressive = matches!(marker, 0xC2 | 0xCA);
+    let coding = if marker >= 0xC8 {
+        Coding::Arithmetic
+    } else {
+        Coding::Huffman
+    };
+    let lossless = matches!(marker, 0xC3 | 0xCB);
+    if marker == 0xCB {
+        return Err(unsupported("SOF11"));
+    }
     let [precision, h1, h0, w1, w0, count, rest @ ..] = body else {
         return Err(corrupt("SOF segment too short"));
     };
     let (precision, count) = (*precision, usize::from(*count));
     let height = u32::from(u16::from_be_bytes([*h1, *h0]));
     let width = u32::from(u16::from_be_bytes([*w1, *w0]));
-    if precision != 8 && precision != 12 {
+    let allowed = if lossless {
+        (2..=16).contains(&precision)
+    } else {
+        precision == 8 || precision == 12
+    };
+    if !allowed {
         return Err(unsupported(format!("precision {precision}")));
     }
     if width == 0 {
         return Err(corrupt("frame with width 0"));
-    }
-    if height == 0 {
-        return Err(unsupported("frame with height 0 (DNL)"));
     }
     if !matches!(count, 1 | 3 | 4) {
         return Err(unsupported(format!("frame with {count} components")));
@@ -513,43 +546,102 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
             "sampling factors that do not divide the largest",
         ));
     }
-    let mcus_x = (width as usize).div_ceil(8 * hmax);
-    let mcus_y = (height as usize).div_ceil(8 * vmax);
+    if lossless && (hmax, vmax) != (1, 1) {
+        return Err(unsupported("lossless frame with sampling factors over 1"));
+    }
     let components = specs
         .into_iter()
-        .map(|(id, h, v, tq)| {
-            let (cw, ch) = (
-                (width as usize * h).div_ceil(hmax),
-                (height as usize * v).div_ceil(vmax),
-            );
-            let stride = mcus_x * h;
-            Component {
-                id,
-                h,
-                v,
-                tq,
-                quant: None,
-                blocks_w: cw.div_ceil(8),
-                blocks_h: ch.div_ceil(8),
-                width: cw,
-                height: ch,
-                stride,
-                coefs: vec![0i16; stride * mcus_y * v * 64],
-                dc_pred: 0,
-            }
+        .map(|(id, h, v, tq)| Component {
+            id,
+            h,
+            v,
+            tq,
+            quant: None,
+            blocks_w: 0,
+            blocks_h: 0,
+            width: 0,
+            height: 0,
+            stride: 0,
+            coefs: Vec::new(),
+            dc_pred: 0,
+            plane: Vec::new(),
+            point_transform: 0,
+            scanned: false,
         })
         .collect();
-    Ok(Frame {
+    let mut frame = Frame {
         progressive,
+        coding,
+        lossless,
+        dnl: false,
         precision,
         width,
         height,
         hmax,
         vmax,
-        mcus_x,
-        mcus_y,
+        mcus_x: 0,
+        mcus_y: 0,
         components,
-    })
+    };
+    if height > 0 {
+        frame.allocate(height)?;
+    }
+    Ok(frame)
+}
+
+impl Frame {
+    /// Sizes the frame and its components for `height` rows, within
+    /// [`MAX_SAMPLES`].
+    fn allocate(&mut self, height: u32) -> Result<()> {
+        let count = self.components.len() as u64;
+        if u64::from(self.width) * u64::from(height) * count > MAX_SAMPLES {
+            return Err(too_large());
+        }
+        self.height = height;
+        let (width, height) = (self.width as usize, height as usize);
+        let (hmax, vmax) = (self.hmax, self.vmax);
+        self.mcus_x = width.div_ceil(8 * hmax);
+        self.mcus_y = height.div_ceil(8 * vmax);
+        let (mcus_x, mcus_y, lossless) = (self.mcus_x, self.mcus_y, self.lossless);
+        self.components.iter_mut().for_each(|c| {
+            let (cw, ch) = ((width * c.h).div_ceil(hmax), (height * c.v).div_ceil(vmax));
+            c.width = cw;
+            c.height = ch;
+            if lossless {
+                c.plane = vec![0; cw * ch];
+            } else {
+                c.blocks_w = cw.div_ceil(8);
+                c.blocks_h = ch.div_ceil(8);
+                c.stride = mcus_x * c.h;
+                c.coefs = vec![0i16; c.stride * mcus_y * c.v * 64];
+            }
+        });
+        Ok(())
+    }
+}
+
+/// The height of a frame of height 0: that of the DNL marker after the
+/// first scan, whose entropy-coded data starts at `pos` (T.81 B.2.5,
+/// docs/adr/0068). The data is read to the first marker that is not RST.
+fn dnl_height(data: &[u8], pos: usize) -> Result<u32> {
+    let missing = || corrupt("no DNL marker after the first scan of a frame of height 0");
+    let mut i = pos;
+    loop {
+        match (data.get(i), data.get(i + 1)) {
+            (Some(0xFF), Some(0 | 0xD0..=0xD7)) => i += 2,
+            (Some(0xFF), Some(0xFF)) => i += 1,
+            (Some(0xFF), Some(0xDC)) => {
+                return match data.get(i + 2..i + 6) {
+                    Some(&[0, 4, 0, 0]) => Err(corrupt("DNL with height 0")),
+                    Some(&[0, 4, a, b]) => Ok(u32::from(u16::from_be_bytes([a, b]))),
+                    _ => Err(corrupt("DNL segment length")),
+                };
+            }
+            (Some(0xFF), _) => return Err(missing()),
+            (Some(_), _) => i += 1,
+            (None, _) => return Err(missing()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +654,9 @@ enum Kind {
     DcRefine,
     AcFirst,
     AcRefine,
+    /// A scan of a lossless frame: `ss` is the predictor, `al` the point
+    /// transform (docs/adr/0068).
+    Lossless,
 }
 
 struct Scan {
@@ -655,7 +750,14 @@ fn parse_sos(body: &[u8], frame: &mut Frame, tables: &Tables) -> Result<Scan> {
         u32::from(params[2] >> 4),
         u32::from(params[2] & 15),
     );
-    let kind = if frame.progressive {
+    let kind = if frame.lossless {
+        if !(1..=7).contains(&ss) || se != 0 || ah != 0 || al >= u32::from(frame.precision) {
+            return Err(corrupt(format!(
+                "lossless scan parameters Ss {ss} Se {se} Ah {ah} Al {al}"
+            )));
+        }
+        Kind::Lossless
+    } else if frame.progressive {
         let dc = ss == 0;
         let bad = (dc && se != 0)
             || (!dc && (ss > se || se > 63 || count != 1))
@@ -678,8 +780,10 @@ fn parse_sos(body: &[u8], frame: &mut Frame, tables: &Tables) -> Result<Scan> {
         }
         Kind::Sequential
     };
-    let needs_dc = matches!(kind, Kind::Sequential | Kind::DcFirst);
+    let needs_dc = matches!(kind, Kind::Sequential | Kind::DcFirst | Kind::Lossless);
     let needs_ac = matches!(kind, Kind::Sequential | Kind::AcFirst | Kind::AcRefine);
+    // Arithmetic coding takes the numbers of its conditioning tables.
+    let huffman = frame.coding == Coding::Huffman;
     let mut components = Vec::with_capacity(count);
     for spec in specs.as_chunks::<2>().0 {
         let (id, td, ta) = (
@@ -696,16 +800,16 @@ fn parse_sos(body: &[u8], frame: &mut Frame, tables: &Tables) -> Result<Scan> {
         if td > 3 || ta > 3 {
             return Err(corrupt("Huffman table number of a scan"));
         }
-        if needs_dc && tables.dc[td].is_none() {
+        if huffman && needs_dc && tables.dc[td].is_none() {
             return Err(corrupt(format!("no DC Huffman table {td}")));
         }
-        if needs_ac && tables.ac[ta].is_none() {
+        if huffman && needs_ac && tables.ac[ta].is_none() {
             return Err(corrupt(format!("no AC Huffman table {ta}")));
         }
         // The quantization table is latched at the component's first scan,
         // as libjpeg does.
         let component = &mut frame.components[index];
-        if component.quant.is_none() {
+        if !frame.lossless && component.quant.is_none() {
             let tq = usize::from(component.tq);
             component.quant = Some(
                 tables.quant[tq].ok_or_else(|| corrupt(format!("no quantization table {tq}")))?,
@@ -897,7 +1001,91 @@ fn decode_ac_refine(
     Ok(())
 }
 
-/// Decodes the entropy-coded data of a scan that starts at `pos`, and
+/// A step of the decoding of a scan: the restart marker that must come
+/// next, or the block `(row, col)` of the `n`-th component of the scan.
+enum Step {
+    Restart(u8),
+    Block { n: usize, row: usize, col: usize },
+}
+
+/// The error of a marker where a restart marker was expected.
+fn unexpected_marker(marker: u8, expected: u8) -> Error {
+    corrupt(format!(
+        "marker FF{marker:02X} where RST{} was expected",
+        expected - 0xD0
+    ))
+}
+
+/// The marker at or after `pos`, past any bytes that are not one (as
+/// libjpeg's `next_marker`), and the position after it.
+fn next_marker(data: &[u8], pos: usize) -> Result<(u8, usize)> {
+    let mut i = pos;
+    loop {
+        match (data.get(i), data.get(i + 1)) {
+            (Some(0xFF), Some(0)) => i += 2,
+            (Some(0xFF), Some(0xFF)) => i += 1,
+            (Some(0xFF), Some(&m)) => return Ok((m, i + 2)),
+            (Some(_), _) => i += 1,
+            _ => return Err(corrupt("data ends in the entropy-coded data")),
+        }
+    }
+}
+
+/// Visits the blocks of a scan in their order, with the restart markers
+/// between the intervals of `restart_interval` MCUs (T.81 A.2).
+fn for_each_block(
+    frame: &mut Frame,
+    scan: &Scan,
+    restart_interval: usize,
+    mut f: impl FnMut(&mut Frame, Step) -> Result<()>,
+) -> Result<()> {
+    let single = scan.components.len() == 1;
+    let (mcus_x, mcus_y) = if single {
+        let c = &frame.components[scan.components[0].0];
+        (c.blocks_w, c.blocks_h)
+    } else {
+        (frame.mcus_x, frame.mcus_y)
+    };
+    for m in 0..mcus_x * mcus_y {
+        if restart_interval > 0 && m > 0 && m % restart_interval == 0 {
+            let expected = 0xD0 + ((m / restart_interval - 1) % 8) as u8;
+            f(frame, Step::Restart(expected))?;
+        }
+        let (mx, my) = (m % mcus_x, m / mcus_x);
+        if single {
+            f(
+                frame,
+                Step::Block {
+                    n: 0,
+                    row: my,
+                    col: mx,
+                },
+            )?;
+        } else {
+            for n in 0..scan.components.len() {
+                let (h, v) = {
+                    let c = &frame.components[scan.components[n].0];
+                    (c.h, c.v)
+                };
+                for by in 0..v {
+                    for bx in 0..h {
+                        f(
+                            frame,
+                            Step::Block {
+                                n,
+                                row: my * v + by,
+                                col: mx * h + bx,
+                            },
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decodes the Huffman-coded data of a scan that starts at `pos`, and
 /// returns the position after it (at the marker that follows).
 fn decode_scan(
     data: &[u8],
@@ -908,28 +1096,30 @@ fn decode_scan(
     restart_interval: usize,
 ) -> Result<usize> {
     let mut input = BitReader::new(data, pos);
-    let single = scan.components.len() == 1;
-    let (mcus_x, mcus_y) = if single {
-        let c = &frame.components[scan.components[0].0];
-        (c.blocks_w, c.blocks_h)
-    } else {
-        (frame.mcus_x, frame.mcus_y)
-    };
     // The run of end-of-bands of a progressive AC scan (T.81 G.1.2.2).
     let mut eobrun = 0u32;
     frame.components.iter_mut().for_each(|c| c.dc_pred = 0);
-    let block = |input: &mut BitReader,
-                 frame: &mut Frame,
-                 eobrun: &mut u32,
-                 (index, td, ta): (usize, Option<usize>, Option<usize>),
-                 row: usize,
-                 col: usize|
-     -> Result<()> {
+    for_each_block(frame, scan, restart_interval, |frame, step| {
+        let (n, row, col) = match step {
+            Step::Restart(expected) => {
+                let (marker, after) = input.marker()?;
+                if marker != expected {
+                    return Err(unexpected_marker(marker, expected));
+                }
+                input = BitReader::new(data, after);
+                eobrun = 0;
+                frame.components.iter_mut().for_each(|c| c.dc_pred = 0);
+                return Ok(());
+            }
+            Step::Block { n, row, col } => (n, row, col),
+        };
+        let (index, td, ta) = scan.components[n];
         let component = &mut frame.components[index];
         let at = (row * component.stride + col) * 64;
         let block = &mut component.coefs[at..at + 64];
         let dc = td.and_then(|t| tables.dc[t].as_ref());
         let ac = ta.and_then(|t| tables.ac[t].as_ref());
+        let input = &mut input;
         match (scan.kind, dc, ac) {
             (Kind::Sequential, Some(dc), Some(ac)) => {
                 decode_sequential(input, block, &mut component.dc_pred, dc, ac)
@@ -938,49 +1128,11 @@ fn decode_scan(
                 decode_dc_first(input, block, &mut component.dc_pred, dc, scan.al)
             }
             (Kind::DcRefine, _, _) => decode_dc_refine(input, block, scan.al),
-            (Kind::AcFirst, _, Some(ac)) => decode_ac_first(input, block, eobrun, ac, scan),
-            (Kind::AcRefine, _, Some(ac)) => decode_ac_refine(input, block, eobrun, ac, scan),
+            (Kind::AcFirst, _, Some(ac)) => decode_ac_first(input, block, &mut eobrun, ac, scan),
+            (Kind::AcRefine, _, Some(ac)) => decode_ac_refine(input, block, &mut eobrun, ac, scan),
             _ => Err(corrupt("no Huffman table for the scan")),
         }
-    };
-    for m in 0..mcus_x * mcus_y {
-        if restart_interval > 0 && m > 0 && m % restart_interval == 0 {
-            let (marker, after) = input.marker()?;
-            let expected = 0xD0 + ((m / restart_interval - 1) % 8) as u8;
-            if marker != expected {
-                return Err(corrupt(format!(
-                    "marker FF{marker:02X} where RST{} was expected",
-                    expected - 0xD0
-                )));
-            }
-            input = BitReader::new(data, after);
-            eobrun = 0;
-            frame.components.iter_mut().for_each(|c| c.dc_pred = 0);
-        }
-        let (mx, my) = (m % mcus_x, m / mcus_x);
-        if single {
-            block(&mut input, frame, &mut eobrun, scan.components[0], my, mx)?;
-        } else {
-            for &spec in &scan.components {
-                let (h, v) = {
-                    let c = &frame.components[spec.0];
-                    (c.h, c.v)
-                };
-                for by in 0..v {
-                    for bx in 0..h {
-                        block(
-                            &mut input,
-                            frame,
-                            &mut eobrun,
-                            spec,
-                            my * v + by,
-                            mx * h + bx,
-                        )?;
-                    }
-                }
-            }
-        }
-    }
+    })?;
     // The position of the marker after the scan; it is read by the caller.
     let (_, after) = input.marker()?;
     Ok(after - 2)
@@ -1021,6 +1173,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
     }
     let mut pos = 2;
     let mut tables = Tables::default();
+    let mut conditioning = arith::Conditioning::default();
     let mut frame: Option<Frame> = None;
     let mut adobe = None;
     let mut restart_interval = 0usize;
@@ -1040,7 +1193,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
             0xD9 => break,
             0xD8 => return Err(corrupt("SOI marker twice")),
             0xD0..=0xD7 => return Err(corrupt("RST marker outside a scan")),
-            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+            0xC5..=0xC7 | 0xCD..=0xCF => {
                 return Err(unsupported(format!("SOF{}", marker - 0xC0)));
             }
             0x01..=0xBF => return Err(corrupt(format!("marker FF{marker:02X}"))),
@@ -1058,7 +1211,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
         };
         pos += length;
         match marker {
-            0xC0..=0xC2 => {
+            0xC0..=0xC3 | 0xC9..=0xCB => {
                 if frame.is_some() {
                     return Err(corrupt("a second frame"));
                 }
@@ -1072,13 +1225,28 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 };
                 restart_interval = usize::from(u16::from_be_bytes([*a, *b]));
             }
-            0xDC => return Err(unsupported("DNL marker")),
+            0xCC => conditioning.read(body)?,
+            // The DNL after the first scan, whose height was read before
+            // the scan (docs/adr/0068).
+            0xDC if frame.as_ref().is_some_and(|f| f.dnl) => {}
+            0xDC => return Err(corrupt("DNL marker in a frame with a height")),
             0xDA => {
                 let Some(frame) = frame.as_mut() else {
                     return Err(corrupt("scan before the frame"));
                 };
+                if frame.height == 0 {
+                    frame.allocate(dnl_height(data, pos)?)?;
+                    frame.dnl = true;
+                }
                 let scan = parse_sos(body, frame, &tables)?;
-                pos = decode_scan(data, pos, frame, &tables, &scan, restart_interval)?;
+                let ri = restart_interval;
+                pos = match (frame.lossless, frame.coding) {
+                    (true, _) => lossless::decode_scan(data, pos, frame, &tables, &scan, ri)?,
+                    (false, Coding::Huffman) => decode_scan(data, pos, frame, &tables, &scan, ri)?,
+                    (false, Coding::Arithmetic) => {
+                        arith::decode_scan(data, pos, frame, &conditioning, &scan, ri)?
+                    }
+                };
                 scans += 1;
                 if scans > MAX_SCANS {
                     return Err(Error::new(format!("JPEG with more than {MAX_SCANS} scans")));
@@ -1194,6 +1362,9 @@ fn upsample_row(
 pub fn decode(data: &[u8]) -> Result<Image> {
     let Parsed { mut frame, adobe } = parse(data)?;
     let transform = transform(frame.components.len(), adobe)?;
+    if frame.lossless {
+        return decode_lossless(&frame, transform);
+    }
     let precision = frame.precision;
     let (width, height) = (frame.width as usize, frame.height as usize);
     let count = frame.components.len();
@@ -1245,6 +1416,98 @@ pub fn decode(data: &[u8]) -> Result<Image> {
         samples,
     })
 }
+
+/// The length of the JPEG at the start of `data`, to the end of its EOI
+/// marker: its segments are skipped by their lengths, and the
+/// entropy-coded data after an SOS to the next marker that is not RST
+/// (docs/adr/0068). Nothing is decoded.
+pub fn length(data: &[u8]) -> Result<usize> {
+    if data.get(..2) != Some(&[0xFF, 0xD8]) {
+        return Err(corrupt("no SOI marker"));
+    }
+    let ends = || corrupt("data ends before EOI");
+    let mut pos = 2;
+    loop {
+        while data.get(pos..pos + 2) == Some(&[0xFF, 0xFF]) {
+            pos += 1;
+        }
+        let marker = match data.get(pos..pos + 2) {
+            Some(&[0xFF, m]) if m != 0 => m,
+            Some(_) => return Err(corrupt("a marker was expected")),
+            None => return Err(ends()),
+        };
+        pos += 2;
+        match marker {
+            0xD9 => return Ok(pos),
+            0x01 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let length = match data.get(pos..pos + 2) {
+            Some(&[a, b]) => usize::from(u16::from_be_bytes([a, b])),
+            _ => return Err(ends()),
+        };
+        if length < 2 {
+            return Err(corrupt("marker segment shorter than its length field"));
+        }
+        pos += length;
+        if marker == 0xDA {
+            loop {
+                match (data.get(pos), data.get(pos + 1)) {
+                    (Some(0xFF), Some(0 | 0xD0..=0xD7)) => pos += 2,
+                    (Some(0xFF), Some(0xFF)) => pos += 1,
+                    (Some(0xFF), Some(_)) => break,
+                    (Some(_), _) => pos += 1,
+                    (None, _) => return Err(ends()),
+                }
+            }
+        }
+    }
+}
+
+/// The samples of a lossless frame: each scaled up by its point
+/// transform, within the precision, then the colour transform and the
+/// reduction to 8 bits by `div_round(v × 255, 2^p − 1)` (docs/adr/0068).
+fn decode_lossless(frame: &Frame, transform: Transform) -> Result<Image> {
+    let precision = frame.precision;
+    let max = ((1u32 << precision) - 1) as u16;
+    if let Some(c) = frame.components.iter().find(|c| !c.scanned) {
+        return Err(corrupt(format!("component {} has no scan", c.id)));
+    }
+    let count = frame.components.len();
+    let pixels = frame.width as usize * frame.height as usize;
+    let sample = |k: usize, i: usize| {
+        let c = &frame.components[k];
+        (u32::from(c.plane[i]) << c.point_transform).min(u32::from(max)) as u16
+    };
+    let samples = (0..pixels)
+        .flat_map(|i| {
+            let pixel: [u16; 4] = std::array::from_fn(|k| if k < count { sample(k, i) } else { 0 });
+            let out: [u8; 4] = match transform {
+                Transform::None => pixel.map(|v| to_eight_bits(v, precision)),
+                Transform::YCbCr | Transform::Ycck => {
+                    let rgb = ycbcr_to_rgb([pixel[0], pixel[1], pixel[2]], precision);
+                    let rgb = if transform == Transform::Ycck {
+                        rgb.map(|v| max - v)
+                    } else {
+                        rgb
+                    };
+                    [rgb[0], rgb[1], rgb[2], pixel[3]].map(|v| to_eight_bits(v, precision))
+                }
+            };
+            out.into_iter().take(count)
+        })
+        .collect();
+    Ok(Image {
+        width: frame.width,
+        height: frame.height,
+        components: count as u8,
+        precision,
+        samples,
+    })
+}
+
+mod arith;
+mod lossless;
 
 #[cfg(test)]
 mod tests;

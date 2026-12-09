@@ -64,7 +64,7 @@ const CLASS: [u8; 256] = {
     t
 };
 
-fn is_regular(c: u8) -> bool {
+pub fn is_regular(c: u8) -> bool {
     !is_whitespace(c) && !is_delimiter(c)
 }
 

@@ -585,28 +585,24 @@ fn errors_of_images() {
         )
     };
     let gray8 = "/ColorSpace /DeviceGray /BitsPerComponent 8";
-    let e = one(&format!("{gray8} /Decode [0 0.5]"), &[0; 4]);
-    assert!(e.contains("unsupported Decode"), "{e}");
+    // docs/adr/0068 reads any Decode, ImageMask, Mask, Interpolate and
+    // skips Name; a Decode of another length and an unknown key are
+    // errors.
     let e = one(&format!("{gray8} /Decode [1 0 1 0]"), &[0; 4]);
     assert!(e.contains("unsupported Decode"), "{e}");
-    let e = one("/ImageMask true /BitsPerComponent 1", &[0; 2]);
-    assert!(e.contains("unsupported ImageMask"), "{e}");
-    let e = one(&format!("{gray8} /Mask [0 0]"), &[0; 4]);
+    let e = one(&format!("{gray8} /Mask [0 0 0]"), &[0; 4]);
     assert!(e.contains("unsupported Mask"), "{e}");
-    let e = one(&format!("{gray8} /Interpolate true"), &[0; 4]);
-    assert!(e.contains("unsupported Interpolate"), "{e}");
-    let e = one(&format!("{gray8} /Name /Im1"), &[0; 4]);
-    assert!(e.contains("unsupported Name"), "{e}");
+    let e = one(&format!("{gray8} /Foo 1"), &[0; 4]);
+    assert!(e.contains("unsupported Foo"), "{e}");
+    let e = one("/ImageMask true /BitsPerComponent 2", &[0; 2]);
+    assert!(e.contains("unsupported BitsPerComponent 2"), "{e}");
+    let e = one("/ImageMask true /Decode [0 0.5]", &[0; 2]);
+    assert!(e.contains("unsupported Decode"), "{e}");
     let e = one("/ColorSpace /DeviceGray /BitsPerComponent 3", &[0; 4]);
     assert!(e.contains("unsupported BitsPerComponent 3"), "{e}");
     // docs/adr/0065 reads DeviceRGB; Pattern is no space of an image.
     let e = one("/ColorSpace /Pattern /BitsPerComponent 8", &[0; 4]);
     assert!(e.contains("unsupported ColorSpace Pattern"), "{e}");
-    let e = one(
-        "/ColorSpace [/Indexed /DeviceGray 1 <40c0>] /BitsPerComponent 16",
-        &[0; 8],
-    );
-    assert!(e.contains("unsupported BitsPerComponent 16"), "{e}");
     let e = one(
         &format!("{gray8} /DecodeParms << /Predictor 16 >>"),
         &[0; 4],
@@ -673,9 +669,10 @@ fn errors_of_images() {
 }
 
 #[test]
-fn an_indexed_decode_is_absent_or_zero_to_hival() {
-    // docs/adr/0029: hival 3; [3 0] (the inversion of the components) and
-    // [0 1] are errors, [0 3] is the default.
+fn an_indexed_decode_maps_the_samples_to_indices() {
+    // hival 3: [0 3] keeps the indices (docs/adr/0029), and so does
+    // [0 255]; any other array maps the samples to the indices
+    // `round(Dmin + v × (Dmax − Dmin) / 255)` (docs/adr/0068).
     let indexed = "/ColorSpace [/Indexed /DeviceGray 3 <104080f0>] /BitsPerComponent 8";
     let samples = [0, 1, 2, 3];
     let plain = two_by_two(indexed, &samples);
@@ -697,10 +694,16 @@ fn an_indexed_decode_is_absent_or_zero_to_hival() {
             )],
         )
     };
-    let e = fails("[3 0]");
-    assert!(e.contains("unsupported Decode [3 0]"), "{e}");
-    let e = fails("[0 1]");
-    assert!(e.contains("unsupported Decode [0 1]"), "{e}");
+    assert_eq!(
+        two_by_two(&format!("{indexed} /Decode [0 255]"), &samples),
+        plain
+    );
+    // [3 0]: 3 − 3v / 255 rounds to 3 for v up to 3; [0 1]: v / 255 to 0.
+    let c = two_by_two(&format!("{indexed} /Decode [3 0]"), &samples);
+    assert_eq!(c.pixel(0, 0), [0xf0; 3]);
+    assert_eq!(c.pixel(1, 1), [0xf0; 3]);
+    let c = two_by_two(&format!("{indexed} /Decode [0 1]"), &samples);
+    assert_eq!(c.pixel(1, 1), [0x10; 3]);
     let e = fails("[0 3 0 3]");
     assert!(e.contains("unsupported Decode"), "{e}");
 }
@@ -739,23 +742,29 @@ fn errors_of_smasks() {
             ],
         )
     };
+    // docs/adr/0068 reads Matte, 1 to 16 bits and any Decode.
     let e = with_mask(image(
-        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0]",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte 0",
         &[0],
     ));
     assert!(e.contains("unsupported Matte"), "{e}");
     let e = with_mask(image(
-        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 4",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0 0]",
         &[0],
     ));
-    assert!(e.contains("BitsPerComponent 4"), "{e}");
+    assert!(e.contains("Matte of 2 components"), "{e}");
+    let e = with_mask(image(
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 3",
+        &[0],
+    ));
+    assert!(e.contains("BitsPerComponent 3"), "{e}");
     let e = with_mask(image(
         "/Width 1 /Height 1 /ColorSpace /DeviceCMYK /BitsPerComponent 8",
         &[0; 4],
     ));
     assert!(e.contains("DeviceCMYK"), "{e}");
     let e = with_mask(image(
-        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0]",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0 1 0]",
         &[0],
     ));
     assert!(e.contains("Decode"), "{e}");

@@ -1830,11 +1830,18 @@ impl Renderer<'_> {
         if signed_area(&corners) == 0 {
             return Ok(());
         }
-        let mask = picture.mask.as_ref().map(|m| (m.width, m.height));
+        let mask = picture
+            .mask
+            .as_ref()
+            .filter(|_| !picture.stencil)
+            .map(|m| (m.width, m.height));
         let Some(mapping) = Mapping::new(&self.state.ctm, picture.width, picture.height, mask)?
         else {
             return Ok(());
         };
+        if picture.stencil {
+            return self.within_optional(visible, |r| r.place_stencil(picture, &mapping));
+        }
         if !self.paints() || !visible {
             return Ok(());
         }
@@ -1854,6 +1861,90 @@ impl Renderer<'_> {
         });
         self.quad = quad;
         drawn
+    }
+
+    /// Draws an inline image as the image XObject of its dictionary and
+    /// data, with a color space of the resources by its name; it is not
+    /// kept in the cache of images (docs/adr/0068). A `d1` glyph draws
+    /// only stencil masks (docs/adr/0075).
+    fn inline_image(&mut self, image: &content::InlineImage) -> Result<()> {
+        let stencil = image.dict.get(b"ImageMask".as_slice()) == Some(&Object::Bool(true));
+        if self.uncolored && !stencil {
+            return Ok(());
+        }
+        let mut dict = image.dict.clone();
+        if let Some(Object::Name(name)) = dict.get(b"ColorSpace".as_slice())
+            && Device::from_name(name).is_none()
+        {
+            let space = self
+                .doc
+                .get_dict(&self.resources, "ColorSpace")?
+                .and_then(|spaces| spaces.get(name.as_slice()).cloned())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "no color space {} in the resources",
+                        content::keyword_name(name)
+                    ))
+                })?;
+            dict.insert(b"ColorSpace".to_vec(), space);
+        }
+        let stream = Stream {
+            dict,
+            data: image.data.to_vec(),
+        };
+        let picture = picture::load_with(self.doc, &stream, self.state.rendering)?;
+        self.place(&picture)
+    }
+
+    /// Paints a stencil mask in the fill color (docs/adr/0068): the
+    /// coverage of the image's parallelogram, times the opacity of the
+    /// mask at each pixel, becomes the clip of a fill of the pixels it
+    /// covers, within a saved state. The check reads the paint.
+    fn place_stencil(&mut self, picture: &Picture, mapping: &Mapping) -> Result<()> {
+        let paint = self.state.fill.clone();
+        if !self.paints() {
+            return self.check_paint(paint);
+        }
+        self.save()?;
+        let result = self.fill_stencil(picture, mapping, paint);
+        let saved = self
+            .stack
+            .pop()
+            .expect("the state saved for the stencil mask");
+        self.state = saved.graphics;
+        self.text = saved.text;
+        self.clips.truncate(self.state.clip.map_or(0, |i| i + 1));
+        result
+    }
+
+    fn fill_stencil(
+        &mut self,
+        picture: &Picture,
+        mapping: &Mapping,
+        paint: Option<Paint>,
+    ) -> Result<()> {
+        let quad = std::mem::take(&mut self.quad);
+        let clipped = self.clip_to(&quad, FillRule::NonZero);
+        self.quad = quad;
+        clipped?;
+        let Some(index) = self.state.clip else {
+            return Ok(());
+        };
+        self.clips
+            .get_mut(index)
+            .modulate(|y, x0, values| picture::stencil_row(mapping, picture, y, x0, values));
+        let Some((x0, y0, x1, y1)) = self.clips.get(index).bounds() else {
+            return Ok(());
+        };
+        let one = crate::raster::ONE;
+        let at = |x: usize, y: usize| (x as i32 * one, y as i32 * one);
+        let mut rect = Path::new();
+        rect.move_to(at(x0, y0));
+        rect.line_to(at(x1, y0));
+        rect.line_to(at(x1, y1));
+        rect.line_to(at(x0, y1));
+        rect.close();
+        self.painting(false, |r| r.fill_with(&rect, FillRule::NonZero, paint))
     }
 
     /// The `BBox` of a form and its `Matrix` (ISO 32000-1 8.10.1).
@@ -1929,7 +2020,10 @@ impl Renderer<'_> {
             )));
         }
         let mut ops = Vec::new();
-        content::parse_into_for_version(&content, &mut ops, self.doc.version())?;
+        {
+            let spaces = content::space_components(self.doc, Some(&resources));
+            content::parse_into_with_spaces(&content, &mut ops, self.doc.version(), &spaces)?;
+        }
         content::check_resources(self.doc, &resources, &ops)?;
         // A form whose OC is not visible is interpreted without painting
         // (docs/adr/0074).
@@ -2213,6 +2307,7 @@ impl Renderer<'_> {
         }
         match op {
             Operator::Save => self.save()?,
+            Operator::InlineImage(image) => self.inline_image(image)?,
             Operator::Restore => {
                 let saved = self.stack.pop().ok_or_else(|| Error::new("Q without q"))?;
                 self.check_text_mode(saved.graphics.render_mode)?;
@@ -2667,7 +2762,8 @@ fn interpret_ops<'c>(
 ) -> Result<()> {
     // Operators parsed by the check of the page are given as they are.
     if parse {
-        content::parse_into_for_version(&page.contents, ops, doc.version())?;
+        let spaces = content::space_components(doc, Some(&page.resources));
+        content::parse_into_with_spaces(&page.contents, ops, doc.version(), &spaces)?;
     }
     content::check_resources(doc, &page.resources, ops)?;
     let (width, height) = page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
@@ -3160,3 +3256,6 @@ mod adr0072_tests;
 
 #[cfg(test)]
 mod adr0073_tests;
+
+#[cfg(test)]
+mod adr0068_tests;
