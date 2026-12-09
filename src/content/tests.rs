@@ -90,7 +90,7 @@ fn wrong_operands_are_errors() {
         ("1 f", "f"),
         ("1 2 3 k", "k"),
         ("1 cs", "cs"),
-        ("/A scn", "scn"),
+        ("/A /B scn", "scn"),
         ("BT 1 Tf ET", "Tf"),
         ("BT /F1 /F2 Tf ET", "Tf"),
         ("BT 1 Tj ET", "Tj"),
@@ -504,6 +504,18 @@ fn show(ops: &[Op]) -> String {
         FillSpace(n) => format!("cs({})", name(n)),
         FillColor(c) => format!("scn({})", nums(c.as_slice())),
         StrokeColor(c) => format!("SCN({})", nums(c.as_slice())),
+        FillPattern(n, c) => format!(
+            "scn({}{})",
+            c.as_ref()
+                .map_or(String::new(), |c| nums(c.as_slice()) + ","),
+            name(n)
+        ),
+        StrokePattern(n, c) => format!(
+            "SCN({}{})",
+            c.as_ref()
+                .map_or(String::new(), |c| nums(c.as_slice()) + ","),
+            name(n)
+        ),
         BeginText => "BT".into(),
         EndText => "ET".into(),
         Font(n, s) => format!("Tf({},{s})", name(n)),
@@ -802,6 +814,9 @@ const CASES_OF_OPERANDS: &[(&str, &str)] = &[
     ("2147483648 scn", "error: offset 11: wrong operands of scn"),
     ("1 2 scn", "scn(1,2)"),
     ("1 2 3 SCN", "SCN(1,2,3)"),
+    ("/P1 scn", "scn(/P1)"),
+    ("1 0 0 /P2 SCN", "SCN(1,0,0,/P2)"),
+    ("/P1 1 scn", "error: offset 6: wrong operands of scn"),
     (
         "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 scn",
         "error: offset 66: wrong operands of scn",

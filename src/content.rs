@@ -70,6 +70,11 @@ pub enum Operator<'a> {
     /// Pattern (docs/adr/0065).
     FillColor(Components),
     StrokeColor(Components),
+    /// `scn` and `SCN` whose last operand is the name of a pattern of the
+    /// resources, after the components of the base color of an uncolored
+    /// pattern (docs/adr/0072).
+    FillPattern(Cow<'a, [u8]>, Option<Components>),
+    StrokePattern(Cow<'a, [u8]>, Option<Components>),
     BeginText,
     EndText,
     Font(Cow<'a, [u8]>, Fixed),
@@ -270,6 +275,8 @@ impl Operator<'_> {
             StrokeComponents(c) => StrokeComponents(c),
             FillColor(v) => FillColor(v),
             StrokeColor(v) => StrokeColor(v),
+            FillPattern(name, c) => FillPattern(owned_name(name), c),
+            StrokePattern(name, c) => StrokePattern(owned_name(name), c),
             BeginText => BeginText,
             EndText => EndText,
             Font(name, size) => Font(owned_name(name), size),
@@ -466,8 +473,16 @@ fn operator<'a>(
             [n] => name(n).map(|n| (FillSpace(n), Place::Anywhere)),
             _ => None,
         },
-        b"scn" => components(operands, MAX_COMPONENTS).map(|c| (FillColor(c), Place::Anywhere)),
-        b"SCN" => components(operands, MAX_COMPONENTS).map(|c| (StrokeColor(c), Place::Anywhere)),
+        b"scn" => match operands {
+            [values @ .., n @ Operand::Name(_)] => pattern_components(values)
+                .and_then(|c| name(n).map(|n| (FillPattern(n, c), Place::Anywhere))),
+            _ => components(operands, MAX_COMPONENTS).map(|c| (FillColor(c), Place::Anywhere)),
+        },
+        b"SCN" => match operands {
+            [values @ .., n @ Operand::Name(_)] => pattern_components(values)
+                .and_then(|c| name(n).map(|n| (StrokePattern(n, c), Place::Anywhere))),
+            _ => components(operands, MAX_COMPONENTS).map(|c| (StrokeColor(c), Place::Anywhere)),
+        },
         b"BT" => return none(BeginText, Place::Page),
         b"ET" => return none(EndText, Place::Text),
         b"Tf" => match operands {
@@ -577,6 +592,16 @@ fn components(operands: &[Operand], most: usize) -> Option<Components> {
         .zip(values.iter_mut())
         .try_for_each(|(o, v)| o.number().map(|n| *v = n))?;
     Components::new(&values[..operands.len()])
+}
+
+/// The components before the pattern name of `scn` and `SCN`
+/// (docs/adr/0072): none, or up to [`MAX_COMPONENTS`] numbers.
+fn pattern_components(values: &[Operand]) -> Option<Option<Components>> {
+    if values.is_empty() {
+        Some(None)
+    } else {
+        components(values, MAX_COMPONENTS).map(Some)
+    }
 }
 
 /// The dash array of `d`: numbers, none negative (docs/adr/0025).
@@ -995,7 +1020,9 @@ pub fn check_resources(doc: &Document, resources: &Dict, ops: &[Op]) -> Result<(
     ops.iter().try_for_each(|op| {
         let (kind, dict, name) = match &op.operator {
             Operator::Font(n, _) => ("font", &fonts, n),
-            Operator::FillSpace(n) | Operator::StrokeSpace(n) if Device::from_name(n).is_some() => {
+            Operator::FillSpace(n) | Operator::StrokeSpace(n)
+                if Device::from_name(n).is_some() || n.as_ref() == b"Pattern" =>
+            {
                 return Ok(());
             }
             Operator::FillSpace(n) | Operator::StrokeSpace(n) => ("color space", &spaces, n),

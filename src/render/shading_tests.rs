@@ -199,10 +199,10 @@ fn adr0033_i3_rejects_bad_shadings_in_the_preflight() {
         ("/Ramp /Ramp sh", valid.clone(), "wrong operands of sh"),
         ("BT /Ramp sh ET", valid.clone(), "sh inside a text object"),
         ("0 0 m /Ramp sh n", valid.clone(), "sh inside a path"),
-        ("/Ramp sh", valid.replace("ShadingType 2", "ShadingType 4"), "unsupported ShadingType 4"),
+        ("/Ramp sh", valid.replace("ShadingType 2", "ShadingType 8"), "unsupported ShadingType 8"),
         ("/Ramp sh", valid.replace("5.5", "1.5"), "degenerate axial shading"),
-        ("/Ramp sh", valid.replace("/N 1", "/N 1 /Range [0 1]"), "unsupported shading key Range"),
-        ("/Ramp sh", valid.replace(CMYK_RAMP, "<< /FunctionType 3 /Domain [0 1] /Bounds [0] /Encode [0 1 0 1] /Functions [5 0 R 5 0 R] >>"), "invalid shading Bounds"),
+        ("/Ramp sh", valid.replace("[true true]", "[true]"), "invalid shading Extend"),
+        ("/Ramp sh", valid.replace(CMYK_RAMP, &format!("<< /FunctionType 3 /Domain [0 1] /Bounds [2] /Encode [0 1 0 1] /Functions [{CMYK_RAMP} {CMYK_RAMP}] >>")), "malformed Bounds"),
     ] {
         let pdf = page(&shading, content);
         let doc = Document::parse(&pdf).unwrap();

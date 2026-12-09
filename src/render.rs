@@ -21,6 +21,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 mod fallback;
+mod mesh;
+mod pattern;
 mod shading;
 
 pub(crate) use fallback::FallbackNotice;
@@ -264,12 +266,12 @@ struct GraphicsState {
     miter_limit: Fixed,
     dash: Arc<[Fixed]>,
     dash_phase: Fixed,
-    // The colors of the fill and the stroke; none when the space paints
-    // nothing (docs/adr/0065).
-    fill: Option<[u8; 3]>,
-    fill_space: ColorSpace,
-    stroke: Option<[u8; 3]>,
-    stroke_space: ColorSpace,
+    // The colors of the fill and the stroke, or their patterns; none when
+    // the space paints nothing (docs/adr/0065, 0072).
+    fill: Option<Paint>,
+    fill_space: Space,
+    stroke: Option<Paint>,
+    stroke_space: Space,
     // The components of the colors whose spaces take the rendering, so
     // that a new intent converts them again (docs/adr/0066).
     fill_values: Option<Components>,
@@ -296,6 +298,82 @@ struct GraphicsState {
     word_spacing: Fixed,
     leading: Fixed,
     rise: Fixed,
+}
+
+/// What a fill or a stroke paints: a color, or a pattern (docs/adr/0072).
+#[derive(Clone, Debug)]
+enum Paint {
+    Rgb([u8; 3]),
+    Pattern(Arc<pattern::Fill>),
+}
+
+/// The color space of the fill or the stroke: a space of colors, or the
+/// Pattern space with its base for uncolored patterns (docs/adr/0072).
+#[derive(Clone, Debug)]
+enum Space {
+    Color(ColorSpace),
+    Pattern(Option<ColorSpace>),
+}
+
+impl Space {
+    /// The color of `sc`, `SC`, `scn` or `SCN` (`op`) with numbers.
+    fn color(&self, op: &str, values: &[Fixed], rendering: Rendering) -> Result<Option<Paint>> {
+        let color = match self {
+            Space::Color(space) if op.eq_ignore_ascii_case("sc") => {
+                space.sc(op, values, rendering)?
+            }
+            Space::Color(space) => space.scn(op, values, rendering)?,
+            Space::Pattern(_) => {
+                return Err(Error::new(format!(
+                    "{op} without a pattern in a Pattern color space"
+                )));
+            }
+        };
+        Ok(color.map(Paint::Rgb))
+    }
+
+    /// The components of a color to keep: those of a space that takes the
+    /// rendering (docs/adr/0066).
+    fn kept(&self, values: &[Fixed]) -> Option<Components> {
+        match self {
+            Space::Color(space) => kept(space, values),
+            Space::Pattern(_) => None,
+        }
+    }
+}
+
+impl GraphicsState {
+    /// The initial graphics state under a CTM (ISO 32000-2 8.4.1).
+    fn initial(ctm: Matrix) -> Result<GraphicsState> {
+        Ok(GraphicsState {
+            ctm,
+            line_width: Fixed::ONE,
+            path_flatness: DEFAULT_PATH_FLATNESS,
+            cap: Cap::Butt,
+            line_join: 0,
+            miter_limit: Fixed::from_int(10)?,
+            dash: Arc::from([]),
+            dash_phase: Fixed::ZERO,
+            fill: Some(Paint::Rgb([0, 0, 0])),
+            fill_space: Space::Color(ColorSpace::Device(Device::Gray)),
+            stroke: Some(Paint::Rgb([0, 0, 0])),
+            stroke_space: Space::Color(ColorSpace::Device(Device::Gray)),
+            fill_values: None,
+            stroke_values: None,
+            rendering: Rendering::DEFAULT,
+            clip: None,
+            clips: 0,
+            own_clip: false,
+            font: None,
+            font_size: Fixed::ZERO,
+            h_scale: Fixed::ONE,
+            render_mode: 0,
+            character_spacing: Fixed::ZERO,
+            word_spacing: Fixed::ZERO,
+            leading: Fixed::ZERO,
+            rise: Fixed::ZERO,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -357,6 +435,11 @@ struct Renderer<'a> {
     // (docs/adr/0075).
     type3_depth: usize,
     uncolored: bool,
+    // The map of the default space of the content being drawn, on which
+    // the matrices of its patterns are, and how many cells of tiling
+    // patterns the content is within (docs/adr/0072).
+    pattern_base: Matrix,
+    pattern_depth: usize,
     // The forms placed in the page so far and the bytes of their contents
     // (docs/adr/0030).
     forms: usize,
@@ -448,8 +531,19 @@ impl Renderer<'_> {
         to_device(&self.state.ctm, x, y)
     }
 
-    fn fill(&mut self, path: &Path, rgb: Option<[u8; 3]>) {
-        self.fill_with(path, FillRule::NonZero, rgb);
+    fn fill(&mut self, path: &Path, paint: Option<Paint>) -> Result<()> {
+        self.fill_with(path, FillRule::NonZero, paint)
+    }
+
+    /// Reads the pattern of a paint in the check, where nothing is filled,
+    /// so that the errors of its content are found (docs/adr/0072).
+    fn check_paint(&mut self, paint: Option<Paint>) -> Result<()> {
+        match paint {
+            Some(Paint::Pattern(fill)) if !self.paint => {
+                self.fill_pattern(&Path::new(), FillRule::NonZero, &fill)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether pixels are painted: the page is rendered, and the content
@@ -505,13 +599,19 @@ impl Renderer<'_> {
         result
     }
 
-    /// Fills a path under a rule with a color, within the clip if there is
-    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065), nor
-    /// does hidden optional content (docs/adr/0074).
-    fn fill_with(&mut self, path: &Path, rule: FillRule, rgb: Option<[u8; 3]>) {
-        let Some(rgb) = rgb.filter(|_| self.paints()) else {
-            return;
+    /// Fills a path under a rule with a color or a pattern (docs/adr/0072),
+    /// within the clip if there is one (docs/adr/0027). No color paints
+    /// nothing (docs/adr/0065), nor does hidden optional content
+    /// (docs/adr/0074).
+    fn fill_with(&mut self, path: &Path, rule: FillRule, paint: Option<Paint>) -> Result<()> {
+        let rgb = match paint {
+            None => return Ok(()),
+            Some(Paint::Pattern(fill)) => return self.fill_pattern(path, rule, &fill),
+            Some(Paint::Rgb(rgb)) => rgb,
         };
+        if !self.paints() {
+            return Ok(());
+        }
         match self.state.clip {
             None => self.canvas.fill(path, rule, rgb, &mut self.scratch),
             Some(i) => {
@@ -519,6 +619,7 @@ impl Renderer<'_> {
                     .fill_within(path, rule, rgb, &mut self.scratch, self.clips.get(i))
             }
         }
+        Ok(())
     }
 
     /// Whether the user path is built beside the device path: the CTM
@@ -627,9 +728,12 @@ impl Renderer<'_> {
                 let mut outline = std::mem::take(&mut self.outline);
                 outline.clear();
                 stroke_styled_into(path, &style, &frame, &mut self.strokes, &mut outline);
-                let rgb = self.state.stroke;
-                self.fill(&outline, rgb);
+                let paint = self.state.stroke.clone();
+                let filled = self.fill(&outline, paint);
                 self.outline = outline;
+                filled?;
+            } else {
+                self.check_paint(self.state.stroke.clone())?;
             }
             Ok(())
         });
@@ -731,13 +835,14 @@ impl Renderer<'_> {
                 outline.close();
                 Ok(())
             });
-            if mapped.is_ok() && self.paints() {
-                let rgb = self.state.stroke;
-                self.fill(&outline, rgb);
-            }
+            let filled = match mapped {
+                Ok(()) if self.paints() => self.fill(&outline, self.state.stroke.clone()),
+                Ok(()) => self.check_paint(self.state.stroke.clone()),
+                Err(e) => Err(e),
+            };
             self.outline = outline;
             self.user_outline = user_outline;
-            mapped
+            filled
         })();
         self.dash = dash;
         result
@@ -772,9 +877,11 @@ impl Renderer<'_> {
             &mut outline,
             map,
         );
-        if result.is_ok() && self.paints() {
-            self.fill(&outline, self.state.stroke);
-        }
+        let result = match result {
+            Ok(()) if self.paints() => self.fill(&outline, self.state.stroke.clone()),
+            Ok(()) => self.check_paint(self.state.stroke.clone()),
+            Err(e) => Err(e),
+        };
         self.outline = outline;
         result
     }
@@ -795,11 +902,12 @@ impl Renderer<'_> {
     /// before, and empties it (docs/adr/0027).
     fn end_path(&mut self, fill: Option<FillRule>, stroke: bool) -> Result<()> {
         let mut path = std::mem::take(&mut self.path);
-        if let Some(rule) = fill {
-            let rgb = self.state.fill;
-            self.fill_with(&path, rule, rgb);
-        }
+        let filled = match fill {
+            Some(rule) => self.fill_with(&path, rule, self.state.fill.clone()),
+            None => Ok(()),
+        };
         self.path = std::mem::take(&mut path);
+        filled?;
         let stroked = if stroke {
             self.stroke_current_path()
         } else {
@@ -864,7 +972,12 @@ impl Renderer<'_> {
                 )));
             }
         };
-        let settings = ext_gstate::settings(self.doc, &dict)?;
+        self.apply_ext_gstate(&dict)
+    }
+
+    /// Sets the entries of a graphics state dictionary (docs/adr/0064).
+    fn apply_ext_gstate(&mut self, dict: &Dict) -> Result<()> {
+        let settings = ext_gstate::settings(self.doc, dict)?;
         settings.ops.iter().try_for_each(|op| self.op(op))?;
         if let Some(on) = settings.black_point {
             self.state.rendering.black_point = on;
@@ -1008,6 +1121,7 @@ impl Renderer<'_> {
         let uncolored = self.uncolored;
         self.text = None;
         self.state.ctm = ctm;
+        let pattern_base = std::mem::replace(&mut self.pattern_base, ctm);
         self.uncolored |= procedure.kind == GlyphKind::Uncolored;
         self.type3_depth += 1;
         let own = resources.map(|resources| {
@@ -1023,6 +1137,7 @@ impl Renderer<'_> {
         }
         self.type3_depth -= 1;
         self.uncolored = uncolored;
+        self.pattern_base = pattern_base;
         // Q, whatever the procedure left on the stack
         self.stack.truncate(depth);
         let saved = self.stack.pop().expect("the state saved before the glyph");
@@ -1158,7 +1273,7 @@ impl Renderer<'_> {
                 self.text_clip.append(&path);
             }
             if fill {
-                self.fill(&path, self.state.fill);
+                self.fill(&path, self.state.fill.clone())?;
             }
             if stroke {
                 let stroked = if affine {
@@ -1347,9 +1462,10 @@ impl Renderer<'_> {
             self.state.clip = None;
             self.quad_of(clipped)?;
             let quad = std::mem::take(&mut self.quad);
-            self.fill(&quad, Some([224; 3]));
+            let filled = self.fill(&quad, Some(Paint::Rgb([224; 3])));
             let clip = self.clip_to(&quad, FillRule::NonZero);
             self.quad = quad;
+            filled?;
             clip?;
 
             self.path.clear();
@@ -1360,8 +1476,9 @@ impl Renderer<'_> {
             let mut outline = std::mem::take(&mut self.outline);
             outline.clear();
             stroke_into(&self.path, HALF, &mut outline);
-            self.fill(&outline, Some([96; 3]));
+            let filled = self.fill(&outline, Some(Paint::Rgb([96; 3])));
             self.outline = outline;
+            filled?;
         }
         Ok(())
     }
@@ -1470,8 +1587,10 @@ impl Renderer<'_> {
         // q
         self.save()?;
         let depth = self.stack.len();
+        let pattern_base = self.pattern_base;
         let result = (|| {
             self.state.ctm = matrix.concat(&self.state.ctm)?;
+            self.pattern_base = self.state.ctm;
             self.clip_rectangle(rect)?;
             let bounds = self.form_bounds;
             if self.marking.collecting() {
@@ -1488,6 +1607,7 @@ impl Renderer<'_> {
             self.form_bounds = bounds;
             drawn
         })();
+        self.pattern_base = pattern_base;
         // Q, whatever the content left on the stack
         self.stack.truncate(depth);
         let saved = self.stack.pop().expect("the state saved before the form");
@@ -1538,10 +1658,15 @@ impl Renderer<'_> {
         })
     }
 
-    /// The color space of a name of the resources (`cs`, `CS`).
-    fn color_space(&mut self, name: &[u8]) -> Result<ColorSpace> {
+    /// The color space of a name of the resources (`cs`, `CS`): also the
+    /// Pattern space, by its name or as an array with its base
+    /// (docs/adr/0072).
+    fn color_space(&mut self, name: &[u8]) -> Result<Space> {
         if let Some(device) = Device::from_name(name) {
-            return self.device_color_space(device);
+            return self.device_color_space(device).map(Space::Color);
+        }
+        if name == b"Pattern" {
+            return Ok(Space::Pattern(None));
         }
         let space = match self.resources.get(b"ColorSpace".as_slice()) {
             Some(Object::Dict(spaces)) => spaces.get(name).cloned(),
@@ -1559,7 +1684,21 @@ impl Renderer<'_> {
             None => None,
         };
         let space = space.ok_or_else(|| Error::new("no such color space in the resources"))?;
-        ColorSpace::load_cached(self.doc, &space, &mut self.functions)
+        match self.doc.resolve(&space)? {
+            Object::Name(n) if n == b"Pattern" => Ok(Space::Pattern(None)),
+            Object::Array(items) if items.first().and_then(Object::as_name) == Some(b"Pattern") => {
+                match items.as_slice() {
+                    [_] => Ok(Space::Pattern(None)),
+                    [_, base] => Ok(Space::Pattern(Some(ColorSpace::load_cached(
+                        self.doc,
+                        base,
+                        &mut self.functions,
+                    )?))),
+                    _ => Err(Error::new("malformed Pattern color space")),
+                }
+            }
+            _ => ColorSpace::load_cached(self.doc, &space, &mut self.functions).map(Space::Color),
+        }
     }
 
     /// The space that the operators of a device color space select: the
@@ -1591,14 +1730,42 @@ impl Renderer<'_> {
         &mut self,
         device: Device,
         values: &[Fixed],
-    ) -> Result<(ColorSpace, Option<[u8; 3]>, Option<Components>)> {
+    ) -> Result<(Space, Option<Paint>, Option<Components>)> {
         let space = self.device_color_space(device)?;
         let color = match &space {
             ColorSpace::Device(d) => Some(d.rgb(values)),
             other => other.paint(values, self.state.rendering)?,
         };
         let values = kept(&space, values);
-        Ok((space, color, values))
+        Ok((Space::Color(space), color.map(Paint::Rgb), values))
+    }
+
+    /// The color after a space is selected, and its components to keep:
+    /// nothing for the Pattern space (ISO 32000-2 8.6.6.2).
+    fn initial_color(&self, space: &Space) -> Result<(Option<Paint>, Option<Components>)> {
+        match space {
+            Space::Color(space) => Ok((
+                space.initial(self.state.rendering)?.map(Paint::Rgb),
+                kept(space, &space.initial_values()),
+            )),
+            Space::Pattern(_) => Ok((None, None)),
+        }
+    }
+
+    /// The paint of `scn` or `SCN` with a pattern name (docs/adr/0072).
+    fn pattern_operator(
+        &mut self,
+        op: &str,
+        space: &Space,
+        name: &[u8],
+        components: Option<&Components>,
+    ) -> Result<Option<Paint>> {
+        match space {
+            Space::Pattern(base) => self.pattern_paint(op, base.as_ref(), name, components),
+            Space::Color(_) => Err(Error::new(format!(
+                "{op} with a pattern in a color space that is not Pattern"
+            ))),
+        }
     }
 
     /// Converts the colors of spaces that take the rendering again, after
@@ -1606,14 +1773,19 @@ impl Renderer<'_> {
     /// (docs/adr/0066).
     fn convert_colors_again(&mut self) -> Result<()> {
         let rendering = self.state.rendering;
-        if let Some(values) = &self.state.fill_values {
-            self.state.fill = self.state.fill_space.paint(values.as_slice(), rendering)?;
+        let again = |space: &Space, values: &Option<Components>| -> Result<Option<Option<Paint>>> {
+            match (space, values) {
+                (Space::Color(space), Some(values)) => Ok(Some(
+                    space.paint(values.as_slice(), rendering)?.map(Paint::Rgb),
+                )),
+                _ => Ok(None),
+            }
+        };
+        if let Some(fill) = again(&self.state.fill_space, &self.state.fill_values)? {
+            self.state.fill = fill;
         }
-        if let Some(values) = &self.state.stroke_values {
-            self.state.stroke = self
-                .state
-                .stroke_space
-                .paint(values.as_slice(), rendering)?;
+        if let Some(stroke) = again(&self.state.stroke_space, &self.state.stroke_values)? {
+            self.state.stroke = stroke;
         }
         Ok(())
     }
@@ -1680,6 +1852,8 @@ impl Renderer<'_> {
                     | Operator::StrokeComponents(_)
                     | Operator::FillColor(_)
                     | Operator::StrokeColor(_)
+                    | Operator::FillPattern(..)
+                    | Operator::StrokePattern(..)
             )
         {
             return Ok(());
@@ -1823,35 +1997,43 @@ impl Renderer<'_> {
             }
             Operator::FillSpace(name) => {
                 let space = self.color_space(name)?;
-                self.state.fill = space.initial(self.state.rendering)?;
-                self.state.fill_values = kept(&space, &space.initial_values());
+                (self.state.fill, self.state.fill_values) = self.initial_color(&space)?;
                 self.state.fill_space = space;
             }
             Operator::StrokeSpace(name) => {
                 let space = self.color_space(name)?;
-                self.state.stroke = space.initial(self.state.rendering)?;
-                self.state.stroke_values = kept(&space, &space.initial_values());
+                (self.state.stroke, self.state.stroke_values) = self.initial_color(&space)?;
                 self.state.stroke_space = space;
             }
             Operator::FillComponents(c) => {
                 let (space, rendering) = (&self.state.fill_space, self.state.rendering);
-                self.state.fill = space.sc("sc", c.as_slice(), rendering)?;
-                self.state.fill_values = kept(space, c.as_slice());
+                self.state.fill = space.color("sc", c.as_slice(), rendering)?;
+                self.state.fill_values = space.kept(c.as_slice());
             }
             Operator::StrokeComponents(c) => {
                 let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
-                self.state.stroke = space.sc("SC", c.as_slice(), rendering)?;
-                self.state.stroke_values = kept(space, c.as_slice());
+                self.state.stroke = space.color("SC", c.as_slice(), rendering)?;
+                self.state.stroke_values = space.kept(c.as_slice());
             }
             Operator::FillColor(c) => {
                 let (space, rendering) = (&self.state.fill_space, self.state.rendering);
-                self.state.fill = space.scn("scn", c.as_slice(), rendering)?;
-                self.state.fill_values = kept(space, c.as_slice());
+                self.state.fill = space.color("scn", c.as_slice(), rendering)?;
+                self.state.fill_values = space.kept(c.as_slice());
             }
             Operator::StrokeColor(c) => {
                 let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
-                self.state.stroke = space.scn("SCN", c.as_slice(), rendering)?;
-                self.state.stroke_values = kept(space, c.as_slice());
+                self.state.stroke = space.color("SCN", c.as_slice(), rendering)?;
+                self.state.stroke_values = space.kept(c.as_slice());
+            }
+            Operator::FillPattern(name, c) => {
+                let space = self.state.fill_space.clone();
+                self.state.fill = self.pattern_operator("scn", &space, name, c.as_ref())?;
+                self.state.fill_values = None;
+            }
+            Operator::StrokePattern(name, c) => {
+                let space = self.state.stroke_space.clone();
+                self.state.stroke = self.pattern_operator("SCN", &space, name, c.as_ref())?;
+                self.state.stroke_values = None;
             }
             Operator::BeginMarked => self.marked_depth += 1,
             Operator::BeginOptional(name) => self.begin_optional(name)?,
@@ -1898,13 +2080,16 @@ impl Renderer<'_> {
             }
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => {
+                // No content is marked now: the tests mark meshes to try
+                // the substitutions (docs/adr/0053, 0072).
+                #[cfg(test)]
                 if self.marking.collecting()
+                    && shading::MARK_MESHES.with(std::cell::Cell::get)
                     && let Some(mesh) = shading::mesh_fallback(self.doc, &self.resources, name)?
                 {
-                    self.mark_mesh(mesh.feature, mesh.object, mesh.bounds)?;
-                } else {
-                    self.shade(name)?;
+                    return self.mark_mesh(mesh.feature, mesh.object, mesh.bounds);
                 }
+                self.shade(name)?;
             }
         }
         Ok(())
@@ -2146,34 +2331,7 @@ fn interpret_ops<'c>(
         forms: 0,
         form_bytes: 0,
         quad: std::mem::take(&mut ws.quad),
-        state: GraphicsState {
-            ctm,
-            line_width: Fixed::ONE,
-            path_flatness: DEFAULT_PATH_FLATNESS,
-            cap: Cap::Butt,
-            line_join: 0,
-            miter_limit: Fixed::from_int(10)?,
-            dash: Arc::from([]),
-            dash_phase: Fixed::ZERO,
-            fill: Some([0, 0, 0]),
-            fill_space: ColorSpace::Device(Device::Gray),
-            stroke: Some([0, 0, 0]),
-            stroke_space: ColorSpace::Device(Device::Gray),
-            fill_values: None,
-            stroke_values: None,
-            rendering: Rendering::DEFAULT,
-            clip: None,
-            clips: 0,
-            own_clip: false,
-            font: None,
-            font_size: Fixed::ZERO,
-            h_scale: Fixed::ONE,
-            render_mode: 0,
-            character_spacing: Fixed::ZERO,
-            word_spacing: Fixed::ZERO,
-            leading: Fixed::ZERO,
-            rise: Fixed::ZERO,
-        },
+        state: GraphicsState::initial(ctm)?,
         stack: std::mem::take(&mut ws.stack),
         path: std::mem::take(&mut ws.path),
         text: None,
@@ -2189,6 +2347,8 @@ fn interpret_ops<'c>(
         form_depth: 0,
         type3_depth: 0,
         uncolored: false,
+        pattern_base: ctm,
+        pattern_depth: 0,
     };
     renderer.stack.clear();
     renderer.path.clear();
@@ -2588,3 +2748,6 @@ mod type3_tests;
 
 #[cfg(test)]
 mod ext_gstate_tests;
+
+#[cfg(test)]
+mod adr0072_tests;

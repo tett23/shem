@@ -30,7 +30,10 @@ const IMAGE: &str =
     "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1";
 const MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 2 /Decode [0 20 0 20 0 1 0 1 0 1]";
 
+/// Marks the meshes of a PDF, which stand for content without a drawing
+/// (docs/adr/0072), and draws the page.
 fn mark(pdf: &[u8]) -> Result<(Canvas, Vec<String>)> {
+    super::shading::MARK_MESHES.with(|m| m.set(true));
     let doc = Document::parse(pdf)?;
     let pages = doc.pages()?;
     let session = Session::from_pages(&doc, &pages, 72);

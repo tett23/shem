@@ -7,6 +7,8 @@
 mod encrypt;
 pub(crate) mod filter;
 pub mod lexer;
+/// The checks of the content that the tests mark (docs/adr/0053, 0072).
+#[cfg(test)]
 pub(crate) mod mark;
 mod rebuild;
 mod xref;
