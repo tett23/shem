@@ -11,7 +11,7 @@
 //! samples, within the clip. Every computation is in integers.
 
 use crate::clip::{Clip, mul_alpha};
-use crate::color::{ColorSpace, Device};
+use crate::color::{ColorSpace, Device, Rendering};
 use crate::error::{Error, Result, UnsupportedFeature};
 use crate::fixed::{Fixed, Matrix};
 use crate::function::interpolate;
@@ -120,14 +120,18 @@ impl Space {
         }
     }
 
-    fn load(doc: &Document, obj: &Object) -> Result<(Space, bool)> {
+    /// The space of an image, whose `Indexed` table takes the rendering
+    /// (docs/adr/0066).
+    fn load(doc: &Document, obj: &Object, rendering: Rendering) -> Result<(Space, bool)> {
         let space = ColorSpace::load(doc, obj)?;
         let visible = space.visible();
         let space = match space {
             ColorSpace::Device(d) => Space::Device(d),
             ColorSpace::Indexed(i) => Space::Indexed {
                 hival: i.hival(),
-                palette: (0..=usize::from(i.hival())).map(|k| i.entry(k)).collect(),
+                palette: (0..=usize::from(i.hival()))
+                    .map(|k| i.entry_with(k, rendering))
+                    .collect::<Result<_>>()?,
             },
             other => Space::Other(other),
         };
@@ -362,17 +366,87 @@ fn opacity_at_centers(mask: &Mask, width: usize, height: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Reads and decodes an image XObject (docs/adr/0027).
+/// The most colors of samples that the decoding of an image keeps
+/// (docs/adr/0066).
+const MAX_COLORS: usize = 1 << 16;
+
+/// The colors of the samples of a space other than the device spaces,
+/// computed once each up to [`MAX_COLORS`] of them (docs/adr/0066).
+pub(crate) struct Colors<'s> {
+    space: &'s ColorSpace,
+    rendering: Rendering,
+    ranges: Vec<[Fixed; 2]>,
+    table: HashMap<Vec<u8>, [u8; 3]>,
+}
+
+impl<'s> Colors<'s> {
+    pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering) -> Colors<'s> {
+        Colors {
+            space,
+            rendering,
+            ranges: space.ranges(),
+            table: HashMap::new(),
+        }
+    }
+
+    /// The color of 8-bit components, each mapped to its range.
+    pub(crate) fn get(&mut self, comps: &[u8]) -> Result<[u8; 3]> {
+        if let Some(&color) = self.table.get(comps) {
+            return Ok(color);
+        }
+        let last = Fixed::from_int(255)?;
+        let values = comps
+            .iter()
+            .zip(&self.ranges)
+            .map(|(&c, &[lo, hi])| {
+                interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let color = self.space.rgb_with(&values, self.rendering)?;
+        if self.table.len() < MAX_COLORS {
+            self.table.insert(comps.to_vec(), color);
+        }
+        Ok(color)
+    }
+}
+
+/// The rendering of an image: that of the graphics state, with the
+/// intent of the image's `Intent` if it has one (docs/adr/0066).
+pub(crate) fn image_rendering(
+    doc: &Document,
+    dict: &Dict,
+    rendering: Rendering,
+) -> Result<Rendering> {
+    Ok(
+        match doc.get(dict, "Intent")?.as_ref().and_then(Object::as_name) {
+            Some(name) => Rendering {
+                intent: crate::content::RenderingIntent::from_name(name),
+                ..rendering
+            },
+            None => rendering,
+        },
+    )
+}
+
+/// Reads and decodes an image XObject (docs/adr/0027) under the default
+/// rendering.
 pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
+    load_with(doc, stream, Rendering::DEFAULT)
+}
+
+/// Reads and decodes an image XObject under the rendering of the graphics
+/// state (docs/adr/0027, docs/adr/0066).
+pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Result<Picture> {
     let dict = &stream.dict;
+    let rendering = image_rendering(doc, dict, rendering)?;
     if jpx::uses_jpx(doc, dict) {
-        return jpx::load(doc, stream);
+        return jpx::load(doc, stream, rendering);
     }
     check_keys(dict, IMAGE)?;
     let space = doc
         .get(dict, "ColorSpace")?
         .ok_or_else(|| Error::new("an image without ColorSpace"))?;
-    let (space, visible) = Space::load(doc, &space)?;
+    let (space, visible) = Space::load(doc, &space, rendering)?;
     let n = space.components();
     let (width, height) = dimensions(doc, dict, n)?;
     let filters = Filters::from_dict(dict, |o| doc.resolve(o), true)?;
@@ -388,50 +462,36 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let mut rgb = vec![0u8; width * height * 3];
     let mut comps = [0u8; crate::content::MAX_COMPONENTS];
     // The colors of the samples of another space, computed once each.
-    let mut colors: HashMap<Vec<u8>, [u8; 3]> = HashMap::new();
-    let ranges = match &space {
-        Space::Other(other) => other.ranges(),
-        _ => Vec::new(),
+    let mut colors = match &space {
+        Space::Other(other) => Some(Colors::new(other, rendering)),
+        _ => None,
     };
-    let last = Fixed::from_int(255)?;
-    let mut convert = |comps: &mut [u8; crate::content::MAX_COMPONENTS],
-                       out: &mut [u8]|
-     -> Result<()> {
-        let color = match &space {
-            Space::Device(d) => {
-                if invert {
-                    comps.iter_mut().for_each(|c| *c = 255 - *c);
+    let mut convert =
+        |comps: &mut [u8; crate::content::MAX_COMPONENTS], out: &mut [u8]| -> Result<()> {
+            let color = match &space {
+                Space::Device(d) => {
+                    if invert {
+                        comps.iter_mut().for_each(|c| *c = 255 - *c);
+                    }
+                    d.rgb8(&comps[..n])
                 }
-                d.rgb8(&comps[..n])
-            }
-            Space::Indexed { hival, palette } => {
-                let index = usize::from(comps[0]);
-                if index > usize::from(*hival) {
-                    return Err(Error::new(format!(
-                        "index {index} out of range of an Indexed color space of hival {hival}"
-                    )));
+                Space::Indexed { hival, palette } => {
+                    let index = usize::from(comps[0]);
+                    if index > usize::from(*hival) {
+                        return Err(Error::new(format!(
+                            "index {index} out of range of an Indexed color space of hival {hival}"
+                        )));
+                    }
+                    palette[index]
                 }
-                palette[index]
-            }
-            Space::Other(other) => match colors.get(&comps[..n]) {
-                Some(&color) => color,
-                None => {
-                    let values = comps[..n]
-                        .iter()
-                        .zip(&ranges)
-                        .map(|(&c, &[lo, hi])| {
-                            interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let color = other.rgb(&values)?;
-                    colors.insert(comps[..n].to_vec(), color);
-                    color
-                }
-            },
+                Space::Other(_) => colors
+                    .as_mut()
+                    .expect("the colors of another space")
+                    .get(&comps[..n])?,
+            };
+            out.copy_from_slice(&color);
+            Ok(())
         };
-        out.copy_from_slice(&color);
-        Ok(())
-    };
     match &samples {
         Samples::Jpeg(data) => data
             .chunks_exact(n)
@@ -557,8 +617,26 @@ fn load_mask_with(
 /// decoded again when it is placed.
 #[derive(Default)]
 pub struct PictureCache {
-    table: Mutex<BTreeMap<u32, Arc<Picture>>>,
+    table: Mutex<BTreeMap<PictureKey, Arc<Picture>>>,
     bytes: Mutex<usize>,
+}
+
+/// The key of a decoded image: its object number and the rendering of the
+/// graphics state where it is placed (docs/adr/0066).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PictureKey {
+    pub num: u32,
+    pub rendering: Rendering,
+}
+
+impl From<u32> for PictureKey {
+    /// The key of an image under the default rendering.
+    fn from(num: u32) -> PictureKey {
+        PictureKey {
+            num,
+            rendering: Rendering::DEFAULT,
+        }
+    }
 }
 
 impl PictureCache {
@@ -569,18 +647,23 @@ impl PictureCache {
         PictureCache::default()
     }
 
-    /// The decoded image of object `num` if it is in the cache.
-    pub fn cached(&self, num: u32) -> Option<Arc<Picture>> {
+    /// The decoded image of a key if it is in the cache.
+    pub fn cached(&self, key: impl Into<PictureKey>) -> Option<Arc<Picture>> {
         self.table
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&num)
+            .get(&key.into())
             .cloned()
     }
 
-    /// The decoded image of object `num`, loaded by `load` if it is not
-    /// in the cache.
-    pub fn get(&self, num: u32, load: impl FnOnce() -> Result<Picture>) -> Result<Arc<Picture>> {
+    /// The decoded image of a key, loaded by `load` if it is not in the
+    /// cache.
+    pub fn get(
+        &self,
+        key: impl Into<PictureKey>,
+        load: impl FnOnce() -> Result<Picture>,
+    ) -> Result<Arc<Picture>> {
+        let num = key.into();
         if let Some(p) = self
             .table
             .lock()

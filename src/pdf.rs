@@ -161,6 +161,9 @@ pub struct Document {
     security: Option<encrypt::Security>,
     /// The warnings of reading the document (docs/adr/0062).
     warnings: Vec<String>,
+    /// The ICC profiles by the numbers of their streams, read once each;
+    /// none for a profile that cannot be read (docs/adr/0066).
+    icc_profiles: Mutex<BTreeMap<u32, Option<Arc<crate::color::Icc>>>>,
     /// The states of the optional content groups, read at their first use
     /// (docs/adr/0074).
     optional: OnceLock<Result<OptionalContent>>,
@@ -230,6 +233,7 @@ impl Document {
             object_streams: Mutex::new(BTreeMap::new()),
             security: None,
             warnings: Vec::new(),
+            icc_profiles: Mutex::new(BTreeMap::new()),
             optional: OnceLock::new(),
         };
         // A rebuilt table opens the encryption while it is rebuilt
@@ -297,6 +301,38 @@ impl Document {
     /// The warnings of reading the document (docs/adr/0062).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The ICC profile of the stream of object `num`, read by `load` at
+    /// its first use; the profile of a direct stream is read each time
+    /// (docs/adr/0066).
+    pub(crate) fn icc_profile(
+        &self,
+        num: Option<u32>,
+        load: impl FnOnce() -> Option<crate::color::Icc>,
+    ) -> Option<Arc<crate::color::Icc>> {
+        let Some(num) = num else {
+            return load().map(Arc::new);
+        };
+        self.icc_profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(num)
+            .or_insert_with(|| load().map(Arc::new))
+            .clone()
+    }
+
+    /// The warnings of the ICC profiles read so far that cannot be read,
+    /// by the numbers of their objects (docs/adr/0066). Only the CLI
+    /// writes them.
+    pub(crate) fn icc_warnings(&self) -> Vec<String> {
+        self.icc_profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, profile)| profile.is_none())
+            .map(|(num, _)| format!("unreadable ICC profile in object {num}"))
+            .collect()
     }
 
     /// The current object `num`, without following the reference it may contain.

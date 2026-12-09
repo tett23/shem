@@ -1907,3 +1907,52 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
     assert!(lines[1].contains("JBIG2Decode"), "{}", lines[1]);
     assert!(lines[2].contains("ShadingType 4"), "{}", lines[2]);
 }
+
+/// A PDF whose page fills with `[/ICCBased 5 0 R]`, the stream of `profile`
+/// with `N` and the alternate space in `dict` (docs/adr/0066).
+fn icc_pdf(dict: &str, profile: &[u8]) -> Vec<u8> {
+    let content = "/C cs 0.5 scn 0 0 4 4 re f";
+    let mut stream = format!("<< {dict} /Length {} >>\nstream\n", profile.len()).into_bytes();
+    stream.extend(profile);
+    stream.extend(b"\nendstream");
+    pdf_of_byte_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Resources << /ColorSpace << /C [/ICCBased 5 0 R] >> >> /Contents 4 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        stream,
+    ])
+}
+
+#[test]
+fn adr0066_i3_an_unreadable_profile_is_a_warning() {
+    let dir = scratch("unreadable-icc");
+    for (name, dict) in [
+        ("by-n.pdf", "/N 1"),
+        ("alternate.pdf", "/N 1 /Alternate /DeviceGray"),
+    ] {
+        let input = write_pdf(&dir, name, &icc_pdf(dict, b"not a profile"));
+        let runs: Vec<_> = ["1", "8"]
+            .iter()
+            .map(|jobs| {
+                let out = dir.join(format!("{name}-{jobs}"));
+                let (code, stdout, stderr) = shem(&[
+                    "render",
+                    "--dpi",
+                    "72",
+                    "--jobs",
+                    jobs,
+                    &input,
+                    out.to_str().unwrap(),
+                ]);
+                assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+                (stderr, contents(&out))
+            })
+            .collect();
+        assert_eq!(runs[0], runs[1]);
+        assert_eq!(
+            runs[0].0,
+            format!("shem: {input}: warning: unreadable ICC profile in object 5\n")
+        );
+    }
+}
