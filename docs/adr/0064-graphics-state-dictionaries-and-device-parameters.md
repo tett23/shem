@@ -1,6 +1,6 @@
 # ADR 0064: グラフィックス状態の辞書と、装置に依存する指定
 
-Status: accepted
+Status: superseded [{"part":"透明の項目の暫定のエラー","by":["docs/adr/0073-transparency-groups-soft-masks-and-blend-modes.md"],"kind":"replace"}]
 
 ## 文脈
 

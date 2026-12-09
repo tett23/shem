@@ -1,6 +1,6 @@
 # ADR 0073: 透明グループ、ソフトマスク、ブレンドモード
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
