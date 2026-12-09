@@ -1,6 +1,6 @@
 # ADR 0038: パスの短縮演算子、デバイス色、平坦度とヘアラインを扱う
 
-Status: accepted
+Status: superseded [{"part":"実装しないことの ExtGState による平坦度の設定","by":["docs/adr/0064-graphics-state-dictionaries-and-device-parameters.md"],"kind":"replace"}]
 
 ## 文脈
 

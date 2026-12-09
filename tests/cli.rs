@@ -342,7 +342,7 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["0 0 1 1 re f", "", "q /GS gs Q"], "0 0 10 10"),
+        &pdf(&["0 0 1 1 re f", "", "q /GS BI Q"], "0 0 10 10"),
     );
     let out = dir.join("out");
     let (code, stdout, stderr) = shem(&["render", &input, out.to_str().unwrap()]);
@@ -350,7 +350,7 @@ fn nothing_is_written_when_a_later_page_is_out_of_the_subset() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        format!("shem: {input}: page 3: offset 6: unsupported operator gs\n")
+        format!("shem: {input}: page 3: offset 6: unsupported operator BI\n")
     );
     assert!(files(&out).is_empty());
 }
@@ -1422,7 +1422,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
     let input = write_pdf(
         &dir,
         "bad.pdf",
-        &pdf(&["", "q /GS gs Q", "", "q /RI ri Q", ""], "0 0 10 10"),
+        &pdf(&["", "q /GS BI Q", "", "q /RI BI Q", ""], "0 0 10 10"),
     );
     let out = dir.join("out");
     for jobs in ["1", "8"] {
@@ -1433,7 +1433,7 @@ fn the_error_of_the_first_bad_page_is_reported_whatever_the_jobs() {
             assert_eq!(stdout, "");
             assert_eq!(
                 stderr,
-                format!("shem: {input}: page 2: offset 6: unsupported operator gs\n")
+                format!("shem: {input}: page 2: offset 6: unsupported operator BI\n")
             );
             assert!(files(&out).is_empty());
         }
@@ -1784,9 +1784,9 @@ fn adr0037_a2_errors_of_marks_and_known_operators_on_a_later_page_write_nothing(
             "not closed at the end of the content",
         ),
         (
-            pdf(&["0 0 1 1 re f", "BX /GS gs EX"], "0 0 10 10"),
+            pdf(&["0 0 1 1 re f", "BX /GS BI EX"], "0 0 10 10"),
             "page 2: offset 7: ",
-            "unsupported operator gs",
+            "unsupported operator BI",
         ),
         (
             two_pages_with_a_form("BX /P BMC EX EMC"),
@@ -1794,9 +1794,9 @@ fn adr0037_a2_errors_of_marks_and_known_operators_on_a_later_page_write_nothing(
             "EX",
         ),
         (
-            two_pages_with_a_form("BX /GS gs EX"),
+            two_pages_with_a_form("BX /GS BI EX"),
             "page 2: object 7: offset 7: ",
-            "unsupported operator gs",
+            "unsupported operator BI",
         ),
     ]
     .iter()

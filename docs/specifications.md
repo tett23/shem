@@ -113,7 +113,7 @@ shem --help
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、動的な注釈の代替表示のために読み込む項目には、後述の規則に従って読み飛ばすものがある。
-エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator gs` の形で示す。
+エラーは `page <番号>`、`object <番号>`、`offset <バイトの位置>` のうちわかるものと内容を、`page 3: offset 120: unsupported operator BI` の形で示す。
 
 ### ファイルの構造
 
@@ -132,7 +132,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 ### ページの内容の演算子
 
-解釈する演算子は `q Q cm w J j M d i m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
+解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
@@ -148,6 +148,19 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - `W` と `W*` の直後には、パスを終える演算子だけを置ける。ほかの演算子は `<演算子> after W` のエラーにする。
 - `Tf`、`Do` の名前は `Resources` の `Font`、`XObject` から引く。`cs` と `CS` は組み込みのデバイス色空間か、`ColorSpace` の資源名を取る。
 - `sh` は名前を一つ取り、ページまたは Form の `Resources` の `Shading` から引く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
+
+### グラフィックス状態の辞書
+
+`gs` は名前を一つ取り、ページまたは Form の `Resources` の `ExtGState` から辞書を引いて、その項目を今のグラフィックス状態に設定する。
+`ri` は名前を一つ取り、レンダリングインテントを設定する。
+どちらも `w` と同じ場所に置け、設定した値は `q` と `Q` で保存と復元する（[ADR 0064](adr/0064-graphics-state-dictionaries-and-device-parameters.md)）。
+
+- 資源に無い名前の `gs` は `no ExtGState <名前>` のエラーにする。
+- 辞書の項目は、書かれた順によらず、次の規則で設定する。`LW`、`LC`、`LJ`、`ML`、`FL`、`RI` は、それぞれ `w`、`J`、`j`、`M`、`i`、`ri` と同じに、`D` の `[配列 位相]` は `d` と同じに扱う。`Font` の `[フォントの辞書への間接参照 大きさ]` は、名前ではなく参照でフォントを引き、`Tf` と同じに扱う。値の型と範囲の誤りは、対応する演算子と同じエラーにする。
+- `SM`、`SA`、`OP`、`op`、`OPM`、`BG`、`BG2`、`UCR`、`UCR2`、`TR`、`TR2`、`HT`、`HTO` は、印刷の装置に依存する項目である。出力は 8 ビットの RGB の連続階調で色分解をしないので、型だけを検査し、画素を変えない。型の誤りは `malformed ExtGState <項目>` のエラーにする。`UseBlackPtComp` は名前の `ON`、`OFF`、`Default` を認め、ほかの値は同じ形のエラーにする。その効き目は [ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md) で決めており、今は画素を変えない。
+- 透明の項目の `CA`、`ca`、`BM`、`SMask`、`AIS`、`TK` は、既定値（`CA` と `ca` は 1、`BM` は `Normal` か `Compatible` か、それを最初に持つ配列、`SMask` は `None`、`AIS` は `false`、`TK` は `true`）なら画素を変えない。ほかの値は `unsupported ExtGState <項目> <値>` のエラーにする。
+- `Type` と、ほかの知らない項目は読み飛ばす。
+- レンダリングインテントは、`AbsoluteColorimetric`、`RelativeColorimetric`、`Saturation`、`Perceptual` を読み、知らない名前を `RelativeColorimetric` として扱う。効き目は [ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md) で決めており、今は画素を変えない。
 
 ### 入れ子、フォントの解釈、伸長の上限
 
