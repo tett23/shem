@@ -18,6 +18,9 @@ use std::borrow::Cow;
 pub struct Settings {
     pub ops: Vec<Operator<'static>>,
     pub font: Option<(Ref, Fixed)>,
+    /// The black point compensation of `UseBlackPtComp`: on for `/ON`, off
+    /// for `/OFF` and `/Default` (docs/adr/0066).
+    pub black_point: Option<bool>,
 }
 
 /// The entries that set what an operator sets, with its keyword.
@@ -202,5 +205,12 @@ pub fn settings(doc: &Document, dict: &Dict) -> Result<Settings> {
             ))),
             _ => Ok(()),
         })?;
-    Ok(Settings { ops, font })
+    let black_point = doc
+        .get(dict, "UseBlackPtComp")?
+        .map(|value| value.as_name() == Some(b"ON"));
+    Ok(Settings {
+        ops,
+        font,
+        black_point,
+    })
 }

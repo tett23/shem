@@ -104,7 +104,7 @@ pub enum Operator<'a> {
 /// A rendering intent (ISO 32000-2 8.6.5.8). Its effect is that of
 /// docs/adr/0066; an unknown name is `RelativeColorimetric`
 /// (docs/adr/0064).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RenderingIntent {
     AbsoluteColorimetric,
     RelativeColorimetric,

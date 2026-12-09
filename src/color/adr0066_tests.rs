@@ -405,9 +405,13 @@ fn adr0066_i2_a_gray_profile_of_gamma_2_2_keeps_its_transfer() {
     let differences: Vec<i32> = (0..=255)
         .map(|v| {
             let g = Fixed::from_int(v).unwrap().checked_div(n("255")).unwrap();
-            let [r, gg, b] = space.rgb(&[g]).unwrap();
-            assert!(r == gg && gg == b, "{v}");
-            i32::from(r) - v as i32
+            let rgb = space.rgb(&[g]).unwrap();
+            // A gray, up to the rounding of the adaptation to D65.
+            assert!(close(rgb, [rgb[1]; 3], 1), "{v}: {rgb:?}");
+            rgb.iter()
+                .map(|&c| i32::from(c) - v as i32)
+                .max_by_key(|d| d.abs())
+                .unwrap()
         })
         .collect();
     assert_eq!(differences[0], 0);

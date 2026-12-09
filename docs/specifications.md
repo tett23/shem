@@ -40,7 +40,7 @@ shem --help
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
 - 検査と描画は、ページを単位に並列に行う。一つのページは一つのスレッドで描く。ページの番号は小さい順に配り、エラーが出たら新しいページを配らず、実行中のページは最後まで処理する。報告するのは、エラーになったページのうち番号の最も小さいものとする。描画か書き出しのエラーでは、それまでに書いたファイルは残る（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - 標準出力には何も書かない。エラーは標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行で書く。
-- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)）は、すべてのページの検査と描画を終えた後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
+- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、読めない ICC のプロファイルの警告（[ICC のプロファイル](#icc-のプロファイル)）と、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)）は、すべてのページの検査と描画を終えた後に書く。プロファイルの警告はオブジェクトの番号の順に先に書き、ページの警告はその後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - 終了コードは、成功が 0、入力が範囲の外か壊れているか出力に失敗したときが 1、使い方の誤りが 64 とする。
 
 ### 静的コンテンツの代替表示
@@ -193,10 +193,10 @@ trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンド�
 
 - 資源に無い名前の `gs` は `no ExtGState <名前>` のエラーにする。
 - 辞書の項目は、書かれた順によらず、次の規則で設定する。`LW`、`LC`、`LJ`、`ML`、`FL`、`RI` は、それぞれ `w`、`J`、`j`、`M`、`i`、`ri` と同じに、`D` の `[配列 位相]` は `d` と同じに扱う。`Font` の `[フォントの辞書への間接参照 大きさ]` は、名前ではなく参照でフォントを引き、`Tf` と同じに扱う。値の型と範囲の誤りは、対応する演算子と同じエラーにする。
-- `SM`、`SA`、`OP`、`op`、`OPM`、`BG`、`BG2`、`UCR`、`UCR2`、`TR`、`TR2`、`HT`、`HTO` は、印刷の装置に依存する項目である。出力は 8 ビットの RGB の連続階調で色分解をしないので、型だけを検査し、画素を変えない。型の誤りは `malformed ExtGState <項目>` のエラーにする。`UseBlackPtComp` は名前の `ON`、`OFF`、`Default` を認め、ほかの値は同じ形のエラーにする。その効き目は [ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md) で決めており、今は画素を変えない。
+- `SM`、`SA`、`OP`、`op`、`OPM`、`BG`、`BG2`、`UCR`、`UCR2`、`TR`、`TR2`、`HT`、`HTO` は、印刷の装置に依存する項目である。出力は 8 ビットの RGB の連続階調で色分解をしないので、型だけを検査し、画素を変えない。型の誤りは `malformed ExtGState <項目>` のエラーにする。`UseBlackPtComp` は名前の `ON`、`OFF`、`Default` を認め、ほかの値は同じ形のエラーにする。`ON` は ICC のプロファイルの色に黒点の補正をかけ、`OFF` と `Default` はかけない（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)、[ICC のプロファイル](#icc-のプロファイル)）。
 - 透明の項目の `CA`、`ca`、`BM`、`SMask`、`AIS`、`TK` は、既定値（`CA` と `ca` は 1、`BM` は `Normal` か `Compatible` か、それを最初に持つ配列、`SMask` は `None`、`AIS` は `false`、`TK` は `true`）なら画素を変えない。ほかの値は `unsupported ExtGState <項目> <値>` のエラーにする。
 - `Type` と、ほかの知らない項目は読み飛ばす。
-- レンダリングインテントは、`AbsoluteColorimetric`、`RelativeColorimetric`、`Saturation`、`Perceptual` を読み、知らない名前を `RelativeColorimetric` として扱う。効き目は [ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md) で決めており、今は画素を変えない。
+- レンダリングインテントは、`AbsoluteColorimetric`、`RelativeColorimetric`、`Saturation`、`Perceptual` を読み、知らない名前を `RelativeColorimetric` として扱う。初期値は `RelativeColorimetric` である。インテントは ICC のプロファイルの色だけを変え、ほかの色空間の色を変えない（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)、[ICC のプロファイル](#icc-のプロファイル)）。
 
 ### 入れ子、フォントの解釈、伸長の上限
 
@@ -272,7 +272,7 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 線形は異なる二点を結ぶ軸を持つ `ShadingType 2` である。
 同心円は内半径が 0 で外半径が正の `ShadingType 3` である。
 どちらも、`Domain` の省略または `[0 1]` と、両端の色を延ばす `Extend [true true]` を扱う。
-色空間は ICCBased RGB と DeviceCMYK で、既存の色変換を使う。
+色空間は DeviceRGB、`ICCBased` の RGB、DeviceCMYK で、[色](#色) の変換を使う。`ICCBased` の RGB は、`sh` の時点のレンダリングインテントと黒点の補正で、画素ごとにプロファイルで変換する（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。
 
 画素の中心を CTM の逆で利用者の空間に写し、軸上の位置または中心からの距離を 0 から 1 の割合にする。
 範囲の外は最寄りの端の色とする。
@@ -461,7 +461,7 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
 - `b` ビットの標本 `v` は `div_round(v × 255, 2^b − 1)` で 0 から 255 にする（16 ビットは `div_round(v × 255, 65535)`）。`Decode` は、省略か既定の配列（`[0 1 …]`、`Indexed` では `[0 hival]`、CIE、Separation、DeviceN では各成分の既定の範囲）を認める。デバイス色空間と `ICCBased` では、すべての組を反転した配列 `[1 0 …]` も認め、反転なら 8 ビットにした後に `255 − v` とする。ほかの配列は `unsupported Decode <配列>` のエラーにする。
-- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB と `ICCBased` の `N` 3 はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、Separation、DeviceN は、8 ビットの成分を各成分の範囲に線形に写してから変換し、同じ標本の色を一度だけ求める。色材の名前がどれも `None` の色空間の画像は、何も描かない。
+- 8 ビットにした成分は、[色](#色) の変換で RGB にする。DeviceGray の `v` は `(v, v, v)`、DeviceRGB はそのまま、DeviceCMYK は 0 から 255 のまま `R = 255 − min(255, C + K)` に入れる。`Indexed` は、標本の番号で表を引いた色にする。`hival` を超える番号は `index <番号> out of range of an Indexed color space of hival <hival>` のエラーにする。CIE、`ICCBased`、Separation、DeviceN は、8 ビットの成分を各成分の範囲に線形に写してから変換し、同じ標本の色を一度だけ求める。求めた色は、画像ごとに 2^16 組まで覚え、それを超えた組は毎回求める（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。`ICCBased` と、それを基や代替に持つ色空間の画像は、画像の `Intent` があればそのインテントで、無ければ `Do` の時点のインテントで変換する。黒点の補正は `Do` の時点のものを使う。色材の名前がどれも `None` の色空間の画像は、何も描かない。
 - `SMask` は、`ColorSpace` が `DeviceGray`、`BitsPerComponent` が 8 の画像を認める。バイト列のフィルタは画像と同じ規則で読む。`Decode` は省略か `[0 1]` だけを認める。`Matte` とほかの項目は `unsupported <キー> <値>`、`DCTDecode` は `unsupported Filter DCTDecode of an SMask`、`JPXDecode` は `unsupported Filter JPXDecode of an SMask` のエラーにする。`SMask` の大きさは、画像と違ってよい。`SMask` のエラーは、`SMask` のオブジェクトの番号で示す。
 
 ### JPEG
@@ -532,13 +532,13 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 ## 色
 
-画素は 8 ビットの RGB で、紙は白とする。ICC のプロファイルは使わない（[ADR 0005](adr/0005-device-colors-and-cmyk-conversion.md)）。
+画素は 8 ビットの RGB で、紙は白とする。デバイス色空間には ICC のプロファイルを使わず、文書の `OutputIntents` も使わない（[ADR 0005](adr/0005-device-colors-and-cmyk-conversion.md)、[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。`ICCBased` の色空間だけを、プロファイルで sRGB に変換する（[ICC のプロファイル](#icc-のプロファイル)）。
 
 - 色の成分は 0 から 1 に切り詰め、`round(x × 255)`（同じ近さなら偶数）で 0 から 255 にする。
 - DeviceGray の `G` は `(G, G, G)` とする（ISO 32000-1 の 10.3.2）。
 - DeviceCMYK は `R = 255 − min(255, C + K)`、`G = 255 − min(255, M + K)`、`B = 255 − min(255, Y + K)` とする（10.3.5）。
 - RGB は、各成分を同じ `round(x × 255)` で 0 から 255 にする（[ADR 0027](adr/0027-images-and-figures.md)）。
-- `ICCBased` の色空間は、プロファイルを読まず、ストリームの `N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で RGB にする（[ADR 0027](adr/0027-images-and-figures.md)）。`Alternate` と `Range` は読まない。`N` がほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
+- `ICCBased` の色空間は、ストリームの ICC のプロファイルで sRGB にする（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)、[ICC のプロファイル](#icc-のプロファイル)）。`Range` は読まない。ストリームに `N` が無ければ `an ICCBased color space without N`、`N` が 1、3、4 のほかの値なら `unsupported ICCBased with N <値>`、配列が `[/ICCBased ストリーム]` の形でなければ `malformed ICCBased color space` のエラーにする。
 - 色空間は、デバイス色空間と `ICCBased` に加えて、CalGray、CalRGB、Lab、Indexed、Separation、DeviceN を読む（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。変換は整数と固定小数点（Q32.32、途中は i128）だけで行い、最後に `round(x × 255)` で 8 ビットにする。
 - CalGray は `A^Gamma` を `WhitePoint` の X、Y、Z に掛けて、CalRGB は各成分を `Gamma` の冪にしてから `Matrix` で、Lab は成分を `Range`（省略時は `[−100 100 −100 100]`）に切り詰めてから CIE の式で、XYZ にする。XYZ は、Bradford の順応で `WhitePoint` から D65 に写し、IEC 61966-2-1 の行列と階調で sRGB にする。`WhitePoint` は X と Z が正で Y が 1 でなければならない。`BlackPoint` は読み、使わない。
 - Indexed は、塗り、線、画像のどれでも使える。基の色空間は Indexed と Pattern のほかのどれでもよい。`lookup` は文字列かストリームで、長さが `(hival + 1) × 基の色空間の成分の数` バイトでなければエラーにする。番号は丸めてから 0 から `hival` に切り詰める。
@@ -550,7 +550,24 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
   `ColorSpace` が資源の中の直接の辞書なら、その辞書をそのまま使う。
   どちらでも、エラーと出力は同じである（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
 - `scn` は塗りの色を、`SCN` は線の色を、どの色空間でもその成分の数の数（1 個から 32 個）で指定する。`sc` と `SC` も同じだが、Separation と DeviceN では `unsupported <演算子> with a <Separation か DeviceN> color space` のエラーにする。成分の数が違えば `<演算子> with <数> components for a color space of <成分の数>` のエラーにする。
-- 色空間を選んだ直後の色は、デバイス色空間と `ICCBased` では黒、CalGray と CalRGB では各成分 0、Lab では `[0 0 0]` を `Range` に切り詰めたもの、Indexed では 0、Separation と DeviceN では各成分 1 とする。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
+- 色空間を選んだ直後の色は、デバイス色空間では黒、`ICCBased` では各成分 0（CMYK のプロファイルでは `[0 0 0 1]`）をプロファイルで変換した色、CalGray と CalRGB では各成分 0、Lab では `[0 0 0]` を `Range` に切り詰めたもの、Indexed では 0、Separation と DeviceN では各成分 1 とする。色と色空間の初期値は DeviceGray の黒で、`q` と `Q` で保存と復元をする。
+
+### ICC のプロファイル
+
+`ICCBased` の色空間は、ストリームの ICC のプロファイルを読み、色を sRGB に変換する（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。
+プロファイルは、ストリームへの参照ごとに文書の中で一度だけ読み、変換を作って、ページと検査と描画で共有する。
+変換は整数と固定小数点（Q32.32、途中は i128）だけで行い、同じ色と同じプロファイルとインテントには、どの機械でも同じ RGB を返す。
+
+- 読むのは ICC.1 の版 2 から 4 のプロファイルである。データの色空間は Gray、RGB、CMYK、Lab で、その成分の数は `N` と同じでなければならない。PCS は XYZ と Lab を読む。
+- 変換には、入力の向きのタグ `A2B0`、`A2B1`、`A2B2`（`lut8Type`、`lut16Type`、`lutAtoBType`）、RGB の行列と TRC（`rXYZ`、`gXYZ`、`bXYZ`、`rTRC`、`gTRC`、`bTRC`）、灰色の TRC（`kTRC`）を使う。曲線は `curveType`（表と冪）と `parametricCurveType`（関数の型 0 から 4）を読む。曲線の表と CLUT は多重線形補間し、CLUT は入力を一つずつ補間する。`lut8Type` と `lut16Type` の行列は、入力が XYZ のときだけ使うものなので使わない。`B2A` のタグは使わない。
+- Lab の PCS は、`lut16Type` では版 2 の 16 ビットの符号化で、ほかでは版 4 の符号化で読む。XYZ の PCS は、`0x8000` を 1 とする。Lab の色空間のプロファイルの成分は `L*`（0 から 100）、`a*`、`b*`（−128 から 127）で、画像の既定の `Decode` もこの範囲とする。
+- レンダリングインテントでタグを選ぶ。`Perceptual` は `A2B0`、`RelativeColorimetric` と `AbsoluteColorimetric` は `A2B1`、`Saturation` は `A2B2` を使う。そのタグが無ければ `A2B0` を、それも無ければ行列と TRC か灰色の TRC を使う。
+- `AbsoluteColorimetric` は、PCS の XYZ の各成分に、媒体の白（`wtpt`）の成分と D50 の成分の比を掛ける。`wtpt` が無いプロファイルと、版 2 の表示装置のプロファイル（クラス `mntr`）の媒体の白は D50 とする。`chad` は、`sf32` の 9 個の数であることだけを確かめる。
+- 黒点の補正（`UseBlackPtComp` の `ON`）は、`AbsoluteColorimetric` のほかのインテントで、PCS の XYZ を `(XYZ − b × D50) / (1 − b)` にする。`b` はプロファイルの黒点の Y で、選んだタグで最も暗い色（灰色と RGB と Lab は各成分 0、CMYK は各成分 1）を変換した Y とし、`L* = 50` より明るければ 0 とする。
+- PCS の XYZ は、Bradford の順応で D50（ICC.1 の `0.9642 1 0.8249`）から D65 に写し、IEC 61966-2-1 の行列で線形の sRGB にする。8 ビットの値 `k` は、線形の値が、`(j + 1/2) / 255`（`j` は 0 から 254）を sRGB の階調で線形に戻した値の、いくつ以上かで決める。
+- レンダリングインテントと黒点の補正は、色を設定した後で変えても、それより後の塗りと線に効く。`ICCBased` を基に持つ Indexed と、代替に持つ Separation と DeviceN の色も同じである。
+- プロファイルが読めないとき、すなわち伸長できない、2^24 バイトを超える、ヘッダーかタグが壊れている、上のタグをどれも持たない、色空間の成分の数が `N` と違う、CLUT の格子点が 2^24 個を超えるときは、エラーにしない。`Alternate` が読めて成分の数が `N` と同じなら、それで描く。そうでなければ、`N` が 1 なら DeviceGray、3 なら RGB、4 なら DeviceCMYK と同じ変換で描く。
+- 読めないプロファイルは、CLI が警告 `unreadable ICC profile in object <番号>` を[コマンド](#コマンド)の形で書く。ライブラリと wasm は、この警告を返さない。
 
 ### 関数
 
