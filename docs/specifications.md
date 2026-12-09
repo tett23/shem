@@ -44,7 +44,7 @@ shem --help
 
 ### 静的コンテンツの代替表示
 
-`--on-unsupported mark` の対象は、最終フィルタが `CCITTFaxDecode`、`JBIG2Decode`、`JPXDecode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
+`--on-unsupported mark` の対象は、最終フィルタが `JBIG2Decode`、`JPXDecode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
 
 代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。画像では CTM で写した単位正方形を使う。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
 
@@ -141,6 +141,10 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 走査で集めた項目と ObjStm の中の項目は、合わせて 2^22 個までとし、超えると `more than 4194304 xref entries` のエラーにする。
 - 再構築した文書は、警告 `rebuilt the cross-reference table` を持つ。`Document::warnings()` は文書を読む時点の警告を返す。CLI は[コマンド](#コマンド)の形で書き、wasm は警告を返さない。描いた画像のバイト列は、警告の有無によらない。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
+- `CCITTFaxDecode` も、フィルタの配列のどの段にも置ける。`DecodeParms` の `K` が負なら T.6（G4）、0 なら T.4 の一次元の符号（MH）、正なら T.4 の二次元の符号（MR）として読む。読む項目は `K`（既定 0）、`Columns`（既定 1728、1 以上 2^16 以下）、`Rows`（既定 0、0 以上）、`EndOfLine`（既定 false）、`EncodedByteAlign`（既定 false）、`EndOfBlock`（既定 true）、`BlackIs1`（既定 false）、`DamagedRowsBeforeError`（既定 0、0 以上）で、`null` は既定の値とする。範囲の外の値、型の違う値、ほかの項目は `unsupported DecodeParms <キー> of CCITTFaxDecode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `CCITTFaxDecode` の出力は、一行を `ceil(Columns / 8)` バイトとし、行の端の余りのビットを白にする。`BlackIs1` が false なら 0 が黒、true なら 1 が黒である。ストリームの辞書に `Height` があるとき（画像）は、出力を `Height` 行とし、データから読む行を、`Rows` が正なら `Rows` と `Height` の小さいほう、0 なら `Height` までとする。`Height` がなければ、`Rows` が正なら `Rows` 行を、0 ならデータの終わりまでの行を出す。データの終わり、EOFB、RTC（続けて二つの EOL）で読むのをやめ、足りない行は白で埋める。`EndOfBlock` が false でも、EOFB と RTC では止まる（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `EndOfLine` が true で `K` が 0 以上のとき、`CCITTFaxDecode` の壊れた行は、次の EOL まで読み飛ばして前の行（一行目なら白の行）の写しにする。写した行の数の合計が `DamagedRowsBeforeError` を超えるか、この条件に当たらない壊れた行は、`corrupt CCITT data at row <行>` のエラーにする。行の番号は 1 から数える。T.4 の非圧縮のモードは `unsupported CCITT uncompressed mode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `CCITTFaxDecode` の出力のバイト数も、ほかの段と同じ伸長の上限に数える。行の数が先に決まるときは確保の前に、決まらないときは一行ごとに上限と比べ、超えれば `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)、[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。

@@ -8,7 +8,7 @@ mod adr0061;
 
 #[test]
 fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
-    use crate::error::UnsupportedFeature::{CcittFax, Jbig2, Jpx};
+    use crate::error::UnsupportedFeature::{Jbig2, Jpx};
     use crate::pdf::parse_object_bytes;
 
     let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n45\n%%EOF\n";
@@ -30,11 +30,11 @@ fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
         fallback("/Filter /JPXDecode", b"x").unwrap(),
         Some((Jpx, 8, 8))
     );
+    // CCITTFaxDecode is drawn, not marked (docs/adr/0069).
     let fax = format!(
         "{mono} /Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null << /Columns 8 /Rows 8 >>]"
     );
-    assert_eq!(fallback(&fax, b"ab>").unwrap(), Some((CcittFax, 8, 8)));
-    assert!(fallback(&fax, b"g>").is_err());
+    assert_eq!(fallback(&fax, b"ab>").unwrap(), None);
     let jbig = format!("{mono} /Filter /JBIG2Decode");
     assert_eq!(fallback(&jbig, b"x").unwrap(), Some((Jbig2, 8, 8)));
     assert_eq!(
@@ -49,8 +49,6 @@ fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
         "/Filter /JPXDecode /SMask 99 0 R",
         "/Filter /JPXDecode /Width 999999999",
         "/Filter /JPXDecode /DecodeParms << /Columns 4 >>",
-        "/Filter /CCITTFaxDecode /ColorSpace /DeviceGray /BitsPerComponent 1 /DecodeParms << /Columns -1 >>",
-        "/Filter /CCITTFaxDecode /ColorSpace /DeviceGray /BitsPerComponent 1 /DecodeParms << /Columns 8193 /Rows 8193 >>",
     ] {
         assert!(fallback(invalid, b"x").is_err(), "{invalid}");
     }

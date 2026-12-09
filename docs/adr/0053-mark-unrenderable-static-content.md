@@ -1,6 +1,6 @@
 # ADR 0053: 描画できない静的コンテンツに代替表示を置く
 
-Status: accepted
+Status: superseded [{"part":"代わりの表示の対象の CCITTFaxDecode","by":["docs/adr/0069-ccittfax-decoder.md"],"kind":"replace"}]
 
 ## 文脈
 

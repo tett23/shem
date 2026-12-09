@@ -102,3 +102,30 @@ inflation (docs/adr/0002). They were made with the zlib module of Python 3
 
 zlib never uses a distance of 32768, so the tests build the streams for the
 boundary values of lengths and distances from their bits.
+
+## ccitt/
+
+Strips of CCITT fax data written by libtiff, for the acceptance criterion
+`A2` of docs/adr/0069. `noise.pbm` (203 × 41: rows of pixel noise and rows
+of runs up to 40 pixels) and `runs.pbm` (3000 × 24: runs of 0 to 3000
+pixels, for the make-up and the extended make-up codes) are the images, as
+binary PBMs with 1 for black. A throwaway script made them from a fixed
+seed. For each image, `<image>-<mode>.fax` is the one strip that libtiff
+4.7.2 (nixpkgs `libtiff.bin`) wrote:
+
+| Mode | `tiffcp -c` | The parameters of `CCITTFaxDecode` |
+|---|---|---|
+| `g3-1d` | `g3:1d` | `/K 0 /EndOfLine true` |
+| `g3-2d` | `g3:2d` | `/K` positive, `/EndOfLine true` |
+| `g3-1d-fill` | `g3:1d:fill` | `/K 0 /EndOfLine true /EncodedByteAlign true` |
+| `g4` | `g4` | `/K -1` |
+
+```sh
+ppm2tiff -r 100000 <image>.pbm <image>.tif
+tiffcp -r 100000 -c <mode> <image>.tif <image>-<mode>.tif
+# the strip, at the offset and of the length that `tiffinfo -s` prints
+dd if=<image>-<mode>.tif of=<image>-<mode>.fax bs=1 skip=<offset> count=<length>
+```
+
+`ppm2tiff` writes a PBM as `min-is-white`, so the strips code 1 as black
+and decode with `/BlackIs1 true` to the bytes of the PBM.
