@@ -39,6 +39,7 @@ shem --help
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
 - 検査と描画は、ページを単位に並列に行う。一つのページは一つのスレッドで描く。ページの番号は小さい順に配り、エラーが出たら新しいページを配らず、実行中のページは最後まで処理する。報告するのは、エラーになったページのうち番号の最も小さいものとする。描画か書き出しのエラーでは、それまでに書いたファイルは残る（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - 標準出力には何も書かない。エラーは標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行で書く。
+- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)）は、すべてのページの検査と描画を終えた後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - 終了コードは、成功が 0、入力が範囲の外か壊れているか出力に失敗したときが 1、使い方の誤りが 64 とする。
 
 ### 静的コンテンツの代替表示
@@ -119,8 +120,26 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 - 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - PDF の有効な版は、ヘッダーの版番号とカタログの `Version` の大きいほうとする。カタログに指定がなければ、ヘッダーの版を使う。版の各成分は符号なし 16 ビット整数で、不正な版番号はエラーにする。`Document::version()` はこの版を整数の組で返す（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
-- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
+- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。循環と `Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。文書を読む時点で見つかる参照位置の不整合は、エラーにせず、[相互参照の表の再構築](#相互参照の表の再構築)で表を作りなおす。描画の途中で見つかる参照位置の不整合はエラーにする（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
+
+#### 相互参照の表の再構築
+
+文書を読む時点（`Document::parse`）で次のどれかに当たれば、ファイルを走査して相互参照の表を作りなおす（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。正しい PDF では、ファイルを走査しない。
+
+- `startxref` が無いか、その値が読めない。
+- `startxref` か `Prev` の位置が、`xref` の表も xref ストリーム（`<番号> <世代> obj` の後の `/Type /XRef` の辞書と `stream`）も指さない。
+- trailer に `Root` が無い。
+- 型 1 の項目の位置が、その項目の番号と世代の `<番号> <世代> obj` のトークンの並びを指さない。各項目の位置のトークンを三つだけ読む。
+
+これらのほかの誤り（表の行の形の誤り、`XRefStm` の位置の誤り、循環、`Encrypt` など）は、今のとおりエラーにする。
+
+- ファイルの先頭から末尾まで一度だけ走査し、トークンの頭にある `<番号> <世代> obj` をオブジェクトの位置として集める。文字列とストリームの中身は字句の解析で読み飛ばす。ストリームの長さは、`Length` が直接の整数でファイルの中に収まればそれを使い、そうでなければ次の `endstream` までとする。走査の中では参照を引かない。
+- 同じ番号が二つ以上あれば、位置がファイルの後ろにあるものを使う。
+- 走査で集めた `/Type /ObjStm` のストリームを伸長し、中のオブジェクトを型 2 の項目にする。型 2 の項目の位置は、その ObjStm の位置とみなして、上の規則に入れる。伸長が上限を超えるか壊れている ObjStm は飛ばす。
+- trailer は、`trailer` の辞書と `/Type /XRef` のストリームの辞書のうち、ファイルの後ろから探して最初に `Root` を持つものとする。どれも無ければ、`/Type /Catalog` の辞書を持つ、位置が最も後ろのオブジェクトを `Root` とする。それも無ければ `no catalog in a rebuilt cross-reference table` のエラーにする。
+- 走査で集めた項目と ObjStm の中の項目は、合わせて 2^22 個までとし、超えると `more than 4194304 xref entries` のエラーにする。
+- 再構築した文書は、警告 `rebuilt the cross-reference table` を持つ。`Document::warnings()` は文書を読む時点の警告を返す。CLI は[コマンド](#コマンド)の形で書き、wasm は警告を返さない。描いた画像のバイト列は、警告の有無によらない。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。

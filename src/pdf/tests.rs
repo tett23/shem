@@ -176,16 +176,6 @@ fn rejects_invalid_references_and_encryption() {
                     "<< /Type /Catalog /Pages 2 0 R >>",
                     "<< /Type /Pages /Kids [] /Count 0 >>",
                 ],
-                "/Prev 100",
-            ),
-            "no xref section",
-        ),
-        (
-            build_pdf(
-                &[
-                    "<< /Type /Catalog /Pages 2 0 R >>",
-                    "<< /Type /Pages /Kids [] /Count 0 >>",
-                ],
                 "/Encrypt 2 0 R",
             ),
             "unsupported Encrypt",
@@ -241,11 +231,14 @@ fn rejects_a_truncated_xref_stream() {
 #[test]
 fn rejects_a_broken_xref() {
     let mut data = one_page("", "");
-    // shift every object by inserting a character after the header
-    data.insert(15, b'x');
-    assert!(err_of(&data).contains("object"));
+    // removing a byte of the comment after the header moves every object
+    // before its offset in the table: the table is rebuilt (docs/adr/0062)
+    data.remove(10);
+    let doc = Document::parse(&data).unwrap();
+    assert_eq!(doc.warnings(), ["rebuilt the cross-reference table"]);
+    assert_eq!(doc.pages().unwrap().len(), 1);
     let data = b"%PDF-1.6\nno startxref here\n".to_vec();
-    assert!(err_of(&data).contains("startxref"));
+    assert!(err_of(&data).contains("no catalog in a rebuilt cross-reference table"));
     let data = b"not a pdf".to_vec();
     assert!(err_of(&data).contains("%PDF-"));
 }
