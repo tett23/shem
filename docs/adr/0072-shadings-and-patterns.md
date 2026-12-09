@@ -1,6 +1,6 @@
 # ADR 0072: シェーディングとパターン
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

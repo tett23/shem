@@ -1,6 +1,6 @@
 # ADR 0053: 描画できない静的コンテンツに代替表示を置く
 
-Status: superseded [{"part":"代わりの表示の対象の CCITTFaxDecode","by":["docs/adr/0069-ccittfax-decoder.md"],"kind":"replace"},{"part":"代わりの表示の対象の JPXDecode","by":["docs/adr/0071-jpx-decoder.md"],"kind":"replace"},{"part":"代わりの表示の対象の JBIG2Decode","by":["docs/adr/0070-jbig2-decoder.md"],"kind":"replace"}]
+Status: superseded [{"part":"代わりの表示の対象の CCITTFaxDecode","by":["docs/adr/0069-ccittfax-decoder.md"],"kind":"replace"},{"part":"代わりの表示の対象の JPXDecode","by":["docs/adr/0071-jpx-decoder.md"],"kind":"replace"},{"part":"代わりの表示の対象の JBIG2Decode","by":["docs/adr/0070-jbig2-decoder.md"],"kind":"replace"},{"part":"代わりの表示の対象の型 4〜7","by":["docs/adr/0072-shadings-and-patterns.md"],"kind":"replace"}]
 
 ## 文脈
 

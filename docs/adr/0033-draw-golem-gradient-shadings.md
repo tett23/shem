@@ -1,6 +1,6 @@
 # ADR 0033: Golem の線形と同心円のグラデーションを描く
 
-Status: superseded [{"part":"関数の型 2 の N 1 の制限","by":["docs/adr/0065-color-spaces-and-pdf-functions.md"],"kind":"replace"}]
+Status: superseded [{"part":"関数の型 2 の N 1 の制限","by":["docs/adr/0065-color-spaces-and-pdf-functions.md"],"kind":"replace"},{"part":"型 2 と 3 の制限","by":["docs/adr/0072-shadings-and-patterns.md"],"kind":"replace"}]
 
 ## 文脈
 
