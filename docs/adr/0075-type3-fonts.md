@@ -1,6 +1,6 @@
 # ADR 0075: Type3 のフォント
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
