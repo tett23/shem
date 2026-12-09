@@ -147,11 +147,71 @@ pub struct Page {
     /// The size of a page coordinate unit in points.
     pub user_unit: Fixed,
     pub resources: Dict,
-    /// Visible dynamic annotation rectangles in page coordinates and Annots order.
-    pub dynamic_annotations: Vec<[Fixed; 4]>,
+    /// The annotations to draw over the content, in `Annots` order
+    /// (docs/adr/0042, docs/adr/0076).
+    pub annotations: Vec<Annotation>,
     /// The decoded content, the streams of an array joined with a space.
     pub contents: Vec<u8>,
 }
+
+/// An annotation that a page draws over its content.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Annotation {
+    /// A visible dynamic annotation, drawn as a placeholder in its `Rect`,
+    /// in page coordinates (docs/adr/0042).
+    Dynamic([Fixed; 4]),
+    /// An annotation with an `AP`, drawn from its normal appearance in its
+    /// `Rect` (docs/adr/0076). Its `OC` and its appearance are read when the
+    /// page is drawn, so that their errors are errors of the page.
+    Appearance { rect: [Fixed; 4], dict: Dict },
+}
+
+impl Page {
+    /// The rectangles of the visible dynamic annotations, in `Annots` order
+    /// (docs/adr/0042).
+    pub fn dynamic_annotations(&self) -> Vec<[Fixed; 4]> {
+        self.annotations
+            .iter()
+            .filter_map(|a| match a {
+                Annotation::Dynamic(rect) => Some(*rect),
+                Annotation::Appearance { .. } => None,
+            })
+            .collect()
+    }
+}
+
+/// The subtypes of annotations of ISO 32000-2 (table 171); an annotation of
+/// any other subtype is not drawn if its `Invisible` flag is set.
+const KNOWN_SUBTYPES: [&[u8]; 28] = [
+    b"Text",
+    b"Link",
+    b"FreeText",
+    b"Line",
+    b"Square",
+    b"Circle",
+    b"Polygon",
+    b"PolyLine",
+    b"Highlight",
+    b"Underline",
+    b"Squiggly",
+    b"StrikeOut",
+    b"Caret",
+    b"Stamp",
+    b"Ink",
+    b"Popup",
+    b"FileAttachment",
+    b"Sound",
+    b"Movie",
+    b"Screen",
+    b"Widget",
+    b"PrinterMark",
+    b"TrapNet",
+    b"Watermark",
+    b"3D",
+    b"Redact",
+    b"Projection",
+    b"RichMedia",
+];
 
 pub struct Document {
     data: Vec<u8>,
@@ -711,42 +771,59 @@ impl Document {
             rotate,
             user_unit,
             resources,
-            dynamic_annotations: self.dynamic_annotation_rectangles(dict),
+            annotations: self.annotations(dict),
             contents,
         })
     }
 
-    fn dynamic_annotation_rectangles(&self, page: &Dict) -> Vec<[Fixed; 4]> {
+    /// The annotations of a page to draw, in `Annots` order. An `Annots`
+    /// that is not an array, and an entry that is not a dictionary or whose
+    /// `Rect` cannot be read, are skipped (docs/adr/0042, docs/adr/0076).
+    fn annotations(&self, page: &Dict) -> Vec<Annotation> {
         let Ok(Some(Object::Array(entries))) = self.get(page, "Annots") else {
             return Vec::new();
         };
         entries
             .iter()
-            .filter_map(|entry| self.dynamic_annotation_rectangle(entry))
+            .filter_map(|entry| self.annotation(entry))
             .collect()
     }
 
-    fn dynamic_annotation_rectangle(&self, entry: &Object) -> Option<[Fixed; 4]> {
+    fn annotation(&self, entry: &Object) -> Option<Annotation> {
         let Object::Dict(annotation) = self.resolve(entry).ok()? else {
             return None;
         };
-        let subtype = self.get(&annotation, "Subtype").ok()??;
-        if !matches!(
-            subtype.as_name(),
-            Some(b"RichMedia" | b"3D" | b"Screen" | b"Movie" | b"Sound")
-        ) {
-            return None;
-        }
-        // Hidden and NoView suppress the placeholder in a screen rendering.
+        let subtype = self.get(&annotation, "Subtype").ok().flatten();
+        let subtype = subtype.as_ref().and_then(Object::as_name);
+        let flags = match self.get(&annotation, "F") {
+            Ok(Some(Object::Int(flags))) => flags,
+            _ => 0,
+        };
+        // Hidden and NoView suppress an annotation in a screen rendering.
+        const INVISIBLE: i64 = 1;
         const HIDDEN_OR_NO_VIEW: i64 = 2 | 32;
-        if matches!(
-            self.get(&annotation, "F"),
-            Ok(Some(Object::Int(flags))) if flags & HIDDEN_OR_NO_VIEW != 0
-        ) {
+        if flags & HIDDEN_OR_NO_VIEW != 0 {
             return None;
         }
         let rect = self.rectangle(annotation.get(b"Rect".as_slice())?).ok()?;
-        (rect[0] < rect[2] && rect[1] < rect[3]).then_some(rect)
+        match subtype {
+            Some(b"RichMedia" | b"3D" | b"Screen" | b"Movie" | b"Sound") => {
+                (rect[0] < rect[2] && rect[1] < rect[3]).then_some(Annotation::Dynamic(rect))
+            }
+            Some(b"Popup") => None,
+            subtype
+                if flags & INVISIBLE != 0
+                    && !subtype.is_some_and(|s| KNOWN_SUBTYPES.contains(&s)) =>
+            {
+                None
+            }
+            _ => annotation
+                .contains_key(b"AP".as_slice())
+                .then_some(Annotation::Appearance {
+                    rect,
+                    dict: annotation,
+                }),
+        }
     }
 
     fn inherited_value(&self, values: &[Object]) -> Result<Option<Object>> {
