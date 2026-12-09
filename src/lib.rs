@@ -5,6 +5,7 @@
 //! fixed-point arithmetic only, so that its output is the same on every
 //! machine.
 
+pub mod ccitt;
 pub mod cli;
 pub mod clip;
 pub mod color;

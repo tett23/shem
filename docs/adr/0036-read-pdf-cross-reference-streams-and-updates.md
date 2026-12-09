@@ -1,6 +1,6 @@
 # ADR 0036: xref ストリーム、オブジェクトストリーム、増分更新を読む
 
-Status: superseded [{"by":["docs/adr/0063-read-encrypted-pdf-with-passwords.md"],"part":"`Encrypt` はエラーにする"}]
+Status: superseded [{"part":"参照の位置の不整合をエラーにする決まり（文書を読む時点で見つかる誤り）","by":["docs/adr/0062-reconstruct-broken-cross-reference-tables.md"],"kind":"replace"},{"by":["docs/adr/0063-read-encrypted-pdf-with-passwords.md"],"part":"`Encrypt` はエラーにする"}]
 
 ## 文脈
 

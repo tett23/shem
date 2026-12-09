@@ -346,3 +346,16 @@ fn the_writer_of_the_tests_writes_a_readable_pdf() {
     );
     assert!(Document::parse(&pdf).unwrap().pages().unwrap().is_empty());
 }
+
+#[test]
+fn adr0063_an_encrypted_pdf_with_a_broken_table_is_rebuilt_and_decrypted() {
+    [2, 4, 6].iter().for_each(|&revision| {
+        let mut pdf = encrypted(&Encryption::new(revision, b"user", b"owner"));
+        let at = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+        pdf.truncate(at);
+        pdf.extend_from_slice(b"%%EOF\n");
+        let doc = open(&pdf, "user").unwrap();
+        assert_eq!(doc.warnings().len(), 1, "R {revision}");
+        assert_eq!(images(&doc), plain_images(), "R {revision}");
+    });
+}

@@ -177,3 +177,58 @@ fn adr0061_a1_the_transparent_gray_does_not_tint_the_white_of_figure_9() {
         tinted.first()
     );
 }
+
+/// The fixture with the value of its last `startxref` moved by 10 bytes.
+fn with_a_broken_startxref(data: &[u8]) -> Vec<u8> {
+    let start = data.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;
+    let digits = start + data[start..].iter().position(u8::is_ascii_digit).unwrap();
+    let end = digits
+        + data[digits..]
+            .iter()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap();
+    let value: usize = std::str::from_utf8(&data[digits..end])
+        .unwrap()
+        .parse()
+        .unwrap();
+    [
+        &data[..digits],
+        (value + 10).to_string().as_bytes(),
+        &data[end..],
+    ]
+    .concat()
+}
+
+fn pixels_of_every_page(doc: &Document) -> Vec<Vec<u8>> {
+    doc.pages()
+        .unwrap()
+        .iter()
+        .map(|page| {
+            shem::render::render_page(doc, page, 36)
+                .unwrap()
+                .pixels
+                .clone()
+        })
+        .collect()
+}
+
+/// docs/adr/0062 A1: every fixture with a broken `startxref` is rebuilt
+/// and renders as before.
+#[test]
+fn adr0062_a1_a_broken_startxref_renders_as_before() {
+    FIXTURES.iter().for_each(|&(name, _)| {
+        let data = fixture(name);
+        let original = Document::parse(&data).unwrap();
+        assert!(original.warnings().is_empty(), "{name}");
+        let broken = Document::parse(&with_a_broken_startxref(&data)).unwrap();
+        assert_eq!(
+            broken.warnings(),
+            ["rebuilt the cross-reference table"],
+            "{name}"
+        );
+        assert!(
+            pixels_of_every_page(&original) == pixels_of_every_page(&broken),
+            "{name}"
+        );
+    });
+}

@@ -25,12 +25,13 @@ impl Entry {
 }
 
 /// The most entries of the xref sections of one document, all the
-/// sections together (docs/adr/0057).
+/// sections together (docs/adr/0057), and of a rebuilt table
+/// (docs/adr/0062).
 const MAX_XREF_ENTRIES: usize = 1 << 22;
 
 /// Counts `more` entries before they are put in a table: `read` is the
 /// number of the entries of all the sections of the document so far.
-fn count_entries(read: &mut usize, more: usize) -> Result<()> {
+pub(super) fn count_entries(read: &mut usize, more: usize) -> Result<()> {
     *read = read
         .checked_add(more)
         .filter(|&entries| entries <= MAX_XREF_ENTRIES)
@@ -38,22 +39,100 @@ fn count_entries(read: &mut usize, more: usize) -> Result<()> {
     Ok(())
 }
 
-/// Read the latest revision and the earlier revisions it refers to.
-pub(super) fn read(data: &[u8], at: usize) -> Result<(Xref, Dict)> {
+/// Why the cross-reference sections cannot be used.
+pub(super) enum Failure {
+    /// An error that docs/adr/0062 rebuilds the table for.
+    Broken,
+    /// Any other error.
+    Fatal(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+/// Read the latest revision and the earlier revisions it refers to. A
+/// `startxref` or a `Prev` that points at neither a table nor an xref
+/// stream is [`Failure::Broken`] (docs/adr/0062).
+pub(super) fn read(data: &[u8], at: usize) -> std::result::Result<(Xref, Dict), Failure> {
     let mut visited = BTreeSet::new();
     // The entries of the tables, of the streams, of their XRefStm
     // supplements and of the sections that Prev leads to.
     let mut read = 0;
-    let (mut entries, trailer) = revision(data, at, &mut visited, &mut read)?;
+    let (mut entries, trailer) = section(data, at, &mut visited, &mut read)?;
     let mut previous = position(&trailer, "Prev")?;
     while let Some(at) = previous {
-        let (older, older_trailer) = revision(data, at, &mut visited, &mut read)?;
+        let (older, older_trailer) = section(data, at, &mut visited, &mut read)?;
         for (num, entry) in older {
             entries.entry(num).or_insert(entry);
         }
         previous = position(&older_trailer, "Prev").map_err(|e| e.at_offset(at))?;
     }
     Ok((entries, trailer))
+}
+
+/// The revision at `at`, if `at` points at a table or an xref stream.
+fn section(
+    data: &[u8],
+    at: usize,
+    visited: &mut BTreeSet<usize>,
+    read: &mut usize,
+) -> std::result::Result<(Xref, Dict), Failure> {
+    if !points_at_section(data, at) {
+        return Err(Failure::Broken);
+    }
+    Ok(revision(data, at, visited, read)?)
+}
+
+/// Whether the tokens at `at` begin a table (`xref`) or an xref stream
+/// (`<number> <generation> obj << /Type /XRef ... >> stream`).
+fn points_at_section(data: &[u8], at: usize) -> bool {
+    let mut lx = Lexer::new(data, at);
+    match lx.next_token() {
+        Ok(Some((_, Token::Keyword(b"xref")))) => true,
+        Ok(Some((_, Token::Int(_)))) => {
+            lx.set_position(at);
+            header(&mut lx).is_some()
+                && matches!(
+                    parse_object(&mut lx, true),
+                    Ok(Object::Dict(dict))
+                        if dict.get(b"Type".as_slice()).and_then(Object::as_name) == Some(b"XRef")
+                )
+                && matches!(lx.next_token(), Ok(Some((_, Token::Keyword(b"stream")))))
+        }
+        _ => false,
+    }
+}
+
+/// Whether every entry of type 1 points at the tokens
+/// `<number> <generation> obj` of its object (docs/adr/0062). Only the
+/// three tokens are read.
+pub(super) fn entries_point_at_objects(data: &[u8], xref: &Xref) -> bool {
+    xref.iter().all(|(&num, &entry)| match entry {
+        Entry::Direct { offset, generation } => {
+            header(&mut Lexer::new(data, offset)) == Some(Ref { num, generation })
+        }
+        Entry::Free | Entry::Compressed { .. } => true,
+    })
+}
+
+/// The tokens `<number> <generation> obj` of a file object.
+pub(super) fn header(lx: &mut Lexer<'_>) -> Option<Ref> {
+    match (
+        lx.next_token().ok()??,
+        lx.next_token().ok()??,
+        lx.next_token().ok()??,
+    ) {
+        ((_, Token::Int(num)), (_, Token::Int(generation)), (_, Token::Keyword(b"obj"))) => {
+            Some(Ref {
+                num: u32::try_from(num).ok()?,
+                generation: u16::try_from(generation).ok()?,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn revision(
@@ -65,7 +144,7 @@ fn revision(
     visit(data, at, visited)?;
     let mut lx = Lexer::new(data, at);
     let (mut entries, trailer) = match lx.next_token()? {
-        Some((_, Token::Keyword(b"xref"))) => table(&mut lx, data.len(), read),
+        Some((_, Token::Keyword(b"xref"))) => table(&mut lx, read),
         Some((_, Token::Int(_))) => stream(data, at, read),
         _ => Err(Error::new("no xref section at the given offset")),
     }
@@ -110,7 +189,7 @@ fn integer(lx: &mut Lexer<'_>, what: &str) -> Result<i64> {
     }
 }
 
-fn table(lx: &mut Lexer<'_>, file_len: usize, read: &mut usize) -> Result<(Xref, Dict)> {
+fn table(lx: &mut Lexer<'_>, read: &mut usize) -> Result<(Xref, Dict)> {
     let mut entries = BTreeMap::new();
     loop {
         let at = lx.position();
@@ -136,7 +215,6 @@ fn table(lx: &mut Lexer<'_>, file_len: usize, read: &mut usize) -> Result<(Xref,
                         Some((_, Token::Keyword(b"n"))) => direct(
                             u64::try_from(offset).map_err(|_| Error::new("negative offset"))?,
                             generation,
-                            file_len,
                         )?,
                         Some((_, Token::Keyword(b"f"))) => {
                             u32::try_from(offset)
@@ -161,11 +239,10 @@ fn table(lx: &mut Lexer<'_>, file_len: usize, read: &mut usize) -> Result<(Xref,
     }
 }
 
-fn direct(offset: u64, generation: u16, file_len: usize) -> Result<Entry> {
+/// An entry of type 1. An offset outside the file does not point at its
+/// object, and the table is rebuilt (docs/adr/0062).
+fn direct(offset: u64, generation: u16) -> Result<Entry> {
     let offset = usize::try_from(offset).map_err(|_| Error::overflow())?;
-    if offset >= file_len {
-        return Err(Error::new("xref object offset outside the file"));
-    }
     Ok(Entry::Direct { offset, generation })
 }
 
@@ -191,12 +268,11 @@ fn stream(data: &[u8], at: usize, read: &mut usize) -> Result<(Xref, Dict)> {
     position(&dict, "Prev")?;
     let rows = filter::decode_direct(&dict, &encoded, MAX_STREAM_BYTES)
         .map_err(|e| e.at_object(owner.num))?;
-    let entries =
-        stream_entries(&dict, &rows, data.len(), read).map_err(|e| e.at_object(owner.num))?;
+    let entries = stream_entries(&dict, &rows, read).map_err(|e| e.at_object(owner.num))?;
     Ok((entries, dict))
 }
 
-fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize, read: &mut usize) -> Result<Xref> {
+fn stream_entries(dict: &Dict, rows: &[u8], read: &mut usize) -> Result<Xref> {
     let Some([kind, first, second]) = dict.get(b"W".as_slice()).and_then(Object::as_array) else {
         return Err(Error::new("malformed xref stream W"));
     };
@@ -244,7 +320,7 @@ fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize, read: &mut usize) -
             .ok_or_else(|| Error::new("truncated xref stream"))?;
         count_entries(read, count)?;
         for (num, row) in (start..end).zip(section.chunks_exact(stride)) {
-            entries.insert(num as u32, stream_entry(row, widths, file_len)?);
+            entries.insert(num as u32, stream_entry(row, widths)?);
         }
         cursor = next;
     }
@@ -254,7 +330,7 @@ fn stream_entries(dict: &Dict, rows: &[u8], file_len: usize, read: &mut usize) -
     Ok(entries)
 }
 
-fn stream_entry(row: &[u8], [kind, first, second]: [usize; 3], file_len: usize) -> Result<Entry> {
+fn stream_entry(row: &[u8], [kind, first, second]: [usize; 3]) -> Result<Entry> {
     let field = |bytes: &[u8]| {
         bytes.iter().try_fold(0u64, |value, byte| {
             value
@@ -281,7 +357,6 @@ fn stream_entry(row: &[u8], [kind, first, second]: [usize; 3], file_len: usize) 
         1 => direct(
             first_value,
             u16::try_from(second_value).map_err(|_| Error::new("generation out of range"))?,
-            file_len,
         ),
         _ => Ok(Entry::Compressed {
             stream: u32::try_from(first_value).map_err(|_| Error::overflow())?,
@@ -298,20 +373,8 @@ pub(super) fn read_indirect(
     length: impl FnOnce(&Dict) -> Result<usize>,
 ) -> Result<(Ref, Object)> {
     let mut lx = Lexer::new(data, offset);
-    let header = (lx.next_token()?, lx.next_token()?, lx.next_token()?);
     let bad_header = || Error::new("the xref table does not point at the object").at_offset(offset);
-    let (
-        Some((_, Token::Int(num))),
-        Some((_, Token::Int(generation))),
-        Some((_, Token::Keyword(b"obj"))),
-    ) = header
-    else {
-        return Err(bad_header());
-    };
-    let owner = Ref {
-        num: u32::try_from(num).map_err(|_| bad_header())?,
-        generation: u16::try_from(generation).map_err(|_| bad_header())?,
-    };
+    let owner = header(&mut lx).ok_or_else(bad_header)?;
     if expected.is_some_and(|value| value != owner) {
         return Err(bad_header());
     }
@@ -396,6 +459,11 @@ impl ObjectStream {
             ));
         }
         Ok(Self { data, entries })
+    }
+
+    /// The numbers of the objects, in the order of their indexes.
+    pub(super) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries.iter().map(|&(num, _)| num)
     }
 
     pub(super) fn load(&self, num: u32, index: usize) -> Result<Object> {

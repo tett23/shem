@@ -20,7 +20,7 @@ These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
 - **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
-- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG) are written in this repository.
+- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG, CCITT fax) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
 A program and its test renderer written by the same hands can share the same misreading of the specification.
@@ -29,7 +29,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
@@ -104,6 +104,7 @@ Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once
 By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
 With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
 An encrypted PDF opens with `--password <password>`, either the user or the owner password, or with the environment variable `SHEM_PASSWORD`, which keeps the password out of the process list. Without a password, shem tries the empty user password, so a PDF that only restricts printing or editing renders as it is. shem reads the standard security handler with RC4 and AES (revisions 2 to 6), and ignores the permissions.
+In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:
