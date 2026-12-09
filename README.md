@@ -40,6 +40,8 @@ Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRoma
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
 
+Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
+
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Status

@@ -41,6 +41,8 @@ Type1C または `FontFile` のフォントプログラムを埋め込んだ単�
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
 
+オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
+
 計画は [docs/roadmap.md](docs/roadmap.md) にある。
 
 ## 状態

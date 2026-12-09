@@ -37,6 +37,9 @@ pub struct Picture {
     /// The opacity of the mask at the center of each sample, `width ×
     /// height` bytes, when the mask has another size (docs/adr/0061).
     opacity: Option<Vec<u8>>,
+    /// The `OC` entry of the image, whose visibility `Do` decides
+    /// (docs/adr/0074).
+    pub optional: Option<Object>,
 }
 
 /// The opacity of an `SMask`: `width × height` bytes, row by row from
@@ -62,6 +65,7 @@ impl Picture {
             rgb,
             mask,
             opacity,
+            optional: None,
         }
     }
 
@@ -200,7 +204,7 @@ fn inverted(doc: &Document, dict: &Dict, space: &Space) -> Result<bool> {
 /// the image, its `SMask`, or both (docs/adr/0027).
 const IMAGE: u8 = 1;
 const SMASK: u8 = 2;
-const KEYS: [(&[u8], u8); 12] = [
+const KEYS: [(&[u8], u8); 13] = [
     (b"Type", IMAGE | SMASK),
     (b"Subtype", IMAGE | SMASK),
     (b"Width", IMAGE | SMASK),
@@ -213,6 +217,7 @@ const KEYS: [(&[u8], u8); 12] = [
     (b"DecodeParms", IMAGE | SMASK),
     (b"SMask", IMAGE),
     (b"Intent", IMAGE),
+    (b"OC", IMAGE),
 ];
 
 /// Checks the keys of an image or an SMask: `ImageMask` and
@@ -454,7 +459,10 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
             Some(mask.map_err(|e| num.map_or(e.clone(), |n| e.at_object(n)))?)
         }
     };
-    Ok(Picture::new(width, height, rgb, mask))
+    Ok(Picture {
+        optional: dict.get(b"OC".as_slice()).cloned(),
+        ..Picture::new(width, height, rgb, mask)
+    })
 }
 
 /// Reads an 8-bit DeviceGray `SMask` using the byte filters.

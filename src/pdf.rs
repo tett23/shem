@@ -9,10 +9,11 @@ pub(crate) mod mark;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
+use crate::optional::OptionalContent;
 use lexer::{Lexer, Token, parse_object};
 use xref::{Entry, ObjectStream, Xref};
 
@@ -153,6 +154,9 @@ pub struct Document {
     trailer: Dict,
     version: (u16, u16),
     object_streams: Mutex<BTreeMap<u32, Arc<ObjectStream>>>,
+    /// The states of the optional content groups, read at their first use
+    /// (docs/adr/0074).
+    optional: OnceLock<Result<OptionalContent>>,
 }
 
 fn unsupported(key: &str, value: &Object) -> Error {
@@ -204,6 +208,7 @@ impl Document {
             trailer,
             version,
             object_streams: Mutex::new(BTreeMap::new()),
+            optional: OnceLock::new(),
         };
         if let Some(value) = document.get(&document.catalog()?, "Version")? {
             let catalog_version = value
@@ -419,6 +424,18 @@ impl Document {
 
     pub fn trailer(&self) -> &Dict {
         &self.trailer
+    }
+
+    /// The states of the optional content groups under the default
+    /// configuration of the catalog's `OCProperties` (docs/adr/0074).
+    pub fn optional_content(&self) -> Result<&OptionalContent> {
+        self.optional
+            .get_or_init(|| {
+                self.catalog()
+                    .and_then(|catalog| OptionalContent::read(self, &catalog))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn catalog(&self) -> Result<Dict> {

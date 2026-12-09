@@ -311,15 +311,17 @@ fn unsupported_form_properties_are_errors() {
         )],
     );
     assert!(e.contains("unsupported Ref"), "{e}");
-    let e = error(
+    // OC follows the optional content of the document (docs/adr/0074): a
+    // reference to no object is null, which is visible.
+    let c = draw(
         "0 0 20 20",
         "/X1 Do",
         &[form(
             &format!("/BBox [0 0 100 100] /OC 6 0 R {NO_RESOURCES}"),
-            "",
+            "0 0 10 10 re f",
         )],
     );
-    assert!(e.contains("unsupported OC"), "{e}");
+    assert_eq!(c, plain("0 0 20 20", "0 0 10 10 re f"));
     let e = error(
         "0 0 20 20",
         "/X1 Do",
