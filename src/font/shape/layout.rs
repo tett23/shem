@@ -6,8 +6,10 @@
 use std::sync::Arc;
 
 use super::{Gc, general, too_much};
-use crate::error::Result;
-use crate::font::truetype::{FontBytes, Tables, TrueType, UnicodeMap};
+use crate::error::{Error, Result};
+use crate::font::Segment;
+use crate::font::cff::Cff;
+use crate::font::truetype::{FontBytes, Tables, TrueType, UnicodeMap, has_cff_outlines, sfnt_cff};
 
 fn u16_at(d: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(i)?, *d.get(i + 1)?]))
@@ -123,12 +125,22 @@ pub(super) const MULTIPLIED: u8 = 4;
 /// A face of a bundled font that is shaped: its outlines and the tables
 /// of its layout.
 pub(crate) struct Face {
-    font: Arc<TrueType>,
+    outlines: Outlines,
     cmap: UnicodeMap<'static>,
     gsub: Option<&'static [u8]>,
     gpos: Option<&'static [u8]>,
     gdef: Option<&'static [u8]>,
     units_per_em: u16,
+    /// `hmtx`, and how many of its metrics are long.
+    metrics: (&'static [u8], usize),
+}
+
+/// The outlines of a face: TrueType, or CFF in the units of 1/1000 em
+/// (docs/adr/0078).
+#[derive(Clone)]
+pub(crate) enum Outlines {
+    TrueType(Arc<TrueType>),
+    Cff(Arc<Cff>),
 }
 
 /// A table of layout: `GSUB` or `GPOS`.
@@ -317,30 +329,105 @@ pub(super) struct Pos {
     pub attach: Option<usize>,
 }
 
+/// The outlines of the font at `directory`: TrueType, or CFF for an
+/// `OTTO` font.
+pub(crate) fn outlines_of(data: &'static [u8], directory: usize) -> Result<Outlines> {
+    Ok(if has_cff_outlines(data, directory) {
+        let (table, cff2) = sfnt_cff(data, directory)?;
+        Outlines::Cff(Arc::new(if cff2 {
+            Cff::parse_cff2(table)?
+        } else {
+            Cff::parse_static(table)?
+        }))
+    } else {
+        Outlines::TrueType(Arc::new(TrueType::parse_at(
+            FontBytes::Static(data),
+            directory,
+        )?))
+    })
+}
+
 impl Face {
     /// The face of a bundled TrueType font.
     pub(crate) fn new(data: &'static [u8]) -> Result<Face> {
         let tables = Tables::read_any(data, 0)?;
         let cmap = UnicodeMap::read(&tables)?;
+        Self::with_cmap(&tables, cmap, outlines_of(data, 0)?)
+    }
+
+    /// The face of the font at `directory` of a system font, with its
+    /// outlines and its Unicode `cmap` of docs/adr/0078.
+    pub(crate) fn system(
+        data: &'static [u8],
+        directory: usize,
+        outlines: Outlines,
+    ) -> Result<Face> {
+        let tables = Tables::read_any(data, directory)?;
+        let cmap = UnicodeMap::read_system(tables.required(b"cmap")?)
+            .ok_or_else(|| Error::new("a font without a Unicode cmap"))?;
+        Self::with_cmap(&tables, cmap, outlines)
+    }
+
+    fn with_cmap(
+        tables: &Tables<'static>,
+        cmap: UnicodeMap<'static>,
+        outlines: Outlines,
+    ) -> Result<Face> {
         let (gsub, gpos, gdef) = (
             tables.get(b"GSUB")?,
             tables.get(b"GPOS")?,
             tables.get(b"GDEF")?,
         );
-        let font = Arc::new(TrueType::parse_at(FontBytes::Static(data), 0)?);
-        let units_per_em = font.units_per_em();
+        let units_per_em = u16_at(tables.required(b"head")?, 18)
+            .filter(|&units| units != 0)
+            .ok_or_else(|| Error::new("malformed TrueType font: unitsPerEm"))?;
+        let long_metrics = usize::from(u16_at(tables.required(b"hhea")?, 34).unwrap_or(0));
+        let metrics = (tables.required(b"hmtx")?, long_metrics);
         Ok(Face {
-            font,
+            outlines,
             cmap,
             gsub,
             gpos,
             gdef,
             units_per_em,
+            metrics,
         })
     }
 
-    pub(crate) fn font(&self) -> &Arc<TrueType> {
-        &self.font
+    /// The TrueType outlines of the face, if it has them.
+    #[cfg(test)]
+    pub(crate) fn font(&self) -> Option<&Arc<TrueType>> {
+        match &self.outlines {
+            Outlines::TrueType(font) => Some(font),
+            Outlines::Cff(_) => None,
+        }
+    }
+
+    pub(crate) fn glyph_count(&self) -> usize {
+        match &self.outlines {
+            Outlines::TrueType(font) => font.glyph_count(),
+            Outlines::Cff(font) => font.glyph_count(),
+        }
+    }
+
+    /// The outline of a glyph, in [`Face::outline_units`], into `out`.
+    pub(crate) fn outline_into(&self, gid: u16, out: &mut Vec<Segment>) -> Result<()> {
+        match &self.outlines {
+            Outlines::TrueType(font) => {
+                out.extend(font.outline(gid)?);
+                Ok(())
+            }
+            Outlines::Cff(font) => font.outline_into(gid, out),
+        }
+    }
+
+    /// The units per em of the outlines: unitsPerEm for TrueType, 1000
+    /// for CFF.
+    pub(crate) fn outline_units(&self) -> u16 {
+        match &self.outlines {
+            Outlines::TrueType(_) => self.units_per_em,
+            Outlines::Cff(_) => 1000,
+        }
     }
 
     pub(crate) fn units_per_em(&self) -> u16 {
@@ -356,8 +443,13 @@ impl Face {
         self.glyph(c) != 0
     }
 
+    /// The advance width of a glyph in `hmtx`, in font units.
     pub(super) fn advance(&self, gid: u16) -> i32 {
-        self.font.advance(gid).map_or(0, i32::from)
+        let (hmtx, long_metrics) = self.metrics;
+        long_metrics
+            .checked_sub(1)
+            .and_then(|last| u16_at(hmtx, 4 * usize::from(gid).min(last)))
+            .map_or(0, i32::from)
     }
 
     /// The GDEF properties of a glyph.

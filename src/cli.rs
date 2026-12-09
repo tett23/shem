@@ -54,6 +54,11 @@ options of render:
 The size of an image comes from the selected page box, page rotation,
 and page unit, scaled by dpi / 72 and rounded up.
 
+Fonts that are neither embedded nor bundled are drawn with the system
+fonts of the directories in SHEM_SYSTEM_FONT_DIRS, separated by ':' (an
+empty value uses none), else of the default font directories of macOS or
+Linux. The output then depends on the machine, and shem warns of it.
+
 shem reads the subset of PDF that Golem writes. Before anything is
 written, every page to render is read and checked. By default an
 unsupported feature stops shem with an error such as
@@ -281,7 +286,10 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     // The pages are read first, so that the session can borrow them and keep
     // the operators of the check for the rendering (docs/adr/0015).
     let pages = doc.pages_with_box(r.jobs, r.page_box)?;
-    let session = Session::from_pages(&doc, &pages, r.dpi);
+    // The fonts that are neither embedded nor bundled are drawn with the
+    // system fonts (docs/adr/0078).
+    let session = Session::from_pages(&doc, &pages, r.dpi)
+        .with_system_font_dirs(crate::font::system_font_dirs());
     let count = session.page_count();
     let selected: Vec<usize> = match &r.pages {
         None => (1..=count).collect(),

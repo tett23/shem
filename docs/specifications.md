@@ -35,6 +35,7 @@ shem --help
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- 環境変数 `SHEM_SYSTEM_FONT_DIRS`：[システムフォントによる代替](#システムフォントによる代替)で探すディレクトリ。`:` で区切る。空の文字列ならシステムフォントを使わない。無ければ既定の場所を探す（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
@@ -84,6 +85,7 @@ shem --help
 - `shem::error::Error` は、場所（ページ、オブジェクト、位置）と文を `Box` の中に持ち、`page()`、`object()`、`offset()`、`message()` で読む（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。
 - `render_page` と `check_page` は、一つのページのための `Session` で描く。
 - `Document::parse_with_password(data, password)` は、暗号化した PDF をパスワードで開く。`Document::parse(data)` は、空のパスワードで開くのと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- `FontCache::with_system_font_dirs(dirs)` と `Session::with_system_font_dirs(dirs)` は、同梱した代替で描けないフォントを、`dirs` のシステムフォントで描く。`FontCache::new()` と、これを呼ばない `Session` は、システムフォントを使わない。`shem::font::system_font_dirs()` は CLI が渡す一覧（`SHEM_SYSTEM_FONT_DIRS` か既定の場所）を、`shem::font::default_system_font_dirs()` は既定の場所を返す（[システムフォントによる代替](#システムフォントによる代替)、[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
 ## wasm のモジュール
@@ -453,7 +455,7 @@ TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6�
 標準の 14 のフォントは、`Times-Roman`、`Times-Bold`、`Times-Italic`、`Times-BoldItalic`、`Helvetica`、`Helvetica-Bold`、`Helvetica-Oblique`、`Helvetica-BoldOblique`、`Courier`、`Courier-Bold`、`Courier-Oblique`、`Courier-BoldOblique`、`Symbol`、`ZapfDingbats` の名前を `BaseFont` に持つフォントである。
 `FontDescriptor` が無いフォントは、標準の 14 のフォントに限り代替を使い、ほかは今と同じエラーにする。
 
-代替を選ぶ前に、次のフォントを除く。除いたフォントは代替を使わず、今と同じエラー（`font program not embedded` など）にする。
+代替を選ぶ前に、次のフォントを除く。除いたフォントは Liberation の代替を使わず、[システムフォントによる代替](#システムフォントによる代替)で描く。システムフォントで描けなければ、今と同じエラー（`font program not embedded` など）にする。
 
 - `BaseFont` の名前（接頭辞と、`,` か `-` から後ろを除いたもの）が `Symbol` か `ZapfDingbats` のフォント。
 - `Flags` の `Symbolic` が立ち、`Encoding` を持たないフォント。
@@ -559,6 +561,72 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 表は `scripts/shaping-expectations.sh` で作り直せる。
 
 代替で描いたグリフは、使った代替のフォントごとに、上と同じ警告 `substituted <代替> for <BaseFont>` を一つ持つ。
+同梱した代替がグリフを一つも引けない文字列は、[システムフォントによる代替](#システムフォントによる代替)で描く。
+
+### システムフォントによる代替
+
+同梱した代替で描けないものは、shem を動かす機械にあるフォント（システムフォント）で描く（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
+システムフォントを使うのは、次の二つの場合である。
+
+1. [Unicode による代替](#unicode-による代替)で、文字列が決まり、同梱した代替がその文字列のグリフを一つも引けなかった。表の「そのほか」の文字体系で Liberation に無い文字（Tamil、Thai など）も、これに当たる。
+2. 埋め込まない単純フォントのうち、[埋め込まないフォントの代替](#埋め込まないフォントの代替)で除いたもの（`Symbol`、`ZapfDingbats` と、`Encoding` の無い記号のフォント）。
+
+同梱した代替で描けるコードには、システムフォントを使わない。名前の一致するシステムフォントがあっても使わない。そのため、同梱した代替だけで描ける PDF の出力は、機械によらない。
+
+システムフォントで描けなければ、システムフォントの無いときと同じ振る舞い（送りだけを進めるか、`font program not embedded` などのエラー）にする。
+
+探すディレクトリは、ライブラリには呼び出し元が渡す（[ライブラリ](#ライブラリ)）。
+CLI は、環境変数 `SHEM_SYSTEM_FONT_DIRS` があればその値を `:` で区切ったディレクトリを、無ければ次の既定の場所を渡す。
+`SHEM_SYSTEM_FONT_DIRS` が空の文字列なら、どこも探さない。
+
+- macOS: `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/Library/Fonts`、`$HOME/Library/Fonts`
+- Linux: `$XDG_DATA_HOME/fonts`（無ければ `$HOME/.local/share/fonts`）、`$HOME/.fonts`、`$XDG_DATA_DIRS` の各ディレクトリの `fonts`（無ければ `/usr/local/share/fonts` と `/usr/share/fonts`）
+- そのほかの OS: どこも探さない。
+
+wasm のモジュールは、システムフォントを使わない。
+
+ディレクトリは、一覧の順に、それぞれの中を深さ優先でたどる。
+一つのディレクトリの中は、項目の名前のバイト列の昇順にたどり、シンボリックリンクはたどらない。
+深さは、一覧のディレクトリの直下の項目を 1 とし、8 までのファイルを読む。
+拡張子が `ttf`、`otf`、`ttc`、`otc`（大文字と小文字を区別しない）のファイルだけを数え、すべてのディレクトリを合わせて、たどる順に 20,000 個めまで読む。
+256 MiB を超えるファイルは読まない。
+上限を超えたものと読めないファイルは、エラーにせず、黙って除く。
+読めるのは、TrueType と CFF の輪郭を持つフォントと、その TrueType Collection である。
+
+索引は、システムフォントが初めて要るときにディレクトリの一覧ごとに一度だけ作り、プロセスの中で使い回す。
+索引には、フォントごとに、パス、コレクションの中の番号、PostScript 名（`name` の ID 6）、ファミリー名（ID 16、無ければ ID 1）、`OS/2` の `usWeightClass`（無ければ 400）と `fsSelection` の斜体の印、`post` の `isFixedPitch`、`cmap` が引ける Unicode の範囲を持つ。
+`name` の記録は、`(3, 1, 0x409)`、`(3, 10, 0x409)`、`(1, 0, 0)` の順で最初にあるものを使い、`(3, *)` は UTF-16BE、`(1, 0)` は Mac OS Roman で読む。
+`cmap` は、`(3, 10)`、`(3, 1)`、`(0, 4)`、`(0, 3)` の順で最初に読めるサブテーブルを使う。
+フォントは、パスのバイト列の昇順、同じパスではコレクションの番号の昇順に並べる。この順を索引の順という。
+選んだフォントは、プロセスで一度だけ、最後のテーブルの終わりまでを読み、プロセスの終わりまで持つ。
+
+フォントは、次の順に探し、最初に見つかったものを使う。
+
+1. `BaseFont` から接頭辞と、`,` から後ろを除いた名前が、PostScript 名と一致するフォント。
+2. 同じ名前の `-` より前が、ファミリー名と一致するフォント。
+3. 引く文字を `cmap` で引けるフォント。
+
+名前は ASCII の大文字と小文字を区別せずに比べる。
+同じ順位に二つ以上あれば、字体の希望に最も近いものを、同じなら索引の順で先のものを使う。
+最も近いとは、太さの差（希望の 400 か 700 と `usWeightClass` の差の絶対値）、斜体の不一致、等幅の不一致の順に比べて最も小さいことをいう。
+字体の希望は、単純フォントでは Liberation の代替と同じ規則で太字と斜体を決め、等幅を `Flags` の `FixedPitch` で決める。
+CIDFont では、Noto CJK と同じ規則で太字を決め、斜体を `ItalicAngle` が 0 でないか `Flags` の `Italic` で、等幅を `Flags` の `FixedPitch` で決める。
+
+場合 1 の文字列では、引く文字は、文字体系を決めた文字（`Common` でも `Inherited` でもない最初の文字、無ければ最初の文字）とし、1 と 2 でもその文字を引けるフォントだけを使う。
+Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unicode-による代替)と同じ手順で、システムフォントのグリフを整形する。
+ほかの文字体系は、文字列の最初の文字のグリフを一つ描く。
+グリフは、索引と同じ順の `cmap` で引く。
+
+場合 2 のフォントは、1 と 2 だけで探す。
+フォントの辞書に `Encoding` が無ければ、文字のコードを `cmap` の `(1, 0)` で直に引く。
+`Encoding` があれば（名前でも辞書でも）、[埋め込まないフォントの代替](#埋め込まないフォントの代替)と同じくコードをグリフの名前にし、`post` の形式 2 の名前で引く。
+引けないコード（`post` が形式 2 でないときを含む）は、グリフを描かず、送りだけを進める。
+送りは `Widths` を使い、`Widths` の無い標準の 14 のフォントは、システムフォントの `hmtx` の幅を 1000 em の単位にして使う。
+
+システムフォントで描いたフォントは、ページの警告 `substituted system font <パス>#<番号> for <BaseFont>` を、使ったシステムフォントごとに一つ持つ。
+`<番号>` はコレクションの中の番号で、コレクションでなければ 0 とする。
+パスと `BaseFont` は、0x21〜0x7E でないバイトと `#` を `#XX`（大文字の 16 進）で書く。
+文書で一度でもシステムフォントを使えば、加えて、最初のシステムフォントの警告の後に `output depends on the system fonts of this machine` を一度書く。
 
 ### Type3 フォント
 
@@ -839,6 +907,7 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 ## 決定性
 
 同じ入力と同じオプションから、x86-64 と aarch64、Linux と macOS で、バイト単位で同じ出力を出す（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)）。
+ただし、この約束は、システムフォントを使わない入力に限る。システムフォントは機械ごとに違うので、[システムフォントによる代替](#システムフォントによる代替)で描いた出力は、機械によって違いうる。そのとき CLI は `output depends on the system fonts of this machine` の警告を書く（[ADR 0078](adr/0078-substitute-system-fonts.md)）。同じディレクトリの中身と同じ入力には、同じフォントを選び、同じ出力を出す。
 
 - 入力から画素までの経路で、浮動小数点数を使わない。CI は `src/` に `f32` と `f64` がないことを `scripts/ci/check-no-float.sh` で確かめる。
 - 実数と行列の要素は Q32.32（符号付き 64 ビットの整数、小数部 32 ビット）で表す。

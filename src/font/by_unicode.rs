@@ -1,12 +1,14 @@
 //! The substitutes chosen by the Unicode string of a character code
 //! (docs/adr/0077): the string from the glyph name or ToUnicode, the font
 //! by the script of the string, and the glyphs, shaped for Devanagari,
-//! Bengali and Arabic.
+//! Bengali and Arabic. A string that the bundled substitutes have no
+//! glyph of is drawn with a system font (docs/adr/0078).
 
 use std::sync::Arc;
 
-use super::shape::{self, Context, Script};
+use super::shape::{self, Context, Face, Script};
 use super::substitute::{self, Descriptor, FaceChoice};
+use super::system::SystemFont;
 use super::to_unicode::ToUnicode;
 use super::{OutlineAndExtent, Programs, Segment, extent};
 use crate::error::Result;
@@ -78,7 +80,13 @@ fn scale(units: u16) -> Result<Fixed> {
 /// The matrix from the glyph space of a face to text space, moved by an
 /// offset in font units.
 fn offset_matrix(units: u16, x: i32, y: i32) -> Result<Matrix> {
-    let s = scale(units)?;
+    face_matrix(units, units, x, y)
+}
+
+/// The matrix from glyph space, in `outline_units` per em, to text space,
+/// moved by an offset in `units` per em.
+fn face_matrix(outline_units: u16, units: u16, x: i32, y: i32) -> Result<Matrix> {
+    let s = scale(outline_units)?;
     let em = Fixed::from_int(i64::from(units))?;
     Ok(Matrix::new([
         s,
@@ -140,33 +148,90 @@ impl ByUnicode {
         }
     }
 
-    fn face_pieces(&self, choice: FaceChoice, glyphs: &[shape::Shaped]) -> Result<Vec<Piece>> {
-        let face = choice.face()?;
-        let font = face.font();
+    /// The pieces of the glyphs of a face, whose outlines are kept under
+    /// `key`.
+    fn face_pieces(
+        &self,
+        face: &Face,
+        key: &'static str,
+        glyphs: &[shape::Shaped],
+    ) -> Result<Vec<Piece>> {
         glyphs
             .iter()
             .filter(|g| g.gid != 0)
             .map(|g| {
                 Ok(Piece {
                     gid: g.gid,
-                    outline: self.outline(
-                        choice.file_name(),
-                        font.glyph_count(),
-                        g.gid,
-                        |out| {
-                            out.extend(font.outline(g.gid)?);
-                            Ok(())
-                        },
-                    )?,
-                    matrix: offset_matrix(face.units_per_em(), g.x, g.y)?,
+                    outline: self.outline(key, face.glyph_count(), g.gid, |out| {
+                        face.outline_into(g.gid, out)
+                    })?,
+                    matrix: face_matrix(face.outline_units(), face.units_per_em(), g.x, g.y)?,
                 })
             })
             .collect()
     }
 
-    /// The glyphs of a plan, and the name of the substitute for the
-    /// warning; nothing for an empty string.
+    /// The glyphs of a plan, and the warning of the substitute that draws
+    /// them: a bundled one, else a system font (docs/adr/0078); nothing
+    /// for an empty string.
     pub(super) fn pieces(&self, plan: &Plan) -> Result<(Vec<Piece>, Option<String>)> {
+        let (pieces, name) = self.bundled_pieces(plan)?;
+        if !pieces.is_empty() {
+            return Ok((
+                pieces,
+                name.map(|name| substitute::warning(&name, &self.base)),
+            ));
+        }
+        self.system_pieces(plan)
+    }
+
+    /// The glyphs of a plan in a system font, and its warning; nothing
+    /// without a system font that has the glyph of the character that
+    /// decides the script (docs/adr/0078).
+    fn system_pieces(&self, plan: &Plan) -> Result<(Vec<Piece>, Option<String>)> {
+        let own = plan
+            .text
+            .get(plan.added.0..plan.text.len() - plan.added.1)
+            .unwrap_or_default();
+        let (Some(index), Some(c), Some(&first)) = (
+            self.programs.system_fonts(),
+            shape::script_character(own),
+            own.first(),
+        ) else {
+            return Ok((Vec::new(), None));
+        };
+        let wish = match self.mode {
+            Mode::Simple(_) => substitute::simple_wish(&self.base, &self.descriptor),
+            Mode::Adobe | Mode::Other => substitute::cid_wish(&self.base, &self.descriptor),
+        };
+        let Some(system) = index
+            .choose(&self.base, wish, Some(c))
+            .and_then(|entry| SystemFont::load(entry).ok())
+        else {
+            return Ok((Vec::new(), None));
+        };
+        let Some(face) = system.face() else {
+            return Ok((Vec::new(), None));
+        };
+        let glyphs = if shape::is_shaped(plan.script) {
+            shape::shape(face, &plan.text, plan.added, plan.script, plan.context)?
+        } else {
+            vec![shape::Shaped {
+                gid: face.glyph(first),
+                x: 0,
+                y: 0,
+                original: true,
+            }]
+        };
+        Ok((
+            self.face_pieces(face, system.key, &glyphs)?,
+            Some(system.warning(&self.base)),
+        ))
+    }
+
+    /// The glyphs of a plan in the bundled substitutes, and the name of
+    /// the substitute for the warning.
+    fn bundled_pieces(&self, plan: &Plan) -> Result<(Vec<Piece>, Option<String>)> {
         let Some(&first) = plan.text.get(plan.added.0) else {
             return Ok((Vec::new(), None));
         };
@@ -187,7 +252,7 @@ impl ByUnicode {
                     plan.context,
                 )?;
                 Ok((
-                    self.face_pieces(choice, &glyphs)?,
+                    self.face_pieces(choice.face()?, choice.file_name(), &glyphs)?,
                     Some(choice.file_name().to_string()),
                 ))
             }
@@ -225,7 +290,7 @@ impl ByUnicode {
                     original: true,
                 };
                 Ok((
-                    self.face_pieces(choice, &[glyph])?,
+                    self.face_pieces(choice.face()?, choice.file_name(), &[glyph])?,
                     Some(choice.file_name().to_string()),
                 ))
             }

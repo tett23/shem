@@ -11,7 +11,7 @@ mod layout;
 mod normalize;
 mod ucd;
 
-pub(crate) use layout::Face;
+pub(crate) use layout::{Face, Outlines, outlines_of};
 
 use crate::error::{Error, Result};
 
@@ -137,6 +137,15 @@ pub(crate) fn combining_class(c: u32) -> u8 {
 pub(crate) fn indic(c: u32) -> Option<(Isc, Ipc)> {
     let k = usize::try_from(c.checked_sub(0x900)?).ok()?;
     Some((*ucd::INDIC_SYLLABIC.get(k)?, ucd::INDIC_POSITIONAL[k]))
+}
+
+/// The character that decides the script of a text (docs/adr/0077):
+/// its first that is not `Common` or `Inherited`, else its first.
+pub(crate) fn script_character(text: &[u32]) -> Option<u32> {
+    text.iter()
+        .copied()
+        .find(|&c| !is_common(c))
+        .or_else(|| text.first().copied())
 }
 
 /// Whether a character is `Script` `Common` or `Inherited`.
