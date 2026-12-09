@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use super::cff::Cff;
 use super::cmap::CMap;
 use super::shape::Face;
+use super::system::Wish;
 use super::truetype::{
     FontBytes, Tables, TrueType, UnicodeMap, collection_directory, sfnt_cff, vertical_substitutes,
 };
@@ -255,11 +256,37 @@ pub(crate) fn choose_simple(base_font: &[u8], d: &Descriptor) -> SimpleChoice {
         _ if d.flags & SERIF != 0 => 0,
         _ => 1,
     };
-    let italic = contains(name, b"Italic")
+    SimpleChoice(4 * family + usize::from(is_bold(name, d)) + 2 * usize::from(is_italic(name, d)))
+}
+
+fn is_italic(name: &[u8], d: &Descriptor) -> bool {
+    contains(name, b"Italic")
         || contains(name, b"Oblique")
         || d.italic_angle != Fixed::ZERO
-        || d.flags & ITALIC != 0;
-    SimpleChoice(4 * family + usize::from(is_bold(name, d)) + 2 * usize::from(italic))
+        || d.flags & ITALIC != 0
+}
+
+/// The style that a simple font asks of a system font: bold and italic
+/// as the Liberation substitutes, fixed pitch by `FixedPitch`
+/// (docs/adr/0078).
+pub(crate) fn simple_wish(base_font: &[u8], d: &Descriptor) -> Wish {
+    let name = without_subset(base_font);
+    Wish {
+        bold: is_bold(name, d),
+        italic: is_italic(name, d),
+        fixed: d.flags & FIXED_PITCH != 0,
+    }
+}
+
+/// The style that a CIDFont asks of a system font: bold as the CJK
+/// substitutes, italic by `ItalicAngle` or `Italic`, fixed pitch by
+/// `FixedPitch` (docs/adr/0078).
+pub(crate) fn cid_wish(base_font: &[u8], d: &Descriptor) -> Wish {
+    Wish {
+        bold: is_heavy_cjk(without_subset(base_font), d),
+        italic: d.italic_angle != Fixed::ZERO || d.flags & ITALIC != 0,
+        fixed: d.flags & FIXED_PITCH != 0,
+    }
 }
 
 /// The Liberation file of an index into [`SIMPLE_FILES`].

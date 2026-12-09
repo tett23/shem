@@ -6,7 +6,9 @@ use crate::content::{self, Components, GlyphKind, Op, Operator, Text, TextItem, 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
-use crate::font::{Font, FontCache, Plan as GlyphPlan, Segment};
+use crate::font::{
+    Font, FontCache, Plan as GlyphPlan, SYSTEM_FONT_DEPENDENCE, Segment, is_system_warning,
+};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
@@ -19,6 +21,7 @@ use crate::transparency::BlendMode;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
@@ -1005,6 +1008,21 @@ impl Renderer<'_> {
         if let Some(warning) = font.substitution() {
             self.substitutions
                 .push((self.op_number, warning.to_string()));
+            self.note_system_font(warning);
+        }
+    }
+
+    /// Keeps, after the warning of a system font, the warning that the
+    /// output depends on the system fonts, once (docs/adr/0078).
+    fn note_system_font(&mut self, warning: &str) {
+        if is_system_warning(warning)
+            && !self
+                .substitutions
+                .iter()
+                .any(|(_, w)| w == SYSTEM_FONT_DEPENDENCE)
+        {
+            self.substitutions
+                .push((self.op_number, SYSTEM_FONT_DEPENDENCE.to_string()));
         }
     }
 
@@ -1351,7 +1369,8 @@ impl Renderer<'_> {
                 if let Some(warning) = warning
                     && !self.substitutions.iter().any(|(_, w)| *w == warning)
                 {
-                    self.substitutions.push((self.op_number, warning));
+                    self.substitutions.push((self.op_number, warning.clone()));
+                    self.note_system_font(&warning);
                 }
                 for piece in pieces {
                     let glyph_to_text = piece.matrix.concat(&shift)?;
@@ -2696,6 +2715,16 @@ impl<'a> Session<'a> {
             pictures: PictureCache::new(),
             parsed: pages.iter().map(|_| Mutex::new(None)).collect(),
             substitutions: no_warnings(pages.len()),
+        }
+    }
+
+    /// The session, whose fonts that are neither embedded nor bundled are
+    /// drawn with the system fonts of `dirs` (docs/adr/0078). It is called
+    /// before any page is checked or rendered.
+    pub fn with_system_font_dirs(self, dirs: Vec<PathBuf>) -> Session<'a> {
+        Session {
+            fonts: FontCache::with_system_font_dirs(dirs),
+            ..self
         }
     }
 

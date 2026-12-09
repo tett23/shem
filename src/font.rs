@@ -9,6 +9,7 @@ mod encoding;
 mod glyph_name;
 pub(crate) mod shape;
 pub(crate) mod substitute;
+mod system;
 mod to_unicode;
 pub mod truetype;
 mod type1;
@@ -16,6 +17,7 @@ pub mod type3;
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -27,10 +29,13 @@ pub(crate) use by_unicode::{Piece, Plan};
 use cff::{Cff, Type1cEncoding};
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
+use system::SystemFont;
+pub(crate) use system::{DEPENDS as SYSTEM_FONT_DEPENDENCE, is_system_warning};
+pub use system::{default_dirs as default_system_font_dirs, system_font_dirs};
 use to_unicode::ToUnicode;
 use truetype::{
     FontBytes, SimpleEncoding, TrueType, collection_directory, has_cff_outlines, is_collection,
-    opentype_cff, opentype_truetype, sfnt_cff, sfnt_simple_gids,
+    mac_gids, opentype_cff, opentype_truetype, post_gids, sfnt_cff, sfnt_simple_gids,
 };
 use type1::Type1;
 use type3::Type3;
@@ -422,9 +427,18 @@ type SfntFile = (Sfnt, usize, Option<Arc<Vec<u8>>>);
 struct Programs {
     table: Mutex<BTreeMap<Ref, Arc<SharedProgram>>>,
     substitutes: Mutex<BTreeMap<&'static str, Outlines>>,
+    /// The directories of the system fonts; none for no system fonts
+    /// (docs/adr/0078).
+    system_dirs: Vec<PathBuf>,
 }
 
 impl Programs {
+    /// The index of the system fonts, made when it is first needed; none
+    /// without directories (docs/adr/0078).
+    fn system_fonts(&self) -> Option<Arc<system::Index>> {
+        (!self.system_dirs.is_empty()).then(|| system::index(&self.system_dirs))
+    }
+
     /// The outlines of a substitute, shared by the fonts of the document
     /// that use it.
     fn substitute_outlines(&self, file: &'static str, glyphs: usize) -> Outlines {
@@ -1037,14 +1051,17 @@ impl Font {
             Some(descriptor) => has_program(doc, descriptor)?,
             None => !substitute::is_standard(base),
         };
-        if embedded || matches!(substitute::family(base), b"Symbol" | b"ZapfDingbats") {
+        if embedded {
             return Ok(None);
+        }
+        if matches!(substitute::family(base), b"Symbol" | b"ZapfDingbats") {
+            return Self::system_symbol(doc, font, base, descriptor.as_ref(), programs);
         }
         let encoding = PdfSimpleEncoding::load(doc, font)?;
         let d = substitute_descriptor(doc, descriptor.as_ref())?;
         const SYMBOLIC: u32 = 1 << 2;
         if d.flags & SYMBOLIC != 0 && encoding.is_none() {
-            return Ok(None);
+            return Self::system_symbol(doc, font, base, descriptor.as_ref(), programs);
         }
         let names = encoding.as_ref().map_or_else(
             || SimpleEncoding::Standard.glyph_names(),
@@ -1100,6 +1117,87 @@ impl Font {
             outlines: programs.substitute_outlines(choice.file_name(), glyphs),
             substitution: Some(substitute::warning(choice.file_name(), base)),
             by_unicode: Some(Box::new(by_unicode)),
+            ..font
+        }))
+    }
+
+    /// The system font of `Symbol`, `ZapfDingbats` or a symbolic font that
+    /// is not embedded, chosen by its name only; `None` for none, as
+    /// without system fonts (docs/adr/0078). The codes take their glyphs
+    /// by the `(1, 0)` cmap without `Encoding`, else by the names of the
+    /// encoding in `post`.
+    fn system_symbol(
+        doc: &Document,
+        font: &Dict,
+        base: &[u8],
+        descriptor: Option<&Dict>,
+        programs: &Arc<Programs>,
+    ) -> Result<Option<Self>> {
+        let Some(index) = programs.system_fonts() else {
+            return Ok(None);
+        };
+        let d = substitute_descriptor(doc, descriptor)?;
+        let Some(system) = index
+            .choose(base, substitute::simple_wish(base, &d), None)
+            .and_then(|entry| SystemFont::load(entry).ok())
+        else {
+            return Ok(None);
+        };
+        let encoding = PdfSimpleEncoding::load(doc, font)?;
+        let (program, glyphs) = match system.outlines() {
+            shape::Outlines::TrueType(font) => (
+                Program::TrueType {
+                    font: font.clone(),
+                    cid_to_gid: None,
+                },
+                font.glyph_count(),
+            ),
+            shape::Outlines::Cff(font) => (
+                Program::SfntCff {
+                    font: font.clone(),
+                    cid_to_gid: None,
+                },
+                font.glyph_count(),
+            ),
+        };
+        // A font whose tables cannot be read draws nothing, as without it.
+        let read = || -> Result<([u16; 256], u16, Vec<u16>)> {
+            let tables = system.tables()?;
+            let gids = match &encoding {
+                None => mac_gids(&tables)?,
+                Some(encoding) => post_gids(&tables, glyphs, &encoding.glyph_names())?,
+            };
+            let units = truetype::units_per_em(&tables)?;
+            let advances = gids
+                .iter()
+                .map(|&gid| truetype::advance(&tables, gid))
+                .collect::<Result<_>>()?;
+            Ok((gids, units, advances))
+        };
+        let Ok((gids, units, advances)) = read() else {
+            return Ok(None);
+        };
+        let default_width = Self::missing_width(doc, descriptor)?;
+        let (first_char, widths) =
+            if doc.get(font, "Widths")?.is_none() && substitute::is_standard(base) {
+                // The widths of the system font, in 1/1000 em.
+                let em = Fixed::from_int(i64::from(units))?;
+                let widths = gids
+                    .iter()
+                    .zip(&advances)
+                    .map(|(&gid, &advance)| match gid {
+                        0 => Ok(default_width),
+                        _ => Fixed::from_int(i64::from(advance) * 1000)?.checked_div(em),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                (0, widths)
+            } else {
+                Self::simple_widths(doc, font)?
+            };
+        let font = Self::simple(program, gids, first_char, widths, default_width)?;
+        Ok(Some(Self {
+            outlines: programs.substitute_outlines(system.key, glyphs),
+            substitution: Some(system.warning(base)),
             ..font
         }))
     }
@@ -1251,10 +1349,8 @@ impl Font {
         let Some(by) = &self.by_unicode else {
             return Ok((Vec::new(), None));
         };
-        let (pieces, name) = by.pieces(plan)?;
-        let warning = name
-            .filter(|_| !pieces.is_empty())
-            .map(|name| substitute::warning(&name, &by.base));
+        let (pieces, warning) = by.pieces(plan)?;
+        let warning = warning.filter(|_| !pieces.is_empty());
         Ok((pieces, warning))
     }
 
@@ -1503,6 +1599,18 @@ pub struct FontCache {
 impl FontCache {
     pub fn new() -> FontCache {
         FontCache::default()
+    }
+
+    /// A cache whose fonts that are neither embedded nor bundled are drawn
+    /// with the system fonts of `dirs` (docs/adr/0078).
+    pub fn with_system_font_dirs(dirs: Vec<PathBuf>) -> FontCache {
+        FontCache {
+            programs: Arc::new(Programs {
+                system_dirs: dirs,
+                ..Programs::default()
+            }),
+            ..FontCache::default()
+        }
     }
 
     /// The font of a resource: from the cache if it is an indirect reference.

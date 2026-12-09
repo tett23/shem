@@ -15,7 +15,7 @@ mod simple_map;
 pub(crate) use collection::{collection_directory, is_collection};
 pub(crate) use gsub::vertical_substitutes;
 pub(crate) use simple_encoding::SimpleEncoding;
-pub(crate) use simple_map::UnicodeMap;
+pub(crate) use simple_map::{UnicodeMap, mac_gids, post_gids};
 
 fn bad(what: &str) -> Error {
     Error::new(format!("malformed TrueType font: {what}"))
@@ -60,6 +60,22 @@ impl Deref for FontBytes {
             Self::Static(data) => data,
         }
     }
+}
+
+/// unitsPerEm of the tables of a font (docs/adr/0078).
+pub(crate) fn units_per_em(tables: &Tables<'_>) -> Result<u16> {
+    match u16_at(tables.required(b"head")?, 18)? {
+        0 => Err(bad("unitsPerEm")),
+        units => Ok(units),
+    }
+}
+
+/// The advance width of a glyph in `hmtx` of the tables of a font, in
+/// font units (docs/adr/0078).
+pub(crate) fn advance(tables: &Tables<'_>, gid: u16) -> Result<u16> {
+    let metrics = usize::from(u16_at(tables.required(b"hhea")?, 34)?);
+    let last = metrics.checked_sub(1).ok_or_else(|| bad("hhea"))?;
+    u16_at(tables.required(b"hmtx")?, 4 * usize::from(gid).min(last))
 }
 
 /// Whether the font at `directory` has CFF outlines (`OTTO`).
@@ -408,10 +424,7 @@ impl TrueType {
 
     /// The advance width of a glyph in `hmtx`, in font units.
     pub(crate) fn advance(&self, gid: u16) -> Result<u16> {
-        let tables = self.tables()?;
-        let metrics = usize::from(u16_at(tables.required(b"hhea")?, 34)?);
-        let last = metrics.checked_sub(1).ok_or_else(|| bad("hhea"))?;
-        u16_at(tables.required(b"hmtx")?, 4 * usize::from(gid).min(last))
+        advance(&self.tables()?, gid)
     }
 
     fn tables(&self) -> Result<Tables<'_>> {
