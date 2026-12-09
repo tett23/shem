@@ -11,7 +11,7 @@ use crate::pdf::{Document, PageBox};
 use crate::png::{encode_png, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
-const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] <input.pdf> <output directory>
+const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>";
 
 const HELP: &str =
@@ -20,7 +20,7 @@ const HELP: &str =
 usage:
   shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>]
               [--box media|crop|bleed|trim|art] [--on-unsupported mark]
-              <input.pdf> <output directory>
+              [--password <password>] <input.pdf> <output directory>
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem --version
   shem --help
@@ -46,6 +46,10 @@ options of render:
   --jobs <N>         the number of pages rendered at once, an integer from 1
                      to 1024 (default: the number of cores). The output does
                      not depend on it
+  --password <password>
+                     the user or owner password of an encrypted PDF (default:
+                     the environment variable SHEM_PASSWORD, else none). Without
+                     a password, the empty user password is tried
 
 The size of an image comes from the selected page box, page rotation,
 and page unit, scaled by dpi / 72 and rounded up.
@@ -101,6 +105,8 @@ struct Render {
     ppm: bool,
     mark_unsupported: bool,
     pages: Option<Vec<(usize, usize)>>,
+    /// The password of an encrypted PDF; empty for none (docs/adr/0063).
+    password: String,
     input: String,
     output: String,
 }
@@ -125,13 +131,19 @@ fn parse_pages(s: &str) -> Option<Vec<(usize, usize)>> {
         .collect()
 }
 
-fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
+/// The options of render; `environment` is SHEM_PASSWORD, used when
+/// there is no --password (docs/adr/0063).
+fn parse_render(
+    args: &[String],
+    environment: Option<String>,
+) -> std::result::Result<Render, String> {
     let mut dpi = None;
     let mut format = None;
     let mut pages = None;
     let mut jobs = None;
     let mut page_box = None;
     let mut mark_unsupported = false;
+    let mut password = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -203,6 +215,11 @@ fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
                 }
                 mark_unsupported = true;
             }
+            "--password" => {
+                if password.replace(value("--password")?).is_some() {
+                    return usage_error("--password is given twice");
+                }
+            }
             a if a.starts_with('-') && a.len() > 1 => {
                 return usage_error(&format!("unknown option {a}"));
             }
@@ -217,6 +234,7 @@ fn parse_render(args: &[String]) -> std::result::Result<Render, String> {
             ppm: format.unwrap_or(false),
             mark_unsupported,
             pages,
+            password: password.or(environment).unwrap_or_default(),
             input: input.clone(),
             output: output.clone(),
         }),
@@ -247,7 +265,7 @@ fn write_file_with(
 
 fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let data = std::fs::read(&r.input).map_err(|e| Error::new(e.to_string()))?;
-    let doc = Document::parse(&data)?;
+    let doc = Document::parse_with_password(&data, &r.password)?;
     // The fonts are read once for the check and the rendering of every page
     // (docs/adr/0011), and the pages go to threads (docs/adr/0009, docs/adr/0012).
     // The pages are read first, so that the session can borrow them and keep
@@ -501,7 +519,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             let _ = write!(out, "{HELP}");
             0
         }
-        Some("render") => match parse_render(&args[1..]) {
+        Some("render") => match parse_render(&args[1..], std::env::var("SHEM_PASSWORD").ok()) {
             Err(message) => usage(err, &message),
             Ok(r) => match render(&r, err) {
                 Ok(()) => 0,

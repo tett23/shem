@@ -21,7 +21,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -34,6 +34,7 @@ shem --help
 - `--pages`：`3`、`2-5`、`1,3,5-7` の形で、1 から数える。既定はすべてのページ。重なりは一つにまとめる。形が誤っていれば使い方の誤り、ページの数を超えればエラーとする。
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+- `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
@@ -81,6 +82,7 @@ shem --help
 - `shem::raster::Canvas::fill` は、パスの覆いを `Vec` に集めずに、掃きながら画像に重ねる。結果は、`coverage` を `Canvas::paint` したものと同じである（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。
 - `shem::error::Error` は、場所（ページ、オブジェクト、位置）と文を `Box` の中に持ち、`page()`、`object()`、`offset()`、`message()` で読む（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。
 - `render_page` と `check_page` は、一つのページのための `Session` で描く。
+- `Document::parse_with_password(data, password)` は、暗号化した PDF をパスワードで開く。`Document::parse(data)` は、空のパスワードで開くのと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
 ## wasm のモジュール
@@ -95,13 +97,14 @@ shem --help
 | `shem_alloc` | `len` | ポインタ、確保できなければ 0 | `len` バイトの入力の場所を確保して、0 で埋める |
 | `shem_free` | `ptr` | なし | `shem_alloc` の場所を解放する |
 | `shem_open` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 入力の最初の `len` バイトを PDF として読み、ページの木と内容を読む |
+| `shem_open_with_password` | `ptr`、`len`、`dpi`、`password_ptr`、`password_len` | `shem_open` と同じ | `password_ptr` の入力の最初の `password_len` バイトを UTF-8 のパスワードとして、暗号化した PDF を開く。`shem_open` は空のパスワードと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)） |
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
 | `shem_close` | `doc` | なし | 文書と画像を解放する |
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの文の先頭のポインタと、バイト数 | UTF-8 |
 
-- 入力は、`shem_alloc` の返したポインタで探す。確保していないポインタか、確保した長さを超える長さなら、`shem_open` は失敗する。`shem_open` は入力を写して持つので、開いた後に `shem_free` してよい。
+- 入力は、`shem_alloc` の返したポインタで探す。確保していないポインタか、確保した長さを超える長さなら、`shem_open` は失敗する。パスワードの入力も同じで、UTF-8 でなければ `shem_open_with_password` は `the password is not UTF-8` で失敗する。`shem_open` は入力を写して持つので、開いた後に `shem_free` してよい。
 - `shem_alloc` は、`len` バイトを確保できなければトラップせずに 0 を返し、エラーの文を `cannot allocate <len> bytes` にする。確保した場所のポインタは 0 にならない（[ADR 0021](adr/0021-limits-on-hostile-input.md)）。
 - 画像の RGBA は、描いた RGB に不透明度 255 を足したもので、行は上から、画素は左からの順に並ぶ。画像は、同じ文書の次の `shem_render` か `shem_close` まで有効である。
 - `shem_render` は、描くページだけを検査して描く。`shem render` のように、すべてのページを先に検査することはしない。フォントは、文書ごとにページの間で使い回す。
@@ -119,12 +122,25 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 - 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - PDF の有効な版は、ヘッダーの版番号とカタログの `Version` の大きいほうとする。カタログに指定がなければ、ヘッダーの版を使う。版の各成分は符号なし 16 ビット整数で、不正な版番号はエラーにする。`Document::version()` はこの版を整数の組で返す（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
-- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
+- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合と循環はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。trailer の `Encrypt` は、[暗号化](#暗号化)の節の決まりで読む（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+
+### 暗号化
+
+trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンドラーで復号して読む（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+
+- `Filter` が `Standard` で、`V` と `R` の組が 1 か 2 と 2 か 3（RC4、鍵は 40〜128 ビット）、4 と 4（暗号フィルタの `V2` の RC4 と `AESV2` の AES-128）、5 と 5 か 6（`AESV3` の AES-256）のものを読む。`Standard` 以外のハンドラーは `unsupported Encrypt Filter <名前>`、知らない `V` は `unsupported Encrypt V <値>`、`V` に合わない `R` は `unsupported Encrypt R <値>` のエラーにする。
+- `V` 4 と 5 の暗号フィルタは、`StmF`、`StrF`、`EFF` の名前で `CF` から引く。`Identity` と `CFM` の `None` は暗号化なしとする。フィルタの先頭の `Crypt` は、`DecodeParms` の `Name`（既定は `Identity`）の暗号フィルタでそのストリームを復号し、展開では何もしない。
+- 文字列とストリームを、オブジェクトの番号と世代から求めた鍵で、読むときに復号する。xref ストリームと、`Encrypt` の辞書の中の文字列は復号しない。オブジェクトストリームの中のオブジェクトは、オブジェクトストリームを復号した後に読み、個別に復号しない。`EncryptMetadata` が `false` なら、`/Type /Metadata` のストリームを復号しない。
+- AES は CBC で、先頭の 16 バイトを初期化ベクトルとし、末尾の PKCS#5 の詰め物を除く。長さが 16 の倍数でないか、詰め物が壊れていれば、`malformed AES padding in object <番号>` のエラーにする。空のデータは空とする。
+- パスワードが空なら、空の利用者のパスワードだけを試し、開けなければ `a password is required` のエラーにする。空でないパスワードは、利用者のパスワードとして、次に所有者のパスワードとして試し、どちらでもなければ `wrong password` のエラーにする。どれも、画像を書く前のエラーである。
+- `R` 2〜4 のパスワードは、すべての文字を PDFDocEncoding に直せればそのバイト列を、直せなければ UTF-8 のバイト列を使う。先頭の 32 バイトを使い、足りなければ規格の詰め物で埋める。`R` 5 と 6 は、UTF-8 のバイト列の先頭の 127 バイトを使い、SASLprep による正規化はしない。
+- 権限の `P` は鍵を求めるのに使い、描くかどうかには使わない。印刷を禁じた PDF も描く。
+- MD5、RC4、AES-128、AES-256、SHA-256、SHA-384、SHA-512 は、依存を足さずにクレートの中に書き、整数の演算だけを使う。
 
 ### ページの内容の演算子
 

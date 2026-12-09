@@ -299,3 +299,38 @@ fn broken_pdfs_fail_without_a_panic() {
     });
     assert!(panics.is_empty(), "{panics:?}");
 }
+
+#[path = "../../tests/common/pdfcrypt.rs"]
+mod pdfcrypt;
+
+/// `shem_open_with_password` opens an encrypted PDF with the password in
+/// an input; `shem_open` is the same as the empty password
+/// (docs/adr/0063).
+#[test]
+fn adr0063_open_with_a_password() {
+    let objects = pdfcrypt::sample_objects();
+    let encryption = pdfcrypt::Encryption::new(6, b"user", b"owner");
+    let data = pdfcrypt::write(&objects, Some(&encryption));
+    let plain = pdfcrypt::write(&objects, None);
+    let mut m = Module::new();
+    let ptr = put(&mut m, &data);
+    let password = put(&mut m, b"owner");
+    let doc = m.open_with_password(ptr, data.len(), 72, password, 5);
+    assert!(doc >= 1, "{}", m.error());
+    assert_eq!(m.render(doc, 0), 1, "{}", m.error());
+    let rendered = m.image(doc).unwrap().0.to_vec();
+    let plain_ptr = put(&mut m, &plain);
+    let plain_doc = m.open(plain_ptr, plain.len(), 72);
+    assert_eq!(m.render(plain_doc, 0), 1, "{}", m.error());
+    assert_eq!(m.image(plain_doc).unwrap().0, rendered.as_slice());
+    let wrong = put(&mut m, b"other");
+    assert_eq!(m.open_with_password(ptr, data.len(), 72, wrong, 5), 0);
+    assert_eq!(m.error(), "wrong password");
+    assert_eq!(m.open(ptr, data.len(), 72), 0);
+    assert_eq!(m.error(), "a password is required");
+    assert_eq!(m.open_with_password(ptr, data.len(), 72, password, 6), 0);
+    assert_eq!(m.error(), "length 6 is more than the input of 5 bytes");
+    let invalid = put(&mut m, b"\xff");
+    assert_eq!(m.open_with_password(ptr, data.len(), 72, invalid, 1), 0);
+    assert_eq!(m.error(), "the password is not UTF-8");
+}

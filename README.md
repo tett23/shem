@@ -103,6 +103,7 @@ In builds from the current source, `--box crop` renders the PDF's viewing area. 
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
 By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
 With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
+An encrypted PDF opens with `--password <password>`, either the user or the owner password, or with the environment variable `SHEM_PASSWORD`, which keeps the password out of the process list. Without a password, shem tries the empty user password, so a PDF that only restricts printing or editing renders as it is. shem reads the standard security handler with RC4 and AES (revisions 2 to 6), and ignores the permissions.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:
@@ -129,6 +130,7 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 | `shem_alloc` | `len` | a pointer to `len` bytes of 0, to write the PDF to, or 0 |
 | `shem_free` | `ptr` | nothing; frees what `shem_alloc` gave |
 | `shem_open` | `ptr`, `len`, `dpi` | the number of a document (from 1), or 0 |
+| `shem_open_with_password` | `ptr`, `len`, `dpi`, `password_ptr`, `password_len` | as `shem_open`, for an encrypted PDF whose UTF-8 password is in another input |
 | `shem_page_count` | `doc` | the number of pages, or 0 for no such document |
 | `shem_render` | `doc`, `page` | 1, or 0; renders page `page` (from 0) of the document |
 | `shem_image_ptr`, `shem_image_width`, `shem_image_height` | `doc` | the RGBA of the last rendered page, and its size |

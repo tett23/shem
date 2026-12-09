@@ -80,20 +80,35 @@ impl Module {
 
     /// Opens the first `len` bytes of the input at `ptr` as a PDF to render
     /// at `dpi`: the number of the document, from 1, or 0.
+    /// An encrypted PDF opens with the empty password (docs/adr/0063).
     pub fn open(&mut self, ptr: usize, len: usize, dpi: u32) -> u32 {
+        self.open_password(ptr, len, dpi, "")
+    }
+
+    /// The first `len` bytes of the input at `ptr`, or the message of the
+    /// error.
+    fn bytes(&self, ptr: usize, len: usize) -> Result<&[u8], String> {
+        let input = self
+            .inputs
+            .get(&ptr)
+            .ok_or_else(|| format!("no such input: {ptr}"))?;
+        input.get(..len).ok_or_else(|| {
+            format!(
+                "length {len} is more than the input of {} bytes",
+                input.len()
+            )
+        })
+    }
+
+    fn open_password(&mut self, ptr: usize, len: usize, dpi: u32, password: &str) -> u32 {
         if !DPI.contains(&dpi) {
             return self.fail(format!("dpi must be an integer from 1 to 1200: {dpi}"));
         }
-        let Some(input) = self.inputs.get(&ptr) else {
-            return self.fail(format!("no such input: {ptr}"));
+        let data = match self.bytes(ptr, len) {
+            Ok(data) => data,
+            Err(message) => return self.fail(message),
         };
-        let Some(data) = input.get(..len) else {
-            let size = input.len();
-            return self.fail(format!(
-                "length {len} is more than the input of {size} bytes"
-            ));
-        };
-        let opened = Document::parse(data).and_then(|doc| {
+        let opened = Document::parse_with_password(data, password).and_then(|doc| {
             let pages = doc.pages()?;
             Ok(Opened {
                 doc,
@@ -113,6 +128,27 @@ impl Module {
             }
             Err(e) => self.fail(e.to_string()),
         }
+    }
+
+    /// [`Module::open`] of an encrypted PDF with the password in the first
+    /// `password_len` bytes of the input at `password_ptr`, in UTF-8
+    /// (docs/adr/0063).
+    pub fn open_with_password(
+        &mut self,
+        ptr: usize,
+        len: usize,
+        dpi: u32,
+        password_ptr: usize,
+        password_len: usize,
+    ) -> u32 {
+        let password = match self.bytes(password_ptr, password_len) {
+            Ok(bytes) => match std::str::from_utf8(bytes) {
+                Ok(password) => password.to_string(),
+                Err(_) => return self.fail("the password is not UTF-8"),
+            },
+            Err(message) => return self.fail(message),
+        };
+        self.open_password(ptr, len, dpi, &password)
     }
 
     /// The number of pages of a document, or 0 if there is no such document.
@@ -197,6 +233,25 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn shem_open(ptr: u32, len: u32, dpi: u32) -> u32 {
         with(|m| m.open(ptr as usize, len as usize, dpi))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_open_with_password(
+        ptr: u32,
+        len: u32,
+        dpi: u32,
+        password_ptr: u32,
+        password_len: u32,
+    ) -> u32 {
+        with(|m| {
+            m.open_with_password(
+                ptr as usize,
+                len as usize,
+                dpi,
+                password_ptr as usize,
+                password_len as usize,
+            )
+        })
     }
 
     #[unsafe(no_mangle)]

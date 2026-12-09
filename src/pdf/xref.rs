@@ -1,6 +1,6 @@
 //! Cross-reference sections and object streams (docs/adr/0036).
 
-use super::{Dict, MAX_STREAM_BYTES, Object, Ref, Stream, filter, unsupported};
+use super::{Dict, MAX_STREAM_BYTES, Object, Ref, Stream, filter};
 use crate::error::{Error, Result};
 use crate::pdf::lexer::{Lexer, Token, parse_object};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,12 +70,9 @@ fn revision(
         _ => Err(Error::new("no xref section at the given offset")),
     }
     .map_err(|e| e.at_offset(at))?;
-    unencrypted(&trailer).map_err(|e| e.at_offset(at))?;
     if let Some(supplement) = position(&trailer, "XRefStm").map_err(|e| e.at_offset(at))? {
         visit(data, supplement, visited)?;
-        let (extra, extra_trailer) =
-            stream(data, supplement, read).map_err(|e| e.at_offset(supplement))?;
-        unencrypted(&extra_trailer).map_err(|e| e.at_offset(supplement))?;
+        let (extra, _) = stream(data, supplement, read).map_err(|e| e.at_offset(supplement))?;
         for (num, entry) in extra {
             entries.entry(num).or_insert(entry);
         }
@@ -97,13 +94,6 @@ fn position(dict: &Dict, key: &str) -> Result<Option<usize>> {
     dict.get(key.as_bytes())
         .map(|value| natural(value, key))
         .transpose()
-}
-
-fn unencrypted(dict: &Dict) -> Result<()> {
-    match dict.get(b"Encrypt".as_slice()) {
-        Some(value) => Err(unsupported("Encrypt", value)),
-        None => Ok(()),
-    }
 }
 
 fn natural(value: &Object, key: &str) -> Result<usize> {
