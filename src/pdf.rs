@@ -12,10 +12,11 @@ mod rebuild;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
+use crate::optional::OptionalContent;
 use lexer::{Lexer, Token, parse_object};
 use xref::{Entry, Failure, ObjectStream, Xref};
 
@@ -160,6 +161,12 @@ pub struct Document {
     security: Option<encrypt::Security>,
     /// The warnings of reading the document (docs/adr/0062).
     warnings: Vec<String>,
+    /// The ICC profiles by the numbers of their streams, read once each;
+    /// none for a profile that cannot be read (docs/adr/0066).
+    icc_profiles: Mutex<BTreeMap<u32, Option<Arc<crate::color::Icc>>>>,
+    /// The states of the optional content groups, read at their first use
+    /// (docs/adr/0074).
+    optional: OnceLock<Result<OptionalContent>>,
 }
 
 fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
@@ -226,17 +233,26 @@ impl Document {
             object_streams: Mutex::new(BTreeMap::new()),
             security: None,
             warnings: Vec::new(),
+            icc_profiles: Mutex::new(BTreeMap::new()),
+            optional: OnceLock::new(),
         };
+        // A rebuilt table opens the encryption while it is rebuilt
+        // (docs/adr/0079).
         let mut document = match cross_references(data) {
-            Ok((xref, trailer)) => Document {
-                xref,
-                trailer,
-                ..unread
-            },
-            Err(Failure::Broken) => rebuild::rebuild(unread)?,
+            Ok((xref, trailer)) => {
+                let read = Document {
+                    xref,
+                    trailer,
+                    ..unread
+                };
+                Document {
+                    security: read.security(password)?,
+                    ..read
+                }
+            }
+            Err(Failure::Broken) => rebuild::rebuild(unread, password)?,
             Err(Failure::Fatal(error)) => return Err(error),
         };
-        document.security = document.security(password)?;
         // Object streams read while opening the encryption are not decrypted.
         document
             .object_streams
@@ -285,6 +301,38 @@ impl Document {
     /// The warnings of reading the document (docs/adr/0062).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The ICC profile of the stream of object `num`, read by `load` at
+    /// its first use; the profile of a direct stream is read each time
+    /// (docs/adr/0066).
+    pub(crate) fn icc_profile(
+        &self,
+        num: Option<u32>,
+        load: impl FnOnce() -> Option<crate::color::Icc>,
+    ) -> Option<Arc<crate::color::Icc>> {
+        let Some(num) = num else {
+            return load().map(Arc::new);
+        };
+        self.icc_profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(num)
+            .or_insert_with(|| load().map(Arc::new))
+            .clone()
+    }
+
+    /// The warnings of the ICC profiles read so far that cannot be read,
+    /// by the numbers of their objects (docs/adr/0066). Only the CLI
+    /// writes them.
+    pub(crate) fn icc_warnings(&self) -> Vec<String> {
+        self.icc_profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, profile)| profile.is_none())
+            .map(|(num, _)| format!("unreadable ICC profile in object {num}"))
+            .collect()
     }
 
     /// The current object `num`, without following the reference it may contain.
@@ -489,6 +537,18 @@ impl Document {
 
     pub fn trailer(&self) -> &Dict {
         &self.trailer
+    }
+
+    /// The states of the optional content groups under the default
+    /// configuration of the catalog's `OCProperties` (docs/adr/0074).
+    pub fn optional_content(&self) -> Result<&OptionalContent> {
+        self.optional
+            .get_or_init(|| {
+                self.catalog()
+                    .and_then(|catalog| OptionalContent::read(self, &catalog))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn catalog(&self) -> Result<Dict> {

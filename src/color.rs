@@ -1,10 +1,12 @@
 //! Colors: the device spaces (docs/adr/0005, 0027), ICCBased by its
-//! number of components (docs/adr/0027), and CalGray, CalRGB, Lab,
-//! Indexed, Separation and DeviceN (docs/adr/0065).
+//! profile (docs/adr/0066), and CalGray, CalRGB, Lab, Indexed, Separation
+//! and DeviceN (docs/adr/0065).
 //!
 //! The device colors become 8-bit RGB by the conversions of ISO 32000-1
-//! 10.3, without ICC profiles; the CIE-based colors become sRGB.
+//! 10.3, without ICC profiles; the CIE-based colors and the colors of ICC
+//! profiles become sRGB.
 
+use crate::content::RenderingIntent;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, round_shift};
 use crate::function::{self, Function, interpolate};
@@ -12,8 +14,33 @@ use crate::pdf::{Document, Object};
 use std::sync::Arc;
 
 mod cie;
+mod icc;
 
 pub use cie::{Cie, srgb_encode};
+pub use icc::{Icc, MAX_PROFILE_BYTES};
+
+/// How the colors of ICC profiles are rendered: the rendering intent and
+/// the black point compensation of `UseBlackPtComp` (docs/adr/0066).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rendering {
+    pub intent: RenderingIntent,
+    pub black_point: bool,
+}
+
+impl Rendering {
+    /// The initial rendering: `RelativeColorimetric`, without black point
+    /// compensation (ISO 32000-2 8.6.5.8).
+    pub const DEFAULT: Rendering = Rendering {
+        intent: RenderingIntent::RelativeColorimetric,
+        black_point: false,
+    };
+}
+
+impl Default for Rendering {
+    fn default() -> Rendering {
+        Rendering::DEFAULT
+    }
+}
 
 /// A component from 0 to 1 as 0 to 255: clamped, then `round(x × 255)`, ties to even.
 pub fn component(v: Fixed) -> u8 {
@@ -117,8 +144,11 @@ impl Device {
 pub struct Indexed {
     base: ColorSpace,
     hival: u8,
-    /// The RGB of each entry of the table.
+    /// The RGB of each entry of the table, under the default rendering.
     palette: Vec<[u8; 3]>,
+    /// The components of each entry when the base takes the rendering
+    /// (docs/adr/0066); empty otherwise.
+    components: Vec<Fixed>,
 }
 
 impl Indexed {
@@ -130,6 +160,16 @@ impl Indexed {
     /// The RGB of an entry, which is at most [`Indexed::hival`].
     pub fn entry(&self, index: usize) -> [u8; 3] {
         self.palette[index]
+    }
+
+    /// The RGB of an entry under a rendering (docs/adr/0066).
+    pub fn entry_with(&self, index: usize, rendering: Rendering) -> Result<[u8; 3]> {
+        if self.components.is_empty() || rendering == Rendering::DEFAULT {
+            return Ok(self.palette[index]);
+        }
+        let n = self.base.components();
+        self.base
+            .rgb_with(&self.components[index * n..(index + 1) * n], rendering)
     }
 
     /// The base space.
@@ -160,13 +200,14 @@ pub struct Tint {
 }
 
 impl Tint {
-    fn rgb(&self, values: &[Fixed]) -> Result<[u8; 3]> {
+    fn rgb(&self, values: &[Fixed], rendering: Rendering) -> Result<[u8; 3]> {
         if self.colorants == Colorants::All {
             return Ok(gray(
                 Fixed::ONE.checked_sub(values[0].clamp(Fixed::ZERO, Fixed::ONE))?,
             ));
         }
-        self.alternate.rgb(&self.function.eval(values)?)
+        self.alternate
+            .rgb_with(&self.function.eval(values)?, rendering)
     }
 }
 
@@ -175,6 +216,8 @@ impl Tint {
 pub enum ColorSpace {
     Device(Device),
     Cie(Arc<Cie>),
+    /// An ICCBased space of a readable profile (docs/adr/0066).
+    Icc(Arc<Icc>),
     Indexed(Arc<Indexed>),
     Separation(Arc<Tint>),
     DeviceN(Arc<Tint>),
@@ -216,6 +259,7 @@ impl ColorSpace {
         match self {
             ColorSpace::Device(d) => d.components(),
             ColorSpace::Cie(c) => c.components(),
+            ColorSpace::Icc(p) => p.components(),
             ColorSpace::Indexed(_) => 1,
             ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.inputs,
         }
@@ -227,6 +271,12 @@ impl ColorSpace {
     pub fn ranges(&self) -> Vec<[Fixed; 2]> {
         match self {
             ColorSpace::Cie(c) => c.ranges(),
+            // A profile of Lab takes L*a*b* (ISO 32000-2 8.6.5.5).
+            ColorSpace::Icc(p) if p.is_lab() => vec![
+                [Fixed::ZERO, Fixed::from_raw(100 << 32)],
+                [Fixed::from_raw(-128 << 32), Fixed::from_raw(127 << 32)],
+                [Fixed::from_raw(-128 << 32), Fixed::from_raw(127 << 32)],
+            ],
             ColorSpace::Indexed(i) => {
                 vec![[Fixed::ZERO, Fixed::from_raw(i64::from(i.hival) << 32)]]
             }
@@ -243,12 +293,28 @@ impl ColorSpace {
         }
     }
 
+    /// Whether the color depends on the rendering intent and the black
+    /// point compensation: a space of an ICC profile, or a space on one
+    /// (docs/adr/0066).
+    pub fn takes_rendering(&self) -> bool {
+        match self {
+            ColorSpace::Icc(_) => true,
+            ColorSpace::Indexed(i) => i.base.takes_rendering(),
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.alternate.takes_rendering(),
+            _ => false,
+        }
+    }
+
     /// The components of the color after the space is selected
     /// (ISO 32000-2 8.6): 0, but 1 for Separation and DeviceN, and the
-    /// black of CMYK; Lab clamps them to its range.
+    /// black of CMYK, also of a CMYK profile (docs/adr/0066); Lab clamps
+    /// them to its range.
     pub fn initial_values(&self) -> Vec<Fixed> {
         match self {
             ColorSpace::Device(Device::Cmyk) => {
+                vec![Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE]
+            }
+            ColorSpace::Icc(p) if p.is_cmyk() => {
                 vec![Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE]
             }
             ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => vec![Fixed::ONE; t.inputs],
@@ -257,40 +323,46 @@ impl ColorSpace {
     }
 
     /// The RGB of the components, which are as many as
-    /// [`ColorSpace::components`].
+    /// [`ColorSpace::components`], under the default rendering.
     pub fn rgb(&self, values: &[Fixed]) -> Result<[u8; 3]> {
+        self.rgb_with(values, Rendering::DEFAULT)
+    }
+
+    /// The RGB of the components under a rendering (docs/adr/0066).
+    pub fn rgb_with(&self, values: &[Fixed], rendering: Rendering) -> Result<[u8; 3]> {
         match self {
             ColorSpace::Device(d) => Ok(d.rgb(values)),
             ColorSpace::Cie(c) => c.rgb(values),
+            ColorSpace::Icc(p) => p.rgb(values, rendering),
             ColorSpace::Indexed(i) => {
                 let index = values[0].round().clamp(0, i64::from(i.hival));
-                Ok(i.palette[index as usize])
+                i.entry_with(index as usize, rendering)
             }
-            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.rgb(values),
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.rgb(values, rendering),
         }
     }
 
     /// The color that the components paint: none if the space does not
     /// paint (docs/adr/0065).
-    pub fn paint(&self, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+    pub fn paint(&self, values: &[Fixed], rendering: Rendering) -> Result<Option<[u8; 3]>> {
         if !self.visible() {
             return Ok(None);
         }
-        self.rgb(values).map(Some)
+        self.rgb_with(values, rendering).map(Some)
     }
 
     /// The color after the space is selected.
-    pub fn initial(&self) -> Result<Option<[u8; 3]>> {
+    pub fn initial(&self, rendering: Rendering) -> Result<Option<[u8; 3]>> {
         match self {
             // Black, whatever the device (ISO 32000-1 8.6.3).
             ColorSpace::Device(_) => Ok(Some([0, 0, 0])),
-            _ => self.paint(&self.initial_values()),
+            _ => self.paint(&self.initial_values(), rendering),
         }
     }
 
     /// The color of `scn` or `SCN` (`op`): as many components as the
     /// space has.
-    pub fn scn(&self, op: &str, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+    pub fn scn(&self, op: &str, values: &[Fixed], rendering: Rendering) -> Result<Option<[u8; 3]>> {
         if values.len() != self.components() {
             return Err(Error::new(format!(
                 "{op} with {} components for a color space of {}",
@@ -298,16 +370,16 @@ impl ColorSpace {
                 self.components()
             )));
         }
-        self.paint(values)
+        self.paint(values, rendering)
     }
 
     /// The color of `sc` or `SC` (`op`), which take no Separation and no
     /// DeviceN (ISO 32000-2 8.6.8).
-    pub fn sc(&self, op: &str, values: &[Fixed]) -> Result<Option<[u8; 3]>> {
+    pub fn sc(&self, op: &str, values: &[Fixed], rendering: Rendering) -> Result<Option<[u8; 3]>> {
         let family = match self {
             ColorSpace::Separation(_) => "Separation",
             ColorSpace::DeviceN(_) => "DeviceN",
-            _ => return self.scn(op, values),
+            _ => return self.scn(op, values, rendering),
         };
         Err(Error::new(format!(
             "unsupported {op} with a {family} color space"
@@ -349,17 +421,7 @@ fn load(
             let [_, stream] = items else {
                 return Err(malformed("ICCBased"));
             };
-            let dict = match doc.resolve(stream)? {
-                Object::Stream(s) => s.dict,
-                _ => return Err(malformed("ICCBased")),
-            };
-            let n = doc
-                .get(&dict, "N")?
-                .ok_or_else(|| Error::new("an ICCBased color space without N"))?;
-            let device = n.as_int().and_then(Device::of_icc).ok_or_else(|| {
-                Error::new(format!("unsupported ICCBased with N {}", n.describe()))
-            })?;
-            Ok(ColorSpace::Device(device))
+            icc_based(doc, stream, cache)
         }
         b"CalGray" | b"CalRGB" | b"Lab" => {
             let [_, params] = items else {
@@ -376,6 +438,43 @@ fn load(
         b"Separation" | b"DeviceN" if place != Place::Alternate => tint(doc, items, cache),
         _ => Err(unsupported(&family_name)),
     }
+}
+
+/// Reads `[/ICCBased stream]`: the profile of the stream, read once for
+/// each reference, or its `Alternate`, or the device space of its `N` when
+/// the profile cannot be read (docs/adr/0066).
+fn icc_based(doc: &Document, stream: &Object, cache: &mut function::Cache) -> Result<ColorSpace> {
+    let stream_object = match doc.resolve(stream)? {
+        Object::Stream(s) => s,
+        _ => return Err(malformed("ICCBased")),
+    };
+    let dict = &stream_object.dict;
+    let n = doc
+        .get(dict, "N")?
+        .ok_or_else(|| Error::new("an ICCBased color space without N"))?;
+    let device = n
+        .as_int()
+        .and_then(Device::of_icc)
+        .ok_or_else(|| Error::new(format!("unsupported ICCBased with N {}", n.describe())))?;
+    let number = match stream {
+        Object::Ref(r) => Some(r.num),
+        _ => None,
+    };
+    let profile = doc.icc_profile(number, || {
+        doc.stream_data_with_limit(&stream_object, MAX_PROFILE_BYTES)
+            .ok()
+            .and_then(|data| Icc::parse(&data, device.components()))
+    });
+    if let Some(profile) = profile {
+        return Ok(ColorSpace::Icc(profile));
+    }
+    let alternate = doc
+        .get(dict, "Alternate")
+        .ok()
+        .flatten()
+        .and_then(|a| load(doc, &a, cache, Place::Alternate).ok())
+        .filter(|a| a.components() == device.components());
+    Ok(alternate.unwrap_or(ColorSpace::Device(device)))
 }
 
 fn indexed(
@@ -410,23 +509,27 @@ fn indexed(
     }
     let ranges = base.ranges();
     let last = Fixed::from_int(255)?;
-    let palette = table[..size]
+    let components = table[..size]
         .chunks_exact(n)
-        .map(|entry| {
-            let values = entry
-                .iter()
-                .zip(&ranges)
-                .map(|(&b, &[lo, hi])| {
-                    interpolate(Fixed::from_int(i64::from(b))?, Fixed::ZERO, last, lo, hi)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            base.rgb(&values)
+        .flat_map(|entry| entry.iter().zip(&ranges))
+        .map(|(&b, &[lo, hi])| {
+            interpolate(Fixed::from_int(i64::from(b))?, Fixed::ZERO, last, lo, hi)
         })
         .collect::<Result<Vec<_>>>()?;
+    let palette = components
+        .chunks_exact(n)
+        .map(|values| base.rgb(values))
+        .collect::<Result<Vec<_>>>()?;
+    let components = if base.takes_rendering() {
+        components
+    } else {
+        Vec::new()
+    };
     Ok(ColorSpace::Indexed(Arc::new(Indexed {
         base,
         hival,
         palette,
+        components,
     })))
 }
 
@@ -506,3 +609,6 @@ mod tests;
 
 #[cfg(test)]
 mod adr0065_tests;
+
+#[cfg(test)]
+mod adr0066_tests;

@@ -1,6 +1,6 @@
 # ADR 0074: オプショナルコンテンツ
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

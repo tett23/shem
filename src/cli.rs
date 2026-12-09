@@ -325,6 +325,9 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
             PageError::Render(e) => e,
             PageError::Consume(_, e) => io(e),
         })?;
+    // The profiles that cannot be read, by the numbers of their objects:
+    // the same whatever the pages that read them first (docs/adr/0066).
+    doc.icc_warnings().iter().for_each(|warning| warn(warning));
     notices.iter().for_each(|notice| warn(&notice.to_string()));
     Ok(())
 }

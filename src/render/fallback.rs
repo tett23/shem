@@ -148,6 +148,12 @@ impl Renderer<'_> {
     }
 
     fn record(&mut self, feature: UnsupportedFeature, object: Option<u32>, area: Area) {
+        // Hidden optional content paints no marker (docs/adr/0074).
+        let area = if self.hidden_from.is_some() {
+            Area::Empty
+        } else {
+            area
+        };
         let Marking::Collect(plan) = &mut self.marking else {
             unreachable!("substitutions are only recorded in preflight");
         };

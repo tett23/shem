@@ -10,7 +10,7 @@ use crate::fixed::{Fixed, math, round_shift};
 use crate::pdf::{Dict, Document, Object};
 
 /// `num / den` as a Q32.32 constant, rounded to the nearest.
-const fn ratio(num: i64, den: i64) -> Fixed {
+pub(super) const fn ratio(num: i64, den: i64) -> Fixed {
     let n = (num as i128) << 32;
     let d = den as i128;
     let q = if n >= 0 {
@@ -21,7 +21,7 @@ const fn ratio(num: i64, den: i64) -> Fixed {
     Fixed::from_raw(q as i64)
 }
 
-type Matrix3 = [Fixed; 9];
+pub(super) type Matrix3 = [Fixed; 9];
 
 /// The Bradford matrix from XYZ to the cone responses.
 const BRADFORD: Matrix3 = [
@@ -78,7 +78,7 @@ pub fn srgb_encode(c: Fixed) -> Result<Fixed> {
 }
 
 /// The sum of three products, rounded once.
-fn dot(a: &[Fixed], b: [Fixed; 3]) -> Result<Fixed> {
+pub(super) fn dot(a: &[Fixed], b: [Fixed; 3]) -> Result<Fixed> {
     let sum = a
         .iter()
         .zip(b)
@@ -87,7 +87,7 @@ fn dot(a: &[Fixed], b: [Fixed; 3]) -> Result<Fixed> {
     Fixed::from_wide(round_shift(sum, 32))
 }
 
-fn apply(m: &Matrix3, v: [Fixed; 3]) -> Result<[Fixed; 3]> {
+pub(super) fn apply(m: &Matrix3, v: [Fixed; 3]) -> Result<[Fixed; 3]> {
     Ok([dot(&m[0..3], v)?, dot(&m[3..6], v)?, dot(&m[6..9], v)?])
 }
 
@@ -103,7 +103,7 @@ fn product(a: &Matrix3, b: &Matrix3) -> Result<Matrix3> {
 
 /// The matrix from XYZ under `white` to linear sRGB: the Bradford
 /// adaptation to D65, then the matrix of sRGB.
-fn to_srgb(white: [Fixed; 3]) -> Result<Matrix3> {
+pub(super) fn to_srgb(white: [Fixed; 3]) -> Result<Matrix3> {
     let source = apply(&BRADFORD, white)?;
     let target = apply(&BRADFORD, D65)?;
     let scale = [0, 1, 2].map(|i| target[i].checked_div(source[i]));
@@ -122,6 +122,27 @@ fn to_srgb(white: [Fixed; 3]) -> Result<Matrix3> {
     ];
     let adaptation = product(&BRADFORD_INVERSE, &product(&diagonal, &BRADFORD)?)?;
     product(&SRGB_FROM_XYZ, &adaptation)
+}
+
+/// The XYZ of `L*a*b*` under `white` (CIE 15).
+pub(super) fn lab_xyz([l, a, b]: [Fixed; 3], white: [Fixed; 3]) -> Result<[Fixed; 3]> {
+    let m = l
+        .checked_add(Fixed::from_int(16)?)?
+        .checked_div(Fixed::from_int(116)?)?;
+    let fl = m.checked_add(a.checked_div(Fixed::from_int(500)?)?)?;
+    let fn_ = m.checked_sub(b.checked_div(Fixed::from_int(200)?)?)?;
+    let g = |x: Fixed| -> Result<Fixed> {
+        if x >= ratio(6, 29) {
+            x.checked_mul(x)?.checked_mul(x)
+        } else {
+            ratio(108, 841).checked_mul(x.checked_sub(ratio(4, 29))?)
+        }
+    };
+    Ok([
+        white[0].checked_mul(g(fl)?)?,
+        g(m)?,
+        white[2].checked_mul(g(fn_)?)?,
+    ])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,23 +275,7 @@ impl Cie {
                 let l = v[0].clamp(Fixed::ZERO, Fixed::from_int(100)?);
                 let a = v[1].clamp(range[0], range[1]);
                 let b = v[2].clamp(range[2], range[3]);
-                let m = l
-                    .checked_add(Fixed::from_int(16)?)?
-                    .checked_div(Fixed::from_int(116)?)?;
-                let fl = m.checked_add(a.checked_div(Fixed::from_int(500)?)?)?;
-                let fn_ = m.checked_sub(b.checked_div(Fixed::from_int(200)?)?)?;
-                let g = |x: Fixed| -> Result<Fixed> {
-                    if x >= ratio(6, 29) {
-                        x.checked_mul(x)?.checked_mul(x)
-                    } else {
-                        ratio(108, 841).checked_mul(x.checked_sub(ratio(4, 29))?)
-                    }
-                };
-                Ok([
-                    self.white[0].checked_mul(g(fl)?)?,
-                    g(m)?,
-                    self.white[2].checked_mul(g(fn_)?)?,
-                ])
+                lab_xyz([l, a, b], self.white)
             }
         }
     }

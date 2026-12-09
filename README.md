@@ -34,7 +34,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
 
-The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. All of this uses fixed-point arithmetic, without ICC profiles.
+The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. ICCBased color spaces are converted to sRGB through their ICC profiles (version 2 and 4 matrix/TRC, gray TRC, and A2B lookup tables), following the rendering intent and black point compensation; an unreadable profile falls back to its alternate space with a warning. Device colors still use the conversions without ICC profiles. All of this uses fixed-point arithmetic.
 
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
 Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
@@ -42,6 +42,8 @@ Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRoma
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
+
+Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 

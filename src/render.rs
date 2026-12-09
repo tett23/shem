@@ -1,15 +1,15 @@
 //! Interpreting a page's content into an image (docs/adr/0003).
 
 use crate::clip::ClipStack;
-use crate::color::{ColorSpace, Device};
-use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem, ext_gstate};
+use crate::color::{ColorSpace, Device, Rendering};
+use crate::content::{self, Components, GlyphKind, Op, Operator, Text, TextItem, ext_gstate};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
 use crate::font::{Font, FontCache, Segment};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Ref, Stream};
-use crate::picture::{self, Mapping, Picture, PictureCache};
+use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
 use crate::raster::{
     Canvas, Cap, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch, Stroke,
     StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
@@ -270,6 +270,13 @@ struct GraphicsState {
     fill_space: ColorSpace,
     stroke: Option<[u8; 3]>,
     stroke_space: ColorSpace,
+    // The components of the colors whose spaces take the rendering, so
+    // that a new intent converts them again (docs/adr/0066).
+    fill_values: Option<Components>,
+    stroke_values: Option<Components>,
+    // The rendering intent and the black point compensation
+    // (docs/adr/0066).
+    rendering: Rendering,
     // The index of the clip's mask in the workspace's stack, or none
     // (docs/adr/0027).
     clip: Option<usize>,
@@ -353,6 +360,12 @@ struct Renderer<'a> {
     form_bytes: usize,
     // Whether pixels are drawn; without it, the page is only interpreted.
     paint: bool,
+    // How many marked-content sections are open, and the depth at which
+    // the outermost hidden section of optional content opened, or that of
+    // a hidden form or image; within it, nothing is painted, but the
+    // state, the clips and the text positions change (docs/adr/0074).
+    marked_depth: usize,
+    hidden_from: Option<usize>,
     // The buffers that the glyphs, the strokes and the fills of the page
     // reuse (docs/adr/0013).
     glyph: Path,
@@ -436,10 +449,64 @@ impl Renderer<'_> {
         self.fill_with(path, FillRule::NonZero, rgb);
     }
 
+    /// Whether pixels are painted: the page is rendered, and the content
+    /// is not hidden as optional content (docs/adr/0074).
+    fn paints(&self) -> bool {
+        self.paint && self.hidden_from.is_none()
+    }
+
+    /// Whether the content of an `OC` value is visible (docs/adr/0074).
+    fn optional_visible(&self, oc: &Object) -> Result<bool> {
+        self.doc.optional_content()?.visible(self.doc, oc)
+    }
+
+    /// `BDC /OC /name`: opens a section, hidden if the OCG or the OCMD of
+    /// `name` in the resources' `Properties` is not visible
+    /// (docs/adr/0074). The entry is read in a hidden section as well.
+    fn begin_optional(&mut self, name: &[u8]) -> Result<()> {
+        let properties = self
+            .doc
+            .get_dict(&self.resources, "Properties")?
+            .unwrap_or_default();
+        let entry = properties.get(name).ok_or_else(|| {
+            Error::new(format!(
+                "no property list {} in the resources",
+                content::keyword_name(name)
+            ))
+        })?;
+        let visible = self.optional_visible(entry)?;
+        if !visible && self.hidden_from.is_none() {
+            self.hidden_from = Some(self.marked_depth);
+        }
+        self.marked_depth += 1;
+        Ok(())
+    }
+
+    /// `EMC`: closes a section, and ends the hiding that it began.
+    fn end_marked(&mut self) {
+        self.marked_depth = self.marked_depth.saturating_sub(1);
+        if self.hidden_from == Some(self.marked_depth) {
+            self.hidden_from = None;
+        }
+    }
+
+    /// Runs `f` with the content hidden if `visible` is false, as for a
+    /// form or an image whose `OC` is not visible (docs/adr/0074).
+    fn within_optional<T>(&mut self, visible: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = (self.marked_depth, self.hidden_from);
+        if !visible && self.hidden_from.is_none() {
+            self.hidden_from = Some(self.marked_depth);
+        }
+        let result = f(self);
+        (self.marked_depth, self.hidden_from) = saved;
+        result
+    }
+
     /// Fills a path under a rule with a color, within the clip if there is
-    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065).
+    /// one (docs/adr/0027). No color paints nothing (docs/adr/0065), nor
+    /// does hidden optional content (docs/adr/0074).
     fn fill_with(&mut self, path: &Path, rule: FillRule, rgb: Option<[u8; 3]>) {
-        let Some(rgb) = rgb.filter(|_| self.paint) else {
+        let Some(rgb) = rgb.filter(|_| self.paints()) else {
             return;
         };
         match self.state.clip {
@@ -544,7 +611,7 @@ impl Renderer<'_> {
             if path.points().iter().any(|&(x, y)| beyond(x) || beyond(y)) {
                 return Err(Error::new("stroke outside the range of coordinates"));
             }
-            if self.paint {
+            if self.paints() {
                 let style = Stroke {
                     half,
                     cap: self.state.cap,
@@ -661,7 +728,7 @@ impl Renderer<'_> {
                 outline.close();
                 Ok(())
             });
-            if mapped.is_ok() && self.paint {
+            if mapped.is_ok() && self.paints() {
                 let rgb = self.state.stroke;
                 self.fill(&outline, rgb);
             }
@@ -702,7 +769,7 @@ impl Renderer<'_> {
             &mut outline,
             map,
         );
-        if result.is_ok() && self.paint {
+        if result.is_ok() && self.paints() {
             self.fill(&outline, self.state.stroke);
         }
         self.outline = outline;
@@ -787,6 +854,10 @@ impl Renderer<'_> {
         };
         let settings = ext_gstate::settings(self.doc, &dict)?;
         settings.ops.iter().try_for_each(|op| self.op(op))?;
+        if let Some(on) = settings.black_point {
+            self.state.rendering.black_point = on;
+            self.convert_colors_again()?;
+        }
         if let Some((font, size)) = settings.font {
             self.state.font = Some(self.cache.get(self.doc, &Object::Ref(font))?);
             self.state.font_size = size;
@@ -991,7 +1062,7 @@ impl Renderer<'_> {
         let fill = base_mode == 0 || base_mode == 2;
         let stroke = base_mode == 1 || base_mode == 2;
         let affine = stroke && self.builds_user_path()?;
-        let draw_outline = clipping || stroke && !affine || self.paint && fill;
+        let draw_outline = clipping || stroke && !affine || self.paints() && fill;
         let frame = if stroke {
             self.curve_frame()
         } else {
@@ -1069,7 +1140,7 @@ impl Renderer<'_> {
                 )?;
             }
 
-            if clipping {
+            if clipping && self.hidden_from.is_none() {
                 self.text_clip.append(&path);
             }
             if fill {
@@ -1143,7 +1214,7 @@ impl Renderer<'_> {
         // stencil mask (docs/adr/0075).
         let cached = num
             .filter(|_| !self.uncolored)
-            .and_then(|n| self.pictures.cached(n));
+            .and_then(|n| self.pictures.cached(self.picture_key(n)));
         let placed = match cached {
             Some(picture) => self.place(&picture),
             None => self.load_xobject(num, &entry),
@@ -1152,6 +1223,15 @@ impl Renderer<'_> {
             Some(n) => e.at_object(n),
             None => e,
         })
+    }
+
+    /// The key of the decoded image of object `num` under the rendering of
+    /// the state (docs/adr/0066).
+    fn picture_key(&self, num: u32) -> PictureKey {
+        PictureKey {
+            num,
+            rendering: self.state.rendering,
+        }
     }
 
     /// Reads the XObject of `entry` and draws it.
@@ -1173,10 +1253,11 @@ impl Renderer<'_> {
                 {
                     return Ok(());
                 }
-                let doc = self.doc;
+                let (doc, rendering) = (self.doc, self.state.rendering);
+                let load = || picture::load_with(doc, &stream, rendering);
                 let picture = match num {
-                    Some(n) => self.pictures.get(n, || picture::load(doc, &stream))?,
-                    None => Arc::new(picture::load(doc, &stream)?),
+                    Some(n) => self.pictures.get(self.picture_key(n), load)?,
+                    None => Arc::new(load()?),
                 };
                 self.place(&picture)
             }
@@ -1273,8 +1354,13 @@ impl Renderer<'_> {
 
     /// Draws a decoded image: the unit square of image space under the
     /// CTM (ISO 32000-1 8.9.4), filled with the interpolated samples
-    /// (docs/adr/0027). A singular CTM draws nothing.
+    /// (docs/adr/0027). A singular CTM draws nothing, nor does an image
+    /// whose `OC` is not visible (docs/adr/0074).
     fn place(&mut self, picture: &Picture) -> Result<()> {
+        let visible = match &picture.optional {
+            Some(oc) => self.optional_visible(oc)?,
+            None => true,
+        };
         let corners = self.quad_of([Fixed::ZERO, Fixed::ZERO, Fixed::ONE, Fixed::ONE])?;
         if signed_area(&corners) == 0 {
             return Ok(());
@@ -1284,7 +1370,7 @@ impl Renderer<'_> {
         else {
             return Ok(());
         };
-        if !self.paint {
+        if !self.paints() || !visible {
             return Ok(());
         }
         let quad = std::mem::take(&mut self.quad);
@@ -1306,7 +1392,7 @@ impl Renderer<'_> {
     /// docs/adr/0027).
     fn form(&mut self, stream: &Stream, number: Option<u32>) -> Result<()> {
         let dict = &stream.dict;
-        ["Group", "Ref", "OC"]
+        ["Group", "Ref"]
             .iter()
             .try_for_each(|key| match dict.get(key.as_bytes()) {
                 Some(v) => Err(Error::new(format!("unsupported {key} {}", v.describe()))),
@@ -1361,6 +1447,12 @@ impl Renderer<'_> {
         let mut ops = Vec::new();
         content::parse_into_for_version(&content, &mut ops, self.doc.version())?;
         content::check_resources(self.doc, &resources, &ops)?;
+        // A form whose OC is not visible is interpreted without painting
+        // (docs/adr/0074).
+        let visible = match dict.get(b"OC".as_slice()) {
+            Some(oc) => self.optional_visible(oc)?,
+            None => true,
+        };
         // q
         self.save()?;
         let depth = self.stack.len();
@@ -1374,7 +1466,8 @@ impl Renderer<'_> {
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn = ops.iter().try_for_each(|op| self.dispatch(op));
+            let drawn =
+                self.within_optional(visible, |r| ops.iter().try_for_each(|op| r.dispatch(op)));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
@@ -1484,13 +1577,31 @@ impl Renderer<'_> {
         &mut self,
         device: Device,
         values: &[Fixed],
-    ) -> Result<(ColorSpace, Option<[u8; 3]>)> {
+    ) -> Result<(ColorSpace, Option<[u8; 3]>, Option<Components>)> {
         let space = self.device_color_space(device)?;
         let color = match &space {
             ColorSpace::Device(d) => Some(d.rgb(values)),
-            other => other.paint(values)?,
+            other => other.paint(values, self.state.rendering)?,
         };
-        Ok((space, color))
+        let values = kept(&space, values);
+        Ok((space, color, values))
+    }
+
+    /// Converts the colors of spaces that take the rendering again, after
+    /// the rendering intent or the black point compensation changed
+    /// (docs/adr/0066).
+    fn convert_colors_again(&mut self) -> Result<()> {
+        let rendering = self.state.rendering;
+        if let Some(values) = &self.state.fill_values {
+            self.state.fill = self.state.fill_space.paint(values.as_slice(), rendering)?;
+        }
+        if let Some(values) = &self.state.stroke_values {
+            self.state.stroke = self
+                .state
+                .stroke_space
+                .paint(values.as_slice(), rendering)?;
+        }
+        Ok(())
     }
 
     /// The point of user space as the user path holds it (docs/adr/0027).
@@ -1655,53 +1766,83 @@ impl Renderer<'_> {
                 self.state.dash_phase = *phase;
             }
             Operator::FillCmyk(v) => {
-                (self.state.fill_space, self.state.fill) = self.device_color(Device::Cmyk, v)?;
+                (
+                    self.state.fill_space,
+                    self.state.fill,
+                    self.state.fill_values,
+                ) = self.device_color(Device::Cmyk, v)?;
             }
             Operator::StrokeCmyk(v) => {
-                (self.state.stroke_space, self.state.stroke) =
-                    self.device_color(Device::Cmyk, v)?;
+                (
+                    self.state.stroke_space,
+                    self.state.stroke,
+                    self.state.stroke_values,
+                ) = self.device_color(Device::Cmyk, v)?;
             }
             Operator::FillGray(v) => {
-                (self.state.fill_space, self.state.fill) =
-                    self.device_color(Device::Gray, &[*v])?;
+                (
+                    self.state.fill_space,
+                    self.state.fill,
+                    self.state.fill_values,
+                ) = self.device_color(Device::Gray, &[*v])?;
             }
             Operator::StrokeGray(v) => {
-                (self.state.stroke_space, self.state.stroke) =
-                    self.device_color(Device::Gray, &[*v])?;
+                (
+                    self.state.stroke_space,
+                    self.state.stroke,
+                    self.state.stroke_values,
+                ) = self.device_color(Device::Gray, &[*v])?;
             }
             Operator::FillRgb(v) => {
-                (self.state.fill_space, self.state.fill) = self.device_color(Device::Rgb, v)?;
+                (
+                    self.state.fill_space,
+                    self.state.fill,
+                    self.state.fill_values,
+                ) = self.device_color(Device::Rgb, v)?;
             }
             Operator::StrokeRgb(v) => {
-                (self.state.stroke_space, self.state.stroke) = self.device_color(Device::Rgb, v)?;
+                (
+                    self.state.stroke_space,
+                    self.state.stroke,
+                    self.state.stroke_values,
+                ) = self.device_color(Device::Rgb, v)?;
             }
             Operator::FillSpace(name) => {
                 let space = self.color_space(name)?;
-                self.state.fill = space.initial()?;
+                self.state.fill = space.initial(self.state.rendering)?;
+                self.state.fill_values = kept(&space, &space.initial_values());
                 self.state.fill_space = space;
             }
             Operator::StrokeSpace(name) => {
                 let space = self.color_space(name)?;
-                self.state.stroke = space.initial()?;
+                self.state.stroke = space.initial(self.state.rendering)?;
+                self.state.stroke_values = kept(&space, &space.initial_values());
                 self.state.stroke_space = space;
             }
             Operator::FillComponents(c) => {
-                self.state.fill = self.state.fill_space.sc("sc", c.as_slice())?;
+                let (space, rendering) = (&self.state.fill_space, self.state.rendering);
+                self.state.fill = space.sc("sc", c.as_slice(), rendering)?;
+                self.state.fill_values = kept(space, c.as_slice());
             }
             Operator::StrokeComponents(c) => {
-                self.state.stroke = self.state.stroke_space.sc("SC", c.as_slice())?;
+                let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
+                self.state.stroke = space.sc("SC", c.as_slice(), rendering)?;
+                self.state.stroke_values = kept(space, c.as_slice());
             }
             Operator::FillColor(c) => {
-                self.state.fill = self.state.fill_space.scn("scn", c.as_slice())?;
+                let (space, rendering) = (&self.state.fill_space, self.state.rendering);
+                self.state.fill = space.scn("scn", c.as_slice(), rendering)?;
+                self.state.fill_values = kept(space, c.as_slice());
             }
             Operator::StrokeColor(c) => {
-                self.state.stroke = self.state.stroke_space.scn("SCN", c.as_slice())?;
+                let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
+                self.state.stroke = space.scn("SCN", c.as_slice(), rendering)?;
+                self.state.stroke_values = kept(space, c.as_slice());
             }
-            Operator::BeginMarked
-            | Operator::EndMarked
-            | Operator::MarkPoint
-            | Operator::BeginCompat
-            | Operator::EndCompat => {}
+            Operator::BeginMarked => self.marked_depth += 1,
+            Operator::BeginOptional(name) => self.begin_optional(name)?,
+            Operator::EndMarked => self.end_marked(),
+            Operator::MarkPoint | Operator::BeginCompat | Operator::EndCompat => {}
             Operator::BeginText => self.text = Some(TextMatrices::new(Matrix::IDENTITY)),
             Operator::EndText => self.finish_text()?,
             Operator::Font(name, size) => {
@@ -1737,8 +1878,10 @@ impl Renderer<'_> {
                 self.show_text(s)?;
             }
             Operator::ExtGState(name) => self.ext_gstate(name)?,
-            // The effect of the rendering intent is that of docs/adr/0066.
-            Operator::RenderingIntent(_) => {}
+            Operator::RenderingIntent(intent) => {
+                self.state.rendering.intent = *intent;
+                self.convert_colors_again()?;
+            }
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => {
                 if self.marking.collecting()
@@ -1881,6 +2024,15 @@ fn with_default(
     Ok(space)
 }
 
+/// The components of a color to keep: those of a space that takes the
+/// rendering (docs/adr/0066).
+fn kept(space: &ColorSpace, values: &[Fixed]) -> Option<Components> {
+    space
+        .takes_rendering()
+        .then(|| Components::new(values))
+        .flatten()
+}
+
 /// An empty `Vec` of operators of another content, in the allocation of
 /// `ops` when the standard library reuses it.
 fn recycle<'b>(mut ops: Vec<Op<'_>>) -> Vec<Op<'b>> {
@@ -1962,6 +2114,8 @@ fn interpret_ops<'c>(
         height,
         frame: Frame::around(width, height, 0),
         paint,
+        marked_depth: 0,
+        hidden_from: None,
         glyph: std::mem::take(&mut ws.glyph),
         outline: std::mem::take(&mut ws.outline),
         scratch: std::mem::take(&mut ws.scratch),
@@ -1989,6 +2143,9 @@ fn interpret_ops<'c>(
             fill_space: ColorSpace::Device(Device::Gray),
             stroke: Some([0, 0, 0]),
             stroke_space: ColorSpace::Device(Device::Gray),
+            fill_values: None,
+            stroke_values: None,
+            rendering: Rendering::DEFAULT,
             clip: None,
             clips: 0,
             own_clip: false,
@@ -2353,6 +2510,9 @@ mod fallback_tests;
 
 #[cfg(test)]
 mod color_space_tests;
+
+#[cfg(test)]
+mod optional_tests;
 
 #[cfg(test)]
 mod type3_tests;

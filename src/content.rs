@@ -90,6 +90,9 @@ pub enum Operator<'a> {
     Do(Cow<'a, [u8]>),
     Shade(Cow<'a, [u8]>),
     BeginMarked,
+    /// `BDC` with the tag `OC` and the name of an entry of the resources'
+    /// `Properties`: a section of optional content (docs/adr/0074).
+    BeginOptional(Cow<'a, [u8]>),
     EndMarked,
     MarkPoint,
     BeginCompat,
@@ -104,7 +107,7 @@ pub enum Operator<'a> {
 /// A rendering intent (ISO 32000-2 8.6.5.8). Its effect is that of
 /// docs/adr/0066; an unknown name is `RelativeColorimetric`
 /// (docs/adr/0064).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RenderingIntent {
     AbsoluteColorimetric,
     RelativeColorimetric,
@@ -299,6 +302,7 @@ impl Operator<'_> {
             ExtGState(name) => ExtGState(owned_name(name)),
             RenderingIntent(intent) => RenderingIntent(intent),
             BeginMarked => BeginMarked,
+            BeginOptional(name) => BeginOptional(owned_name(name)),
             EndMarked => EndMarked,
             MarkPoint => MarkPoint,
             BeginCompat => BeginCompat,
@@ -519,6 +523,9 @@ fn operator<'a>(
             _ => None,
         },
         b"BDC" => match operands {
+            [Operand::Name(tag), properties @ Operand::Name(_)] if tag.as_ref() == b"OC" => {
+                name(properties).map(|n| (BeginOptional(n), Place::Anywhere))
+            }
             [
                 Operand::Name(_),
                 Operand::Name(_) | Operand::Object(Object::Dict(_)),
@@ -580,7 +587,7 @@ fn dash_array(array: &[Object]) -> Option<std::sync::Arc<[Fixed]>> {
         .collect()
 }
 
-fn keyword_name(k: &[u8]) -> String {
+pub(crate) fn keyword_name(k: &[u8]) -> String {
     String::from_utf8_lossy(k).into_owned()
 }
 
@@ -805,7 +812,7 @@ impl State {
             Operator::Clip => self.clipping = Some("W"),
             Operator::ClipEvenOdd => self.clipping = Some("W*"),
             op if ends_path(op) => self.in_path = false,
-            Operator::BeginMarked => {
+            Operator::BeginMarked | Operator::BeginOptional(_) => {
                 self.marked += 1;
                 self.scopes.push("BMC");
             }

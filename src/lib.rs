@@ -22,6 +22,7 @@ pub mod jbig2;
 pub mod jpeg;
 pub mod jpx;
 pub mod mq;
+pub mod optional;
 pub mod parallel;
 pub mod pdf;
 pub mod picture;
@@ -29,3 +30,9 @@ pub mod png;
 pub mod raster;
 pub mod render;
 pub mod wasm;
+
+/// The encrypted PDFs of the tests (docs/adr/0063), shared by the unit
+/// tests of the crate.
+#[cfg(test)]
+#[path = "../tests/common/pdfcrypt.rs"]
+mod pdfcrypt;
