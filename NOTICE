@@ -19,3 +19,9 @@ distributed under the SIL Open Font License 1.1 in fonts/liberation/LICENSE.
 The bundled Noto Sans CJK fonts (Copyright 2014-2021 Adobe) and Noto Serif
 CJK fonts (Copyright 2017-2024 Adobe) in fonts/noto-cjk are distributed
 under the SIL Open Font License 1.1 in fonts/noto-cjk/LICENSE.
+
+The bundled Noto Sans Devanagari 2.007 (Copyright 2022 The Noto Project
+Authors), Noto Sans Bengali 3.011 (Copyright 2025 The Noto Project Authors)
+and Noto Naskh Arabic 2.021 (Copyright 2022 The Noto Project Authors) fonts
+in fonts/noto are distributed under the SIL Open Font License 1.1 in
+fonts/noto/LICENSE.

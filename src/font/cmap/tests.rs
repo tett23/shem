@@ -67,6 +67,7 @@ fn adr0044_i1_codes_have_one_to_four_bytes_and_advance_in_order() {
                 cid: Some(cid),
                 notdef: None,
                 word_space: cid == 1,
+                raw: [(1, 0x20), (2, 0x8148), (3, 0x901047), (4, 0xa0102050)][usize::from(cid) - 1],
             })
         );
     }
@@ -89,6 +90,7 @@ fn adr0044_i1_i4_codespace_matches_each_byte_and_requires_a_complete_code() {
             cid: None,
             notdef: None,
             word_space: false,
+            raw: (2, 0x8140),
         })
     );
 }
@@ -133,6 +135,7 @@ fn adr0044_i2_later_entries_win_and_notdef_ranges_are_constant() {
                 cid,
                 notdef,
                 word_space: false,
+                raw: (1, u32::from(byte)),
             })
         );
     }
@@ -263,6 +266,7 @@ fn adr0045_i1_i2_i3_identity_base_keeps_codes_two_bytes_and_uses_child_mode() {
                     cid: Some(cid),
                     notdef: None,
                     word_space: false,
+                    raw: (2, if cid == 7 { 0x20 } else { 0x8140 }),
                 })
             );
         }

@@ -2,10 +2,14 @@
 //! Type3 fonts and their glyph procedures (docs/adr/0075); the bundled
 //! substitutes of the fonts that are not embedded (docs/adr/0067).
 
+mod by_unicode;
 pub mod cff;
 mod cmap;
 mod encoding;
+mod glyph_name;
+pub(crate) mod shape;
 pub(crate) mod substitute;
+mod to_unicode;
 pub mod truetype;
 mod type1;
 pub mod type3;
@@ -18,9 +22,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix};
 use crate::pdf::{Dict, Document, Object, Ref, Stream};
+use by_unicode::{ByUnicode, Mode as UnicodeMode};
+pub(crate) use by_unicode::{Piece, Plan};
 use cff::{Cff, Type1cEncoding};
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
+use to_unicode::ToUnicode;
 use truetype::{
     FontBytes, SimpleEncoding, TrueType, collection_directory, has_cff_outlines, is_collection,
     opentype_cff, opentype_truetype, sfnt_cff, sfnt_simple_gids,
@@ -63,6 +70,10 @@ enum Program {
         font: Arc<Cff>,
         gids: Arc<[u16]>,
     },
+    /// A CIDFont of no Adobe character collection that is not embedded
+    /// and has a ToUnicode: every code is drawn by Unicode
+    /// (docs/adr/0077).
+    Unicode,
 }
 
 impl Program {
@@ -73,7 +84,7 @@ impl Program {
             }
             Self::Type1(font) => font.glyph_count(),
             Self::TrueType { font, .. } => font.glyph_count(),
-            Self::Type3(_) => 0,
+            Self::Type3(_) | Self::Unicode => 0,
         }
     }
 }
@@ -341,6 +352,8 @@ pub struct Font {
     vertical_metrics: Metrics,
     /// DW2: the vertical component of the position vector and of the displacement.
     default_vertical: (Fixed, Fixed),
+    /// How the codes without a glyph are drawn by Unicode (docs/adr/0077).
+    by_unicode: Option<Box<ByUnicode>>,
 }
 
 fn unsupported(key: &str, value: &Object) -> Error {
@@ -498,14 +511,39 @@ fn substitute_descriptor(
     })
 }
 
+/// The ToUnicode CMap of a font dictionary; none if it is absent or
+/// cannot be read (docs/adr/0077).
+fn to_unicode(doc: &Document, font: &Dict) -> Option<ToUnicode> {
+    match doc.get(font, "ToUnicode").ok()?? {
+        Object::Stream(stream) => doc
+            .stream_data(&stream)
+            .ok()
+            .map(|data| ToUnicode::parse(&data)),
+        _ => None,
+    }
+}
+
+/// The region of Noto CJK by `Lang` of a font descriptor, else of the
+/// catalog (docs/adr/0077).
+fn lang_region(doc: &Document, descriptor: Option<&Dict>) -> usize {
+    let lang = |dict: &Dict| match doc.get(dict, "Lang") {
+        Ok(Some(Object::String(lang))) => Some(lang),
+        _ => None,
+    };
+    let lang = descriptor
+        .and_then(lang)
+        .or_else(|| doc.catalog().ok().as_ref().and_then(lang));
+    substitute::region_of_lang(lang.as_deref())
+}
+
 impl Font {
     pub fn load(doc: &Document, obj: &Object) -> Result<Font> {
-        Self::load_with(doc, obj, &Programs::default())
+        Self::load_with(doc, obj, &Arc::default())
     }
 
     /// [`Font::load`], with the font programs that the fonts of a
     /// document share (docs/adr/0057).
-    fn load_with(doc: &Document, obj: &Object, programs: &Programs) -> Result<Font> {
+    fn load_with(doc: &Document, obj: &Object, programs: &Arc<Programs>) -> Result<Font> {
         let font = dict_of(doc, obj, "the font")?;
         match doc.get(&font, "Subtype")? {
             Some(Object::Name(n)) if n == b"Type0" => {}
@@ -550,6 +588,7 @@ impl Font {
             .ok_or_else(|| Error::new("a CIDFont without a FontDescriptor"))?;
         let base = base_font(doc, &descendant)?;
         let vertical = cmap.as_ref().map_or(vertical, CMap::is_vertical);
+        let mut by_unicode = None;
         let substitute = if has_program(doc, &descriptor)? {
             None
         } else {
@@ -561,15 +600,35 @@ impl Font {
             let cmap_name = cmap_source
                 .as_ref()
                 .and_then(|(object, _)| object.as_name());
-            match ordering {
-                Some(Object::String(ordering)) => substitute::choose_cjk(
-                    &ordering,
-                    cmap_name,
-                    &base,
-                    &substitute_descriptor(doc, Some(&descriptor))?,
-                ),
-                _ => None,
+            let ordering = match ordering {
+                Some(Object::String(ordering)) => ordering,
+                _ => Vec::new(),
+            };
+            let choice = substitute::choose_cjk(
+                &ordering,
+                cmap_name,
+                &base,
+                &substitute_descriptor(doc, Some(&descriptor))?,
+            );
+            // The codes without a glyph, or all codes of another
+            // collection, are drawn by ToUnicode (docs/adr/0077).
+            if let Some(map) = to_unicode(doc, &font) {
+                let region = substitute::region_of_ordering(&ordering, cmap_name);
+                by_unicode = Some(Box::new(ByUnicode {
+                    mode: if choice.is_some() {
+                        UnicodeMode::Adobe
+                    } else {
+                        UnicodeMode::Other
+                    },
+                    to_unicode: Some(map),
+                    base: base.clone(),
+                    descriptor: substitute_descriptor(doc, Some(&descriptor))?,
+                    region: region.unwrap_or_else(|| lang_region(doc, Some(&descriptor))),
+                    vertical,
+                    programs: programs.clone(),
+                }));
             }
+            choice
         };
         let program = match (
             substitute,
@@ -581,6 +640,7 @@ impl Font {
                 font: choice.cff()?,
                 gids: choice.gids(vertical)?,
             },
+            (None, _) if by_unicode.is_some() => Program::Unicode,
             (None, Some(b"CIDFontType0")) => Program::Cff(Self::load_cff(
                 doc,
                 &descriptor,
@@ -656,6 +716,7 @@ impl Font {
             default_width,
             vertical_metrics: Metrics::load(doc, doc.get(&descendant, "W2")?, 3)?,
             default_vertical,
+            by_unicode,
         })
     }
 
@@ -900,7 +961,7 @@ impl Font {
         doc: &Document,
         font: &Dict,
         kind: SimpleFontKind,
-        programs: &Programs,
+        programs: &Arc<Programs>,
     ) -> Result<Self> {
         let base = base_font(doc, font)?;
         if let Some(substitute) = Self::simple_substitute(doc, font, &base, programs)? {
@@ -969,7 +1030,7 @@ impl Font {
         doc: &Document,
         font: &Dict,
         base: &[u8],
-        programs: &Programs,
+        programs: &Arc<Programs>,
     ) -> Result<Option<Self>> {
         let descriptor = doc.get_dict(font, "FontDescriptor")?;
         let embedded = match &descriptor {
@@ -1010,6 +1071,21 @@ impl Font {
                 Self::simple_widths(doc, font)?
             };
         let glyphs = substitute.glyph_count();
+        // The codes without a glyph are drawn by the Unicode of their
+        // names, else by ToUnicode (docs/adr/0077).
+        let by_unicode = ByUnicode {
+            mode: UnicodeMode::Simple(Box::new(std::array::from_fn(|code| {
+                (gids[code] == 0)
+                    .then(|| glyph_name::unicode_of_name(names[code]))
+                    .flatten()
+            }))),
+            to_unicode: to_unicode(doc, font),
+            base: base.to_vec(),
+            descriptor: substitute_descriptor(doc, descriptor.as_ref())?,
+            region: lang_region(doc, descriptor.as_ref()),
+            vertical: false,
+            programs: programs.clone(),
+        };
         let font = Self::simple(
             Program::TrueType {
                 font: substitute,
@@ -1023,6 +1099,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(choice.file_name(), glyphs),
             substitution: Some(substitute::warning(choice.file_name(), base)),
+            by_unicode: Some(Box::new(by_unicode)),
             ..font
         }))
     }
@@ -1077,6 +1154,7 @@ impl Font {
             default_width,
             vertical_metrics: Metrics::new(Vec::new()),
             default_vertical: (Fixed::from_int(880)?, Fixed::from_int(-1000)?),
+            by_unicode: None,
         })
     }
 
@@ -1131,17 +1209,18 @@ impl Font {
     pub(crate) fn for_each_character(
         &self,
         mut bytes: impl Iterator<Item = u8> + Clone,
-        mut show: impl FnMut(u16, bool) -> Result<()>,
+        mut show: impl FnMut(u16, bool, (usize, u32)) -> Result<()>,
     ) -> Result<()> {
         match &self.encoding {
             Encoding::CMap(cmap) => {
                 while let Some(code) = cmap.decode_next(&mut bytes)? {
-                    show(self.embedded_cid(&code)?, code.word_space)?;
+                    show(self.embedded_cid(&code)?, code.word_space, code.raw)?;
                 }
                 return Ok(());
             }
             Encoding::Simple(_) => {
-                return bytes.try_for_each(|code| show(u16::from(code), code == 32));
+                return bytes
+                    .try_for_each(|code| show(u16::from(code), code == 32, (1, u32::from(code))));
             }
             Encoding::Identity => {}
         }
@@ -1149,7 +1228,34 @@ impl Font {
             return Err(Error::new("a string of odd length for a two-byte encoding"));
         }
         std::iter::from_fn(|| Some(u16::from_be_bytes([bytes.next()?, bytes.next()?])))
-            .try_for_each(|cid| show(cid, false))
+            .try_for_each(|cid| show(cid, false, (2, u32::from(cid))))
+    }
+
+    /// Whether the font draws some codes by Unicode (docs/adr/0077).
+    pub(crate) fn draws_by_unicode(&self) -> bool {
+        self.by_unicode.is_some()
+    }
+
+    /// The Unicode string of a code that is drawn by Unicode, or `None`
+    /// for a code drawn by the glyph of its font (docs/adr/0077).
+    pub(crate) fn unicode_text(&self, cid: u16, raw: (usize, u32)) -> Result<Option<Vec<u32>>> {
+        match &self.by_unicode {
+            Some(by) => Ok(by.text(self.gid(cid)?, raw)),
+            None => Ok(None),
+        }
+    }
+
+    /// The glyphs of a code drawn by Unicode, and the warning of the
+    /// substitute that draws them (docs/adr/0077).
+    pub(crate) fn unicode_pieces(&self, plan: &Plan) -> Result<(Vec<Piece>, Option<String>)> {
+        let Some(by) = &self.by_unicode else {
+            return Ok((Vec::new(), None));
+        };
+        let (pieces, name) = by.pieces(plan)?;
+        let warning = name
+            .filter(|_| !pieces.is_empty())
+            .map(|name| substitute::warning(&name, &by.base));
+        Ok((pieces, warning))
     }
 
     fn embedded_cid(&self, code: &Code) -> Result<u16> {
@@ -1169,8 +1275,8 @@ impl Font {
             Program::Type1(_) => Err(Error::new("a simple Type 1 font cannot use a CID")),
             Program::Type3(_) => Err(Error::new("a Type3 font cannot use a CID")),
             // Every CID of the CMap has a glyph of a substitute, which may
-            // draw nothing (docs/adr/0067).
-            Program::Substitute { .. } => Ok(true),
+            // draw nothing (docs/adr/0067, 0077).
+            Program::Substitute { .. } | Program::Unicode => Ok(true),
             Program::TrueType {
                 cid_to_gid: None, ..
             }
@@ -1213,7 +1319,8 @@ impl Font {
             Program::Cff(_)
             | Program::Type1(_)
             | Program::SfntCff { .. }
-            | Program::Substitute { .. } => Fixed::parse(b"0.001")?,
+            | Program::Substitute { .. }
+            | Program::Unicode => Fixed::parse(b"0.001")?,
             Program::TrueType { font, .. } => {
                 Fixed::ONE.checked_div(Fixed::from_int(i64::from(font.units_per_em()))?)?
             }
@@ -1245,6 +1352,7 @@ impl Font {
             Program::Substitute { gids, .. } => {
                 Ok(gids.get(usize::from(cid)).copied().unwrap_or(0))
             }
+            Program::Unicode => Ok(0),
             Program::TrueType {
                 cid_to_gid: None, ..
             }
@@ -1320,6 +1428,7 @@ impl Font {
             Program::Type1(font) => font.outline(gid)?,
             Program::TrueType { font, .. } => font.outline(gid)?,
             Program::Type3(_) => return Err(Error::new("a Type3 glyph has no outline")),
+            Program::Unicode => return Err(Error::new("a glyph drawn by Unicode has no outline")),
         };
         out.extend(segments);
         Ok(())
@@ -1387,7 +1496,7 @@ type FontCell = Arc<OnceLock<Result<Arc<Font>>>>;
 #[derive(Default)]
 pub struct FontCache {
     table: Mutex<BTreeMap<Ref, FontCell>>,
-    programs: Programs,
+    programs: Arc<Programs>,
     loads: AtomicUsize,
 }
 

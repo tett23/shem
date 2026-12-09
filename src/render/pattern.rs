@@ -802,7 +802,7 @@ impl Renderer<'_> {
         self.pattern_depth += 1;
         let result = (|| {
             self.clip_rectangle(tiling.bbox)?;
-            ops.iter().try_for_each(|op| self.dispatch(op))
+            self.run_ops(&ops)
         })();
         self.pattern_depth -= 1;
         let canvas = std::mem::replace(&mut self.canvas, saved.canvas);

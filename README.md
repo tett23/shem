@@ -20,7 +20,7 @@ These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
 - **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
-- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG, CCITT fax, JPEG 2000, JBIG2) are written in this repository.
+- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, OpenType shaping of Devanagari, Bengali, and Arabic, PNG, JPEG, CCITT fax, JPEG 2000, JBIG2) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
 A program and its test renderer written by the same hands can share the same misreading of the specification.
@@ -42,7 +42,7 @@ Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRoma
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
 It also reads `MMType1` fonts as Type 1, CFF outlines in `FontFile2`, TrueType Collections, CFF files with more than one font, and variable and CFF2 fonts at their default instance.
-Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation Serif, Sans, and Mono for simple fonts, and Noto Sans CJK and Noto Serif CJK for CIDFonts of the Adobe Japan1, GB1, CNS1, and Korea1 character collections. The CLI writes a warning for each substitute it uses. `Symbol`, `ZapfDingbats`, other symbolic fonts, and other CIDFonts that are not embedded remain errors.
+Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation Serif, Sans, and Mono for simple fonts, and Noto Sans CJK and Noto Serif CJK for CIDFonts of the Adobe Japan1, GB1, CNS1, and Korea1 character collections. A code that these rules cannot draw, and every code of another CIDFont whose Type 0 font has a `ToUnicode` CMap, is drawn by its Unicode string from the glyph name or `ToUnicode`: the script of the string chooses Noto Sans Devanagari, Noto Sans Bengali, Noto Naskh Arabic, Noto CJK, or Liberation, and Devanagari, Bengali, and Arabic are shaped with their neighboring glyphs by shem's own OpenType layout engine. The CLI writes a warning for each substitute it uses. `Symbol`, `ZapfDingbats`, other symbolic fonts, and other CIDFonts that are not embedded and have no `ToUnicode` remain errors.
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
 Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
@@ -199,4 +199,5 @@ The bundled CJK CMaps are distributed under the [Adobe CMap Resources license](L
 The bundled glyph-name mappings are distributed under the [Adobe Glyph List license](LICENSE-Adobe-AGL.md).
 The bundled Liberation fonts (Copyright (c) 2012 Red Hat, Inc.; digitized data copyright (c) 2010 Google Corporation) are distributed under the SIL Open Font License 1.1 ([fonts/liberation/LICENSE](fonts/liberation/LICENSE)).
 The bundled Noto Sans CJK (Copyright 2014-2021 Adobe) and Noto Serif CJK (Copyright 2017-2024 Adobe) fonts are distributed under the SIL Open Font License 1.1 ([fonts/noto-cjk/LICENSE](fonts/noto-cjk/LICENSE)).
-The fonts add about 100 MB to the binary and to `shem.wasm`.
+The bundled Noto Sans Devanagari, Noto Sans Bengali (Copyright 2022 and 2025 The Noto Project Authors), and Noto Naskh Arabic (Copyright 2022 The Noto Project Authors) fonts are distributed under the SIL Open Font License 1.1 ([fonts/noto/LICENSE](fonts/noto/LICENSE)).
+The fonts add about 100 MB to the binary and to `shem.wasm`; the Devanagari, Bengali, and Arabic fonts are 0.89 MB of it.

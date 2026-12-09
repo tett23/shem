@@ -1,6 +1,6 @@
 # ADR 0067: 埋め込まないフォントの代替と、残りのフォントの形式
 
-Status: accepted
+Status: superseded [{"part":"`Ordering` がこの 4 つでない埋め込まない CIDFont","by":["docs/adr/0077-shape-complex-scripts-for-substituted-fonts.md"],"kind":"supplement"},{"part":"I9 の「引けなければ送りだけ」と、境界の表の「`UniJIS-UTF16-H` に無いもの」の行（`ToUnicode` があるとき）","by":["docs/adr/0077-shape-complex-scripts-for-substituted-fonts.md"],"kind":"replace"}]
 
 ## 文脈
 

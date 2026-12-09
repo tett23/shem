@@ -32,6 +32,9 @@ pub(super) struct Code {
     pub cid: Option<u16>,
     pub notdef: Option<u16>,
     pub word_space: bool,
+    /// The length in bytes and the value of the code, for ToUnicode
+    /// (docs/adr/0077).
+    pub raw: (usize, u32),
 }
 
 impl CMap {
@@ -94,6 +97,7 @@ impl CMap {
                                 .rev()
                                 .find_map(|layer| layer.notdef.get(prefix)),
                             word_space: len == 1 && first == 32,
+                            raw: (len, prefix.iter().fold(0u32, |v, &b| v << 8 | u32::from(b))),
                         }));
                     }
                     can_extend = true;

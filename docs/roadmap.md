@@ -41,7 +41,7 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
 
-- **追加のフォント資源**：埋め込まない `Symbol` と `ZapfDingbats` の代替（[ADR 0078](adr/0078-substitute-system-fonts.md)）と、Adobe の文字集合でない埋め込まない CIDFont の代替（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）を扱う。
+- **追加のフォント資源**：埋め込まない `Symbol` と `ZapfDingbats` の代替（[ADR 0078](adr/0078-substitute-system-fonts.md)）を扱う。
 - 内容のストリーム：インライン画像
 - Type 3 フォント：`d1` のグリフの手続きの中のステンシルマスクを、塗りの色で描く（ステンシルマスクの実装の後）。
 - 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState` の透明の項目
@@ -58,6 +58,7 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **色とトンボ**：CMYK の塗りとトンボが、pdftoppm と同じ場所に出ること。色の値は CMYK から RGB への式が違うので一致しなくてよい。
 - **線と破線**：Golem の `boxes` と `boxes-vertical` の fixture で、角丸の囲みの枠の角の丸み、破線の位置、点の形と間隔、`border-sides` で途切れた辺の端が、pdftoppm と合うこと（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 - **差分の画像**：Golem の fixture の一字を変えた PDF を作って前と後を描き、`shem diff` のディレクトリの比較の差分の画像で、変わった字の場所がすぐにわかること（[ADR 0010](adr/0010-diff-images.md)）。
+- **整形した代替の文字**：Devanagari、Bengali、Arabic の文を、フォントを埋め込まず ToUnicode を付けて書いた PDF を、shem と pdftoppm（Noto のフォントを入れた環境）で描いて並べる。半字、レフ、前に置く母音記号、Arabic の結びの形が、pdftoppm と合うこと（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
 
 ## 未決事項

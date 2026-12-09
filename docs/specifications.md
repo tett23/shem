@@ -445,7 +445,7 @@ TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6�
 ### 埋め込まないフォントの代替
 
 プログラム（`FontFile`、`FontFile2`、`FontFile3`）を持たないフォントは、バイナリと wasm に同梱した代替のフォントで描く（[ADR 0067](adr/0067-substitute-fonts-and-remaining-font-programs.md)）。
-代替は、Liberation 2.1.5 の Serif、Sans、Mono の 12 のファイル（`fonts/liberation/`）と、Noto CJK の 4 つの OpenType Collection（`fonts/noto-cjk/`）である。
+代替は、Liberation 2.1.5 の Serif、Sans、Mono の 12 のファイル（`fonts/liberation/`）と、Noto CJK の 4 つの OpenType Collection（`fonts/noto-cjk/`）と、Noto Sans Devanagari 2.007、Noto Sans Bengali 3.011、Noto Naskh Arabic 2.021 の Regular と Bold の 6 つのファイル（`fonts/noto/`、[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）である。
 同梱のフォントは、プロセスで一度だけ読み、文書の間で共有する。
 代替の輪郭のキャッシュは、文書の中で同じ代替を使うフォントの間で共有する。
 
@@ -465,14 +465,14 @@ TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6�
 3. 名前が `Bold` を含むか `FontWeight` が 600 以上なら太字とする。名前が `Italic` か `Oblique` を含むか、`ItalicAngle` が 0 でないか、`Flags` の `Italic` が立てば斜体とする。
 
 文字のコードは、`Encoding`（無ければ StandardEncoding）でグリフの名前にし、Adobe Glyph List で Unicode にして、代替の `cmap` の `(3, 1)` でグリフを引く。
-引けないコードは、グリフを描かず、送りだけを進める。
+引けないコードは、[Unicode による代替](#unicode-による代替)で描く。
 送りは `Widths` を使う。
 `Widths` の無い標準の 14 のフォントは、代替の `hmtx` の幅を 1000 em の単位にして使い、グリフの無いコードには `MissingWidth`（省略時は 0）を使う。
 標準の 14 でないフォントに `Widths` が無ければ、今と同じエラーにする。
 
 
 `CIDSystemInfo` の `Ordering` が `Japan1`、`GB1`、`CNS1`、`Korea1` の CIDFont は、Noto CJK の代替で描く。
-ほかの `Ordering` の CIDFont は、今と同じエラーにする。
+ほかの `Ordering` の CIDFont は、Type0 のフォントが `ToUnicode` を持てば[Unicode による代替](#unicode-による代替)ですべてのコードを描き、持たなければ `font program not embedded` のエラーにする。
 地域は、`Japan1` を `jp`、`GB1` を `sc`、`Korea1` を `kr` とし、`CNS1` は Type0 の `Encoding` の CMap の名前が `HKscs` で始まれば `hk`、そうでなければ `tc` とする。
 字体は、CIDFont の `BaseFont`（名前の `#XX` を戻したバイト列）から接頭辞を除いた名前と `FontDescriptor` で、次の順に選ぶ。
 名前が語を含むとは、語の ASCII（UTF-8）のバイト列、UTF-16BE のバイト列、地域の符号化（`jp` は Shift_JIS、`sc` は GBK、`tc` と `hk` は Big5、`kr` は UHC）のバイト列のどれかを、大文字と小文字を区別して含むことをいう。
@@ -488,14 +488,77 @@ TrueType Collection（`ttcf`）なら、`name` の PostScript 名（名前 ID 6�
 CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`、`UniCNS-UTF16-H`、`UniKS-UTF16-H` の対応を逆に引いて集める。`WMode` によらず、H の対応だけを使う。
 候補は、U+2E80〜U+2FDF の部首でないものを先に、それぞれの中では値の小さい順に試し、代替の `cmap` の形式 12（`3, 10`）、無ければ `(3, 1)` で最初に引けたグリフを使う。
 `WMode` 1 では、そのグリフに `GSUB` の `vert` の単一置換（型 1）を当てる。`vert` は、文字体系 `kana`、`hani`、`hang`、`DFLT` の順に既定の言語系を探し、最初に見つかったものを使う。
-どの候補も引けない CID は、グリフを描かず、送りだけを進める。
+どの候補も引けない CID は、Type0 のフォントが `ToUnicode` を持てば[Unicode による代替](#unicode-による代替)で描き、持たなければグリフを描かず、送りだけを進める。
 輪郭は CFF の charset を通さず、グリフ ID で直に引く。
 送りと縦書きの位置は、今と同じく `W`、`DW`、`W2`、`DW2` を使う。
 
 代替で描いたフォントは、ページの警告 `substituted <代替> for <BaseFont>` を持つ。
-`<代替>` は、Liberation ではファイルの名前（`LiberationSans-Regular.ttf` など）、Noto CJK では PostScript 名（`NotoSerifCJKjp-Regular` など）である。
+`<代替>` は、Liberation と `fonts/noto/` の Noto ではファイルの名前（`LiberationSans-Regular.ttf`、`NotoSansDevanagari-Regular.ttf` など）、Noto CJK では PostScript 名（`NotoSerifCJKjp-Regular` など）である。
 `<BaseFont>` は単純フォントではフォントの、CIDFont では CIDFont の `BaseFont` で、0x21〜0x7E でないバイトを `#XX`（大文字の 16 進）で書く。
 警告は、フォントを `Tf` か `gs` で選んだ演算子の順に、[コマンド](#コマンド)の形で書く。ライブラリと wasm は、この警告を返さない。
+
+### Unicode による代替
+
+代替で描くフォントのうち、上の規則でグリフを引けないコードは、コードの Unicode の文字列で代替のフォントを選んで描く（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
+文字列は、単純フォントでは、`Encoding` のグリフの名前から決め、決まらなければフォントの辞書の `ToUnicode` から決める。
+グリフの名前は、Adobe Glyph List の `glyphlist.txt` の名前と、`uniXXXX`（大文字の 4 桁の十六進の並び）、`uXXXX`〜`uXXXXXX` の名前を、`_` で区切った部分ごとに引き、`.` から後ろを除いて読む。
+この読み方は代替だけが使い、埋め込んだ TrueType の `cmap` の経路は変えない。
+Adobe の文字集合の CIDFont と、そのほかの CIDFont では、Type0 のフォントの `ToUnicode` から決める。
+`ToUnicode` は `beginbfchar` と `beginbfrange`（値の形と配列の形）を読み、同じコードには後の項目を使う。
+値が 512 バイトを超える項目と、サロゲートの組が壊れた項目は、無いものとする。
+文字列が決まらないコードは、グリフを描かず、送りだけを進める。
+
+文字列の文字体系は、`Script` が `Common` でも `Inherited` でもない最初の文字の `Script` とする。
+そのような文字が無ければ、最初の文字の `Script_Extensions` が一つの値ならそれとし、二つ以上なら、直前に隣り合うグリフの文字体系を含めばそれ、含まなければ `Devanagari`、`Bengali`、`Arabic`、`Han`、`Hiragana`、`Katakana`、`Hangul`、`Bopomofo` の順で最初に含まれるものとする。
+直前は、左から右の文字体系では左隣り、`Arabic` では右隣りである。
+Unicode の文字のデータは、Unicode 17.0.0 の表から使う範囲だけを `src/font/shape/ucd.rs` に置く。
+
+文字体系ごとに、次のフォントを使う。
+
+| 文字体系 | フォント |
+| --- | --- |
+| `Devanagari` | Noto Sans Devanagari |
+| `Bengali` | Noto Sans Bengali |
+| `Arabic` | Noto Naskh Arabic |
+| `Han`、`Hiragana`、`Katakana`、`Hangul`、`Bopomofo` | Noto CJK |
+| そのほか | Liberation（単純フォントの規則で選ぶ） |
+
+Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic は、CJK の代替と同じ規則（名前の `Bold`、`W` の後の 6 以上の数、`FontWeight` が 600 以上）で Bold を選ぶ。
+Noto CJK の字体と太さは CJK の代替の規則で選び、地域は、Adobe の文字集合の CIDFont では `Ordering` の規則で、そのほかでは CIDFont の `FontDescriptor` の `Lang`、無ければ文書のカタログの `Lang` で決める。
+`Lang` は、`-` で区切った最初の部分が `ja` なら `jp`、`ko` なら `kr`、`zh` で後の部分に `HK` か `MO` があれば `hk`、`Hant` か `TW` があれば `tc`、そのほかの `zh` なら `sc`、どれでもなければ `jp` とする。
+大文字と小文字は区別しない。
+漢字とラテン文字などは、選んだフォントの `cmap` で文字列の最初の文字だけを引いて描き、`WMode` 1 では Noto CJK のグリフに `vert` を当てる。
+Devanagari、Bengali、Arabic は、下のとおり整形して描く。
+送りは、どの文字体系でも PDF の幅で決める。
+
+整形するグリフを描くかもしれない文字（Devanagari、Bengali、Arabic と、それらを `Script_Extensions` に含む文字）を描くテキストオブジェクトは、描く前に一度、描かずに読み、グリフの原点と送りの終わりと文字列を求める。
+読むのは、このオブジェクトか、その前に選んだフォントが Unicode による代替を持つときに限る。
+一つのテキストオブジェクトで求める文字の数は 65,536 までとし、整形するグリフを含んで超えれば `too many characters in a text object` のエラーにする。
+隣りのグリフは、同じテキストオブジェクトの中で、原点のテキスト空間の y 軸の方向の成分がデバイス空間の 1/64 画素の単位で等しいグリフを、x 軸の方向の成分の順に並べて決める。
+並びの続く二つは、前のグリフの幅の終わりから後ろのグリフの原点までの隙間が、論理の順で後ろのグリフのフォントの大きさ（デバイス空間）の 1/10 以下のとき、隣り合う。
+空白などのほかの文字体系のグリフも並びに入り、隣りを切る。
+
+Arabic の文字列は、表示形（U+FB50〜U+FDFF、U+FE70〜U+FEFF）だけなら `cmap` のグリフをそのまま描く。
+そのほかは、`ArabicShaping.txt` の結合の型で形を決める。
+論理の順で前に隣り合う Arabic のグリフの尾（型が `T` でない最後の文字）が `D`、`L`、`C` で、このグリフの頭が `D`、`R`、`C` なら前と結び、後ろとも同じく決める。
+その結びを境界にして、文字ごとに `isol`、`fina`、`medi`、`init` を決め、`ccmp`、`isol`、`fina`、`medi`、`init`、`rlig`、`liga` の順に、文字体系 `arab` の既定の言語系の lookup を当て、`GPOS` の `mark` と `mkmk` を当てる。
+整形したグリフは右から左へ置き、並びの左の端を PDF のグリフの原点に合わせる。
+
+Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の切り出し、基字の決定、レフと前に置く母音記号の並べ替え）で整形する。
+機能は、`locl`、`nukt`、`akhn`、`rphf`、`rkrf`、`pref`、`blwf`、`abvf`、`half`、`pstf`、`vatu`、`cjct`、次に `init`（Bengali で、論理の順で前に隣り合う Bengali のグリフが無いとき）、`pres`、`abvs`、`blws`、`psts`、`haln`、`rclt`、`rlig`、最後に `GPOS` の `dist`、`abvm`、`blwm`、`mark`、`mkmk` を当てる。
+一つのグリフの文字列が音節の一部なら、隣りを見て補ってから整形する。
+`Ra` と `Virama` だけの文字列は、前に子音か従属の記号で終わるグリフが隣り合い、後ろに子音で始まるグリフが隣り合わないとき、レフにする。
+そうでなく `Virama` で終わり、後ろに子音で始まるグリフが隣り合えば ZWJ を足し、従属の記号で始まる文字列には前に U+25CC を足す。
+整形の後、補った文字だけから来たグリフは描かない。
+整形したグリフは左から右へ置き、並びの左の端を PDF のグリフの原点に合わせる。
+
+整形の器械は、`GDEF` のグリフの種類と記号の付き方と記号の集合、`GSUB` の型 1〜6、`GPOS` の型 1、2、4、5、6、8 を読み、lookup の印を守る。
+位置の値はフォントの単位の整数で持ち、固定小数点で拡大する。
+一つの文字列の整形で当てる lookup は 4,096 回まで、描くグリフは 64 までとし、超えれば `too much shaping for a glyph` のエラーにする。
+`src/font/shape/expected/` の文字列の表（各文字体系に 50 以上）の整形の結果は、HarfBuzz 14.5.1 の `hb-shape` の結果と同じグリフ ID の並びになる。
+表は `scripts/shaping-expectations.sh` で作り直せる。
+
+代替で描いたグリフは、使った代替のフォントごとに、上と同じ警告 `substituted <代替> for <BaseFont>` を一つ持つ。
 
 ### Type3 フォント
 

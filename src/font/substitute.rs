@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::cff::Cff;
 use super::cmap::CMap;
+use super::shape::Face;
 use super::truetype::{
     FontBytes, Tables, TrueType, UnicodeMap, collection_directory, sfnt_cff, vertical_substitutes,
 };
@@ -75,6 +76,90 @@ static CJK_BYTES: [&[u8]; 4] = [
     include_bytes!("../../fonts/noto-cjk/NotoSerifCJK-Bold.ttc"),
 ];
 
+/// The Noto files of the scripts that are shaped (docs/adr/0077):
+/// Devanagari, Bengali and Naskh Arabic, Regular and Bold.
+pub(crate) const SHAPED_FILES: [&str; 6] = [
+    "NotoSansDevanagari-Regular.ttf",
+    "NotoSansDevanagari-Bold.ttf",
+    "NotoSansBengali-Regular.ttf",
+    "NotoSansBengali-Bold.ttf",
+    "NotoNaskhArabic-Regular.ttf",
+    "NotoNaskhArabic-Bold.ttf",
+];
+
+static SHAPED_BYTES: [&[u8]; 6] = [
+    include_bytes!("../../fonts/noto/NotoSansDevanagari-Regular.ttf"),
+    include_bytes!("../../fonts/noto/NotoSansDevanagari-Bold.ttf"),
+    include_bytes!("../../fonts/noto/NotoSansBengali-Regular.ttf"),
+    include_bytes!("../../fonts/noto/NotoSansBengali-Bold.ttf"),
+    include_bytes!("../../fonts/noto/NotoNaskhArabic-Regular.ttf"),
+    include_bytes!("../../fonts/noto/NotoNaskhArabic-Bold.ttf"),
+];
+
+/// A TrueType substitute that docs/adr/0077 looks glyphs up in by
+/// Unicode: a Liberation file, or a Noto file of a shaped script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FaceChoice {
+    Simple(SimpleChoice),
+    /// The index into [`SHAPED_FILES`].
+    Shaped(usize),
+}
+
+impl FaceChoice {
+    pub(crate) fn file_name(self) -> &'static str {
+        match self {
+            Self::Simple(choice) => choice.file_name(),
+            Self::Shaped(index) => SHAPED_FILES[index],
+        }
+    }
+
+    /// The face of the file, read once per process.
+    pub(crate) fn face(self) -> Result<&'static Face> {
+        static FACES: [OnceLock<Result<Face>>; 18] = [const { OnceLock::new() }; 18];
+        let (slot, data) = match self {
+            Self::Simple(SimpleChoice(index)) => (index, SIMPLE_BYTES[index]),
+            Self::Shaped(index) => (12 + index, SHAPED_BYTES[index]),
+        };
+        FACES[slot]
+            .get_or_init(|| Face::new(data))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+/// The Noto file of a shaped script: bold as the CJK substitutes are
+/// (docs/adr/0077).
+pub(crate) fn choose_shaped(script: usize, base_font: &[u8], d: &Descriptor) -> FaceChoice {
+    FaceChoice::Shaped(2 * script + usize::from(is_heavy_cjk(without_subset(base_font), d)))
+}
+
+/// The region of Noto CJK of a `Lang` (docs/adr/0077): the index into
+/// the regions jp, kr, sc, tc, hk.
+pub(crate) fn region_of_lang(lang: Option<&[u8]>) -> usize {
+    let lower: Vec<u8> = lang.unwrap_or_default().to_ascii_lowercase();
+    let mut parts = lower.split(|&b| b == b'-');
+    let first = parts.next().unwrap_or_default();
+    let rest: Vec<&[u8]> = parts.collect();
+    let has = |word: &[u8]| rest.contains(&word);
+    match first {
+        b"ja" => 0,
+        b"ko" => 1,
+        b"zh" if has(b"hk") || has(b"mo") => 4,
+        b"zh" if has(b"hant") || has(b"tw") => 3,
+        b"zh" => 2,
+        _ => 0,
+    }
+}
+
+/// The region of an ordering of the Adobe character collections, by the
+/// rule of docs/adr/0067.
+pub(crate) fn region_of_ordering(ordering: &[u8], cmap: Option<&[u8]>) -> Option<usize> {
+    match ORDERINGS.iter().position(|&o| o == ordering)? {
+        3 if cmap.is_some_and(|name| name.starts_with(b"HKscs")) => Some(4),
+        region => Some(region),
+    }
+}
+
 /// The prefix of a subset, `ABCDEF+`, taken off a name.
 pub(crate) fn without_subset(name: &[u8]) -> &[u8] {
     match name.split_at_checked(7) {
@@ -124,7 +209,7 @@ pub(crate) fn family(base_font: &[u8]) -> &[u8] {
 }
 
 /// The Liberation substitute of a simple font.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SimpleChoice(usize);
 
 impl SimpleChoice {
@@ -152,6 +237,12 @@ fn is_bold(name: &[u8], d: &Descriptor) -> bool {
     contains(name, b"Bold") || heavy(d)
 }
 
+/// Whether a name or a font descriptor asks for the bold substitute, by
+/// the rule of the CJK substitutes.
+fn is_heavy_cjk(name: &[u8], d: &Descriptor) -> bool {
+    holds(name, ("Bold", b"")) || heavy_w(name) || heavy(d)
+}
+
 /// The substitute of a simple font: by the name in the table, else by the
 /// flags; bold and italic by the name and the font descriptor.
 pub(crate) fn choose_simple(base_font: &[u8], d: &Descriptor) -> SimpleChoice {
@@ -169,6 +260,12 @@ pub(crate) fn choose_simple(base_font: &[u8], d: &Descriptor) -> SimpleChoice {
         || d.italic_angle != Fixed::ZERO
         || d.flags & ITALIC != 0;
     SimpleChoice(4 * family + usize::from(is_bold(name, d)) + 2 * usize::from(italic))
+}
+
+/// The Liberation file of an index into [`SIMPLE_FILES`].
+#[cfg(test)]
+pub(crate) fn choose_simple_index(index: usize) -> SimpleChoice {
+    SimpleChoice(index)
 }
 
 /// The regions of Noto CJK.
@@ -321,6 +418,30 @@ impl CjkChoice {
             .clone()
     }
 
+    /// The glyph of a Unicode value, `vert` applied in vertical writing,
+    /// 0 for none (docs/adr/0077). The map is read once per process.
+    pub(crate) fn unicode_glyph(self, unicode: u32, vertical: bool) -> Result<u16> {
+        type Maps = (UnicodeMap<'static>, BTreeMap<u16, u16>);
+        static MAPS: [OnceLock<Result<Maps>>; 30] = [const { OnceLock::new() }; 30];
+        let (map, vert) = MAPS[self.index()]
+            .get_or_init(|| {
+                let tables = Tables::read_any(CJK_BYTES[self.file()], self.directory()?)?;
+                let vert = match tables.get(b"GSUB")? {
+                    Some(gsub) => vertical_substitutes(gsub)?.into_iter().collect(),
+                    None => BTreeMap::new(),
+                };
+                Ok((UnicodeMap::read(&tables)?, vert))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let gid = map.gid(unicode);
+        Ok(if vertical {
+            vert.get(&gid).copied().unwrap_or(gid)
+        } else {
+            gid
+        })
+    }
+
     /// The glyph ID of each CID of the ordering, 0 for a CID without a
     /// glyph, in vertical writing if `vertical`; computed once per
     /// process.
@@ -375,10 +496,16 @@ pub(crate) fn choose_cjk(
     base_font: &[u8],
     d: &Descriptor,
 ) -> Option<CjkChoice> {
-    let region = match ORDERINGS.iter().position(|&o| o == ordering)? {
-        3 if cmap.is_some_and(|name| name.starts_with(b"HKscs")) => 4,
-        region => region,
-    };
+    Some(cjk_of_region(
+        region_of_ordering(ordering, cmap)?,
+        base_font,
+        d,
+    ))
+}
+
+/// The Noto CJK substitute of a region, the style by the name and the
+/// font descriptor (docs/adr/0067).
+pub(crate) fn cjk_of_region(region: usize, base_font: &[u8], d: &Descriptor) -> CjkChoice {
     let name = without_subset(base_font);
     let (serif_words, sans_words) = words(region);
     let any = |words: &[Word]| words.iter().any(|&word| holds(name, word));
@@ -393,12 +520,11 @@ pub(crate) fn choose_cjk(
     } else {
         1
     };
-    let bold = holds(name, ("Bold", b"")) || heavy_w(name) || heavy(d);
-    Some(CjkChoice {
+    CjkChoice {
         region,
         style,
-        bold,
-    })
+        bold: is_heavy_cjk(name, d),
+    }
 }
 
 /// Whether a Unicode value is a CJK radical (U+2E80 to U+2FDF).

@@ -20,7 +20,7 @@ PDF の各ページを画像に描き、テストが二つのコミットの画�
 
 - **決定性**：同じ入力から、x86-64 でも aarch64 でも、Linux でも macOS でも、バイト単位で同じ PNG を出す。描画には整数の演算だけを使う。
 - **既定では厳格**：未対応のコンテンツや壊れた描画データに出会うと、エラーで止まる。
-- **少ない依存**：必要な部品（Flate、CFF と TrueType のフォントのアウトライン、PNG、JPEG、CCITT のファクス、JPEG 2000、JBIG2）は、このリポジトリの中で書く。
+- **少ない依存**：必要な部品（Flate、CFF と TrueType のフォントのアウトライン、Devanagari、Bengali、Arabic の OpenType の整形、PNG、JPEG、CCITT のファクス、JPEG 2000、JBIG2）は、このリポジトリの中で書く。
 
 shem は変化を見つけるものであり、描いた結果が正しいことを示すものではない。
 同じ書き手が作ったプログラムとテスト用のラスタライザは、仕様の同じ読み違いを共有しうる。
@@ -43,7 +43,7 @@ Type1C または `FontFile` のフォントプログラムを埋め込んだ単�
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
 また、`MMType1` のフォントを Type 1 として読み、`FontFile2` の CFF の輪郭、TrueType Collection、二つ以上のフォントを持つ CFF を読み、可変フォントと CFF2 のフォントを既定のインスタンスで描く。
-PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。CLI は、使った代替ごとに警告を書く。埋め込まない `Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、ほかの CIDFont は、今までどおりエラーにする。
+PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。これらの規則で描けないコードと、Type 0 のフォントが `ToUnicode` の CMap を持つほかの CIDFont のすべてのコードは、グリフの名前か `ToUnicode` から得た Unicode の文字列で描く。文字列の文字体系で Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic、Noto CJK、Liberation のどれかを選び、Devanagari、Bengali、Arabic は、隣りのグリフとあわせて shem 自身の OpenType のレイアウトの器械で整形する。CLI は、使った代替ごとに警告を書く。埋め込まない `Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、`ToUnicode` を持たないほかの CIDFont は、今までどおりエラーにする。
 Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
 
 オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
@@ -201,4 +201,5 @@ JPEG の復号器は、Independent JPEG Group の libjpeg の整数の式を書�
 同梱のグリフ名の対応表は、[Adobe Glyph List のライセンス](LICENSE-Adobe-AGL.md)に従って配布する。
 同梱の Liberation フォント（Copyright (c) 2012 Red Hat, Inc.; digitized data copyright (c) 2010 Google Corporation）は、SIL Open Font License 1.1（[fonts/liberation/LICENSE](fonts/liberation/LICENSE)）に従って配布する。
 同梱の Noto Sans CJK（Copyright 2014-2021 Adobe）と Noto Serif CJK（Copyright 2017-2024 Adobe）のフォントは、SIL Open Font License 1.1（[fonts/noto-cjk/LICENSE](fonts/noto-cjk/LICENSE)）に従って配布する。
-フォントは、バイナリと `shem.wasm` をおよそ 100 MB 大きくする。
+同梱の Noto Sans Devanagari、Noto Sans Bengali（Copyright 2022、2025 The Noto Project Authors）、Noto Naskh Arabic（Copyright 2022 The Noto Project Authors）のフォントは、SIL Open Font License 1.1（[fonts/noto/LICENSE](fonts/noto/LICENSE)）に従って配布する。
+フォントは、バイナリと `shem.wasm` をおよそ 100 MB 大きくする。そのうち Devanagari、Bengali、Arabic のフォントは 0.89 MB である。

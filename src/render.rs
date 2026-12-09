@@ -6,7 +6,7 @@ use crate::content::{self, Components, GlyphKind, Op, Operator, Text, TextItem, 
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
-use crate::font::{Font, FontCache, Segment};
+use crate::font::{Font, FontCache, Plan as GlyphPlan, Segment};
 use crate::pdf::Object;
 use crate::pdf::{Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
@@ -20,10 +20,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+pub(crate) mod drawn;
 mod fallback;
+mod measure;
 mod mesh;
 mod pattern;
 mod shading;
+mod text_context;
 
 pub(crate) use fallback::FallbackNotice;
 use fallback::{Marking, Plan};
@@ -478,6 +482,23 @@ struct Renderer<'a> {
     op_number: usize,
     op_offset: usize,
     form_bounds: Option<([Point; 4], Option<u32>)>,
+    // While the glyphs of a text object are measured before it is drawn,
+    // the glyphs so far; the plans of the glyphs drawn by Unicode of the
+    // text object being drawn, by their serial numbers in it
+    // (docs/adr/0077).
+    measure: Option<Measure>,
+    glyph_plans: Vec<Option<GlyphPlan>>,
+    glyph_serial: usize,
+}
+
+/// The glyphs of a text object measured before it is drawn: those kept,
+/// up to the limit, and whether one of them may be shaped
+/// (docs/adr/0077).
+#[derive(Default)]
+struct Measure {
+    glyphs: Vec<text_context::Glyph>,
+    count: usize,
+    shaped: bool,
 }
 
 fn thousandth(value: Fixed) -> Result<Fixed> {
@@ -1032,8 +1053,8 @@ impl Renderer<'_> {
     }
 
     fn show_text_with_font(&mut self, s: &Text, font: &Font) -> Result<()> {
-        font.for_each_character(s.bytes(), |cid, word_space| {
-            self.show_glyph(font, cid, word_space)
+        font.for_each_character(s.bytes(), |cid, word_space, raw| {
+            self.show_glyph(font, cid, word_space, raw)
         })
     }
 
@@ -1076,6 +1097,36 @@ impl Renderer<'_> {
             .checked_add(self.state.character_spacing)?;
         if word_space {
             advance = advance.checked_add(self.state.word_spacing)?;
+        }
+        if self.measure.is_some() {
+            // Measured as a glyph that is not drawn by Unicode
+            // (docs/adr/0077).
+            let scale = Matrix::new([
+                size.checked_mul(self.state.h_scale)?,
+                Fixed::ZERO,
+                Fixed::ZERO,
+                size,
+                Fixed::ZERO,
+                self.state.rise,
+            ]);
+            let text_to_device = scale
+                .concat(&self.text_matrices().position)?
+                .concat(&self.state.ctm)?;
+            let width = font.width(code).checked_mul(type3.matrix().a)?;
+            let point = |(x, y): (Fixed, Fixed)| {
+                (
+                    text_context::sixty_fourths(x),
+                    text_context::sixty_fourths(y),
+                )
+            };
+            self.record_glyph(text_context::Glyph {
+                origin: point(text_to_device.apply(Fixed::ZERO, Fixed::ZERO)?),
+                end: point(text_to_device.apply(width, Fixed::ZERO)?),
+                x_axis: point(text_to_device.apply_vector(Fixed::ONE, Fixed::ZERO)?),
+                y_axis: point(text_to_device.apply_vector(Fixed::ZERO, Fixed::ONE)?),
+                text: None,
+            })?;
+            return self.advance_text(false, advance);
         }
         if self.state.render_mode % 4 != 3
             && let Some(procedure) = type3.procedure(self.doc, code)?
@@ -1130,7 +1181,7 @@ impl Renderer<'_> {
                 std::mem::take(&mut self.fonts),
             )
         });
-        let drawn = procedure.ops.iter().try_for_each(|op| self.dispatch(op));
+        let drawn = self.run_ops(&procedure.ops);
         if let Some((resources, fonts)) = own {
             self.resources = resources;
             self.fonts = fonts;
@@ -1151,7 +1202,15 @@ impl Renderer<'_> {
         drawn
     }
 
-    fn show_glyph(&mut self, font: &Font, cid: u16, word_space: bool) -> Result<()> {
+    fn show_glyph(
+        &mut self,
+        font: &Font,
+        cid: u16,
+        word_space: bool,
+        raw: (usize, u32),
+    ) -> Result<()> {
+        let serial = self.glyph_serial;
+        self.glyph_serial += 1;
         if let Some(type3) = font.type3() {
             return self.show_type3_glyph(font, type3, cid, word_space);
         }
@@ -1184,8 +1243,93 @@ impl Renderer<'_> {
         if word_space {
             advance = advance.checked_add(self.state.word_spacing)?;
         }
-        let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
-        let glyph_to_device = glyph_to_text.concat(&text_to_device)?;
+        let unicode = font.unicode_text(cid, raw)?;
+        if self.measure.is_some() {
+            let origin = text_to_device.apply(Fixed::ZERO, Fixed::ZERO)?;
+            let end = text_to_device.apply(thousandth(font.width(cid))?, Fixed::ZERO)?;
+            let x_axis = text_to_device.apply_vector(Fixed::ONE, Fixed::ZERO)?;
+            let y_axis = text_to_device.apply_vector(Fixed::ZERO, Fixed::ONE)?;
+            let point = |(x, y): (Fixed, Fixed)| {
+                (
+                    text_context::sixty_fourths(x),
+                    text_context::sixty_fourths(y),
+                )
+            };
+            self.record_glyph(text_context::Glyph {
+                origin: point(origin),
+                end: point(end),
+                x_axis: point(x_axis),
+                y_axis: point(y_axis),
+                text: unicode,
+            })?;
+            return self.advance_text(vertical, advance);
+        }
+        match unicode {
+            None => {
+                let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
+                let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
+                self.draw_glyph_outline(
+                    &outline,
+                    extent,
+                    &glyph_to_text,
+                    &text_to_user,
+                    &text_to_device,
+                )?;
+            }
+            Some(text) => {
+                // The plan that the neighbours made, else the text alone
+                // (docs/adr/0077).
+                let plan = self
+                    .glyph_plans
+                    .get(serial)
+                    .cloned()
+                    .flatten()
+                    .filter(|plan| {
+                        plan.text.get(plan.added.0..plan.text.len() - plan.added.1)
+                            == Some(text.as_slice())
+                    })
+                    .unwrap_or_else(|| GlyphPlan::alone(&text));
+                let (pieces, warning) = font.unicode_pieces(&plan)?;
+                #[cfg(test)]
+                let warning_name = warning.clone().unwrap_or_default();
+                if let Some(warning) = warning
+                    && !self.substitutions.iter().any(|(_, w)| *w == warning)
+                {
+                    self.substitutions.push((self.op_number, warning));
+                }
+                for piece in pieces {
+                    let glyph_to_text = piece.matrix.concat(&shift)?;
+                    #[cfg(test)]
+                    drawn::record(
+                        &warning_name,
+                        piece.gid,
+                        glyph_to_text.concat(&text_to_device)?,
+                    );
+                    let (outline, extent) = piece.outline;
+                    self.draw_glyph_outline(
+                        &outline,
+                        extent,
+                        &glyph_to_text,
+                        &text_to_user,
+                        &text_to_device,
+                    )?;
+                }
+            }
+        }
+        self.advance_text(vertical, advance)
+    }
+
+    /// Draws an outline of a glyph under the matrices of the glyph: fills,
+    /// strokes or adds it to the clip by the text rendering mode.
+    fn draw_glyph_outline(
+        &mut self,
+        outline: &[Segment],
+        extent: (u64, u64),
+        glyph_to_text: &Matrix,
+        text_to_user: &Matrix,
+        text_to_device: &Matrix,
+    ) -> Result<()> {
+        let glyph_to_device = glyph_to_text.concat(text_to_device)?;
         let clipping = self.state.render_mode >= 4;
         let base_mode = self.state.render_mode % 4;
         let fill = base_mode == 0 || base_mode == 2;
@@ -1203,7 +1347,6 @@ impl Renderer<'_> {
         } else {
             usize::MAX
         };
-        let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
         let fits = fits_with_extent(&glyph_to_device, extent);
         // Check the controls as well as the flattened points under the
         // stroke's coordinate margin, as for the original mode 2.
@@ -1227,7 +1370,7 @@ impl Renderer<'_> {
                     Ok(p)
                 };
                 trace_outline(
-                    &outline,
+                    outline,
                     &mut path,
                     draw_outline,
                     point,
@@ -1242,13 +1385,13 @@ impl Renderer<'_> {
                 )?;
             }
             if affine {
-                let matrix = glyph_to_text.concat(&text_to_user)?;
+                let matrix = glyph_to_text.concat(text_to_user)?;
                 let bound = scale_bound(&self.state.ctm);
                 let tolerance = (((self.state.path_flatness.raw() as u128) << 32) / bound)
                     .min(i64::MAX as u128) as i64;
                 self.user_path.clear();
                 trace_outline(
-                    &outline,
+                    outline,
                     &mut self.user_path,
                     true,
                     |x, y| {
@@ -1289,7 +1432,7 @@ impl Renderer<'_> {
                     }
                 })?;
             }
-            self.advance_text(vertical, advance)
+            Ok(())
         })();
         self.glyph = path;
         if affine {
@@ -1599,8 +1742,7 @@ impl Renderer<'_> {
             let saved = std::mem::replace(&mut self.resources, resources);
             let fonts = std::mem::take(&mut self.fonts);
             self.form_depth += 1;
-            let drawn =
-                self.within_optional(visible, |r| ops.iter().try_for_each(|op| r.dispatch(op)));
+            let drawn = self.within_optional(visible, |r| r.run_ops(&ops));
             self.form_depth -= 1;
             self.fonts = fonts;
             self.resources = saved;
@@ -2349,6 +2491,9 @@ fn interpret_ops<'c>(
         uncolored: false,
         pattern_base: ctm,
         pattern_depth: 0,
+        measure: None,
+        glyph_plans: Vec::new(),
+        glyph_serial: 0,
     };
     renderer.stack.clear();
     renderer.path.clear();
@@ -2359,7 +2504,7 @@ fn interpret_ops<'c>(
         if page.rendering_box != page.media_box {
             renderer.clip_rectangle(page.rendering_box)?;
         }
-        ops.iter().try_for_each(|op| renderer.dispatch(op))?;
+        renderer.run_ops(ops)?;
         renderer.draw_dynamic_annotations(page, ctm)?;
         renderer.marking.finish(width, height)
     })();
