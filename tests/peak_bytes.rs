@@ -162,6 +162,53 @@ fn png(width: u32, height: u32, z: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A JBIG2 segment (T.88 7.2) of page 1 with no referred-to segments.
+fn jbig2_segment(number: u32, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = number.to_be_bytes().to_vec();
+    out.extend([kind, 0, 1]);
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(data);
+    out
+}
+
+fn jbig2_page(width: u32, height: u32) -> Vec<u8> {
+    let mut data = width.to_be_bytes().to_vec();
+    data.extend(height.to_be_bytes());
+    data.extend([0; 8]);
+    data.extend([0, 0, 0]);
+    jbig2_segment(0, 48, &data)
+}
+
+/// The flags of template 0 and its adaptive pixels.
+const TEMPLATE_0: [u8; 9] = [0, 3, 0xff, 0xfd, 0xff, 0x02, 0xfe, 0xfe, 0xfe];
+
+#[test]
+fn adr0070_i3_jbig2_past_the_limits_stops_before_it_allocates() {
+    let _serial = one_at_a_time();
+    // An immediate generic region of 2^30 pixels on a page of one pixel.
+    let mut region = jbig2_page(1, 1);
+    let mut data = (1u32 << 16).to_be_bytes().to_vec();
+    data.extend((1u32 << 14).to_be_bytes());
+    data.extend([0; 9]);
+    data.extend(TEMPLATE_0);
+    data.extend([0xff, 0xac]);
+    region.extend(jbig2_segment(1, 38, &data));
+    // A symbol dictionary of 2^20 + 1 new symbols.
+    let mut symbols = jbig2_page(1, 1);
+    let mut data = vec![0];
+    data.extend(TEMPLATE_0);
+    data.extend(0u32.to_be_bytes());
+    data.extend((1u32 << 20 | 1).to_be_bytes());
+    symbols.extend(jbig2_segment(1, 0, &data));
+    // A page of 2^27 bytes.
+    let page = jbig2_page(1 << 16, 1 << 14);
+    for stream in [region, symbols, page] {
+        let (error, peak) = peak_of(|| shem::jbig2::decode(&stream, &[], 1 << 26).unwrap_err());
+        assert_eq!(error.to_string(), "JBIG2 data too large");
+        assert!(peak < 1 << 20, "peak {peak}");
+    }
+}
+
 #[test]
 fn a_stream_past_the_limit_allocates_at_most_twice_the_limit() {
     let _serial = one_at_a_time();

@@ -1253,17 +1253,6 @@ impl Renderer<'_> {
                 {
                     return Ok(());
                 }
-                if self.marking.collecting()
-                    && let Some((feature, width, height)) =
-                        picture::image_fallback(self.doc, &stream, &self.resources)?
-                {
-                    let visible = match stream.dict.get(b"OC".as_slice()) {
-                        Some(oc) => self.optional_visible(oc)?,
-                        None => true,
-                    };
-                    return self
-                        .within_optional(visible, |r| r.mark_image(feature, num, width, height));
-                }
                 let (doc, rendering) = (self.doc, self.state.rendering);
                 let load = || picture::load_with(doc, &stream, rendering);
                 let picture = match num {

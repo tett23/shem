@@ -8,11 +8,9 @@ use crate::clip::Clip;
 use crate::content::Op;
 use crate::error::{Error, Result, UnsupportedFeature};
 use crate::fixed::{Fixed, Matrix};
-use crate::picture::Mapping;
 use crate::raster::{Canvas, FillRule, Path, Point, Scratch, signed_area, stroke_into};
 
 const HALF_LINE: i64 = 128;
-const UNIT_SQUARE: [Fixed; 4] = [Fixed::ZERO, Fixed::ZERO, Fixed::ONE, Fixed::ONE];
 
 #[derive(Default)]
 pub(super) enum Marking {
@@ -121,25 +119,6 @@ impl Renderer<'_> {
             return Ok(());
         }
         self.op(&op.operator).map_err(|e| e.at_offset(op.offset))
-    }
-
-    pub(super) fn mark_image(
-        &mut self,
-        feature: UnsupportedFeature,
-        object: Option<u32>,
-        width: usize,
-        height: usize,
-    ) -> Result<()> {
-        let corners = self.quad_of(UNIT_SQUARE)?;
-        let area = if signed_area(&corners) == 0
-            || Mapping::new(&self.state.ctm, width, height, None)?.is_none()
-        {
-            Area::Empty
-        } else {
-            self.visible_region(corners)?
-        };
-        self.record(feature, object, area);
-        Ok(())
     }
 
     pub(super) fn mark_mesh(

@@ -700,4 +700,4 @@ fn fill(bytes: &mut [u8], from: usize, to: usize) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -987,7 +987,7 @@ const MARK_IMAGE: &str = "/Width 8 /Height 8 /ColorSpace /DeviceGray";
 const MARK_MESH: &str = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
                          /BitsPerComponent 8 /BitsPerFlag 2";
 const MARK_DECODE: &str = "/Decode [0 20 0 20 0 1 0 1 0 1]";
-const JBIG2: &str = "/BitsPerComponent 1 /Filter /JBIG2Decode";
+const PLAIN_IMAGE: &str = "/BitsPerComponent 1";
 const RED_PAGE: &str = "1 0 0 rg 0 0 20 20 re f";
 
 fn marker_pdf(pages: &[(&str, &str)], image: &str, mesh: &str) -> Vec<u8> {
@@ -1065,11 +1065,11 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
                 ("", RED_PAGE),
                 (
                     "/CropBox [0 0 20 16] /Rotate 90",
-                    "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh",
+                    "q 12 0 0 12 4 2 cm /Mesh sh Q /Mesh sh",
                 ),
                 ("", "0 0 1 rg 0 0 5 5 re f"),
             ],
-            &format!("{MARK_IMAGE} {JBIG2}"),
+            &format!("{MARK_IMAGE} {PLAIN_IMAGE}"),
             &format!("{MARK_MESH} {MARK_DECODE}"),
         ),
     );
@@ -1085,7 +1085,7 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
     assert_eq!(status, 1, "{stderr}");
     assert!(stdout.is_empty());
     assert!(
-        stderr.contains("page 2:") && stderr.contains("JBIG2Decode"),
+        stderr.contains("page 2:") && stderr.contains("shading"),
         "{stderr}"
     );
     assert!(!strict.exists());
@@ -1107,7 +1107,7 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
     assert_eq!(notices.len(), 2, "{stderr}");
     for (notice, (object, feature)) in notices
         .iter()
-        .zip([(10, "JBIG2Decode"), (11, "ShadingType 4")])
+        .zip([(11, "ShadingType 4"), (11, "ShadingType 4")])
     {
         assert!(notice.contains("page 2:"), "{notice}");
         assert!(notice.contains(&format!("object {object}:")), "{notice}");
@@ -1134,22 +1134,21 @@ fn adr0053_i1_i3_i5_a1_marker_mode_replaces_a_whole_page_and_reports_both_reason
 }
 
 #[test]
-fn adr0053_i2_a1_marks_each_terminal_codec_inside_the_transformed_clip() {
+fn adr0053_i2_a1_marks_a_mesh_box_inside_the_transformed_clip() {
+    // No image codec is marked since JBIG2Decode is decoded (docs/adr/0070);
+    // a mesh box under the same transformation stands for the area.
     let dir = scratch("fallback-images");
-    for (codec, image) in [(
-        "JBIG2Decode",
-        "/BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
-    )] {
+    for (codec, mesh) in [("ShadingType 4", "/BBox [0 0 1 1]")] {
         let input = write_pdf(
             &dir,
             &format!("{codec}.pdf"),
             &marker_pdf(
                 &[(
                     "",
-                    &format!("{RED_PAGE} q 0 5 7 10 re W n 0 12 -12 3 8 4 cm /Image Do Q"),
+                    &format!("{RED_PAGE} q 0 5 7 10 re W n 0 12 -12 3 8 4 cm /Mesh sh Q"),
                 )],
-                &format!("{MARK_IMAGE} {image}"),
                 "",
+                &format!("{MARK_MESH} {MARK_DECODE} {mesh}"),
             ),
         );
         let (canvas, stderr) = marker_page(&input, &dir.join(codec));
@@ -1217,13 +1216,13 @@ fn adr0053_i2_an_empty_shading_box_has_no_marker_or_warning() {
 #[test]
 fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
     let dir = scratch("fallback-fatal");
-    let default_image = format!("{MARK_IMAGE} {JBIG2}");
+    let default_image = format!("{MARK_IMAGE} {PLAIN_IMAGE}");
     let broken_prefix =
         format!("{MARK_IMAGE} /BitsPerComponent 1 /Filter [/FlateDecode /JBIG2Decode]");
     for (name, second, third, image, mesh, needle) in [
         (
             "same-page",
-            "/Image Do /Missing Do",
+            "/Mesh sh /Missing Do",
             "",
             default_image.as_str(),
             MARK_DECODE,
@@ -1231,7 +1230,7 @@ fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
         ),
         (
             "later-page",
-            "/Image Do",
+            "/Mesh sh",
             "1 2 ]",
             default_image.as_str(),
             MARK_DECODE,
@@ -1239,7 +1238,7 @@ fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
         ),
         (
             "required-key",
-            "/Image Do /Mesh sh",
+            "/Mesh sh",
             "",
             default_image.as_str(),
             "",
@@ -1255,7 +1254,7 @@ fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
         ),
         (
             "broken-prefix",
-            "/Image Do",
+            "/Mesh sh /Image Do",
             "",
             broken_prefix.as_str(),
             MARK_DECODE,
@@ -1263,7 +1262,7 @@ fn adr0053_i4_a2_a_fatal_error_after_an_eligible_fallback_prevents_output() {
         ),
         (
             "sample-limit",
-            "/Image Do",
+            "/Mesh sh /Image Do",
             "",
             "/Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
             MARK_DECODE,
@@ -1871,10 +1870,10 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
     let original = marker_pdf(
         &[
             ("", RED_PAGE),
-            ("", "q 12 0 0 12 4 2 cm /Image Do Q /Mesh sh"),
+            ("", "q 12 0 0 12 4 2 cm /Mesh sh Q /Mesh sh"),
             ("", "0 0 1 rg 0 0 5 5 re f"),
         ],
-        &format!("{MARK_IMAGE} {JBIG2}"),
+        &format!("{MARK_IMAGE} {PLAIN_IMAGE}"),
         &format!("{MARK_MESH} {MARK_DECODE}"),
     );
     let input = write_pdf(&dir, "rebuilt.pdf", &without_startxref(&original));
@@ -1904,7 +1903,7 @@ fn adr0062_i7_the_rebuild_warning_comes_before_the_page_warnings() {
         lines[0],
         format!("shem: {input}: warning: rebuilt the cross-reference table")
     );
-    assert!(lines[1].contains("JBIG2Decode"), "{}", lines[1]);
+    assert!(lines[1].contains("ShadingType 4"), "{}", lines[1]);
     assert!(lines[2].contains("ShadingType 4"), "{}", lines[2]);
 }
 

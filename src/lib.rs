@@ -18,6 +18,7 @@ pub mod flate;
 pub mod font;
 pub mod function;
 pub mod image;
+pub mod jbig2;
 pub mod jpeg;
 pub mod jpx;
 pub mod mq;

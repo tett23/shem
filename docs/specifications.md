@@ -45,9 +45,9 @@ shem --help
 
 ### 静的コンテンツの代替表示
 
-`--on-unsupported mark` の対象は、最終フィルタが `JBIG2Decode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
+`--on-unsupported mark` の対象は、`sh` が描く `ShadingType` 4〜7 のストリームである。`JBIG2Decode` の画像は [JBIG2](#jbig2) の規則で復号し、対象にしない（[ADR 0070](adr/0070-jbig2-decoder.md)）。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
 
-代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。画像では CTM で写した単位正方形を使う。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
+代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
 
 ページ直下に `BBox` のない対象メッシュがあり、描画が空になると事前検査で確定できなければ、通常と同じ寸法のページに代替画像だけを出力する。CLI は代替表示の各原因と実際の置き換え範囲を、ページ番号とページ内の出現順で標準エラーに書く。ページ全体を置き換えた場合は、そのページにあるすべての原因をページ全体の代替として報告する。代替表示を含め、選択されたページをすべて出力できれば終了コードは 0 とする（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 
@@ -459,7 +459,7 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 - 読む辞書の項目は、`Width`、`Height`、`BitsPerComponent`、`ColorSpace`、`Filter`、`Decode`、`SMask` である。`Type`、`Subtype`、`Length`、`Intent` は読み飛ばす。`OC` は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、画像を復号して検査し、`Do` で描かない（[ADR 0074](adr/0074-optional-content.md)）。`ImageMask` と `Interpolate` は `false` だけを認める。ほかの項目（`Mask`、`Name` など）と、`ImageMask` か `Interpolate` の `true` は、`unsupported <キー> <値>` のエラーにする。
 - `Width` と `Height` は正の整数とする。`Width × Height × 成分の数` は 2^26 以下とし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。
-- バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。`JPXDecode` も最後の段に置け、辞書は [JPEG 2000](#jpeg-2000) の規則で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
+- バイト列のフィルタと予測子はほかの PDF ストリームと同じ規則で読む。`DCTDecode` は最後の段に置ける。`JPXDecode` も最後の段に置け、辞書は [JPEG 2000](#jpeg-2000) の規則で読む（[ADR 0071](adr/0071-jpx-decoder.md)）。`JBIG2Decode` も最後の段に置け、標本は [JBIG2](#jbig2) の規則で読む（[ADR 0070](adr/0070-jbig2-decoder.md)）。JPEG より前の段はバイト列を復号する（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
 - 色空間は、[色](#色) の節の色空間のどれでもよい（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`Pattern` とほかの色空間は `unsupported ColorSpace <値>` のエラーにする。`Indexed` の表は、[色](#色) の節と同じ規則で読む。`hival` は 0 から 255 とする。
 - `BitsPerComponent` は、JPEG 以外なら 1、2、4、8、16（`Indexed` は 1、2、4、8）、`DCTDecode` なら JPEG の SOF の精度（8 か 12）とする。ほかの値は `unsupported BitsPerComponent <値>` のエラーにする。
 - JPEG 以外の復号済み標本は、行ごとに `ceil(Width × 成分の数 × BitsPerComponent / 8)` バイトを取り、行の端はバイトの境目にそろえる（ISO 32000-1 の 8.9.3）。標本のバイト数は `Height` 行の分と等しくなければならない。
@@ -495,6 +495,19 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 - `BitsPerComponent` と `Decode` は読み飛ばす。`ImageMask` が `true` なら `unsupported ImageMask with JPXDecode` のエラーにする。辞書の `Width`、`Height` が符号の流れの画像と合わなければ `<キー> <辞書の値> of the image does not match the JPEG 2000 image (<符号の値>)` のエラーにする。
 - 画像の幅と高さは 2^16 まで、タイルの数は 2^16 まで、コードブロックの数は区画（precinct）の数と合わせて 2^22 までとし、超えれば `JPEG 2000 image too large` のエラーにする。全ての成分の標本の数は 2^26 以下とし、超えれば標本を作る前に `image larger than 67108864 samples` のエラーにする。
 - 第 2 部以降の拡張（`CAP`、`CPF`、`FF70` から `FF7F` の標記、`COD` の多成分の変換と任意のウェーブレット、第 2 部の形式の値）は `unsupported JPEG 2000 extension` のエラーにする。壊れた符号は `corrupt JPEG 2000 data: <内容>` のエラーにする。
+
+### JBIG2
+
+`JBIG2Decode` の標本は、自前の JBIG2（ITU-T T.88）の復号器で読む（[ADR 0070](adr/0070-jbig2-decoder.md)）。
+計算はすべて整数で行い、算術符号の復号器（MQ-coder）は JPEG 2000 と共有する。
+
+- ストリームは、PDF に埋め込む形（ISO 32000-2 の 7.4.7）として読む。ファイルの頭を持たない、一つのページのセグメントの並びである。`DecodeParms` の `JBIG2Globals` のストリームがあれば、そのフィルタで復号したセグメントを先に読む。`DecodeParms` のほかの項目は `unsupported DecodeParms <キー> of JBIG2Decode` のエラーにする。
+- 読むセグメントは、記号の辞書（0）、文字の領域（4、6、7）、パターンの辞書（16）、ハーフトーンの領域（20、22、23）、一般の領域（36、38、39）、一般の精細化の領域（40、42、43）、ページの情報（48）、ストライプの終わり（50）、表（53）である。記号の辞書と文字の領域は算術符号と Huffman の両方を、一般の領域はテンプレート 0〜3 の算術符号（TPGDON を含む）と MMR を読む。ページの終わり（49）、プロファイル（52）、終わり（51）、拡張（62）は読み飛ばす。ほかの型は `unsupported JBIG2 segment <型>` のエラーにする。領域の色の拡張のフラグは `unsupported JBIG2 colour extension`、一般の領域の `EXTTEMPLATE` は `unsupported JBIG2 extended template` のエラーにする。
+- 中間の領域（4、20、36、40）は、後のセグメントの参照のために取っておく。直接の領域は、ページの画像に重ねる。重ねる演算子は、ページの情報の演算子の上書きのフラグが立っていれば領域の演算子（OR、AND、XOR、XNOR、REPLACE）、立っていなければページの既定の演算子とする。参照する領域の無い一般の精細化の領域は、ページの同じ位置を参照の画像とする。
+- ページの高さが `0xFFFFFFFF` なら、ページはストライプの終わりと領域の下の端まで、既定の画素で伸びる。長さが `0xFFFFFFFF` のセグメントは、直接の一般の領域（38、39）だけを認め、算術符号なら `FFAC`、MMR なら `0000` と領域の行の数が続く所までを長さとする。
+- JBIG2 の画素は 1 が黒である。出力はページの画像の各バイトを反転し、DeviceGray の標本の 0 が黒になるようにする。行はバイトの境目にそろえる。
+- 記号の辞書と文字の領域の記号の数、パターンの数は 2^20 まで、記号一つは 2^24 画素まで、参照をたどるセグメントの鎖の長さは 2^16 までとする。ページのほかの画像（記号、領域、パターン、置いた記号）のバイト数の合計は 2^26 までとする。ページの画像は 2^26 バイトまでとする。これらを超えれば、確保の前に `JBIG2 data too large` のエラーにする。ページの画像が呼び出し側の伸長の上限（画像の標本のバイト数）を超えれば、ほかの段と同じ `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)）。
+- 壊れたデータは `corrupt JBIG2 data: <内容>` のエラーにする。
 
 ### 画像を描く
 

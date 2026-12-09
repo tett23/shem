@@ -5,53 +5,8 @@ use super::*;
 use crate::fixed::Fixed;
 
 mod adr0061;
+mod adr0070;
 mod adr0071;
-
-#[test]
-fn adr0053_i4_image_fallback_checks_prefixes_and_metadata() {
-    use crate::error::UnsupportedFeature::Jbig2;
-    use crate::pdf::parse_object_bytes;
-
-    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n45\n%%EOF\n";
-    let doc = Document::parse(pdf).unwrap();
-    let stream = |metadata: &str, data: &[u8]| {
-        let dict = format!("<< /Subtype /Image /Width 8 /Height 8 {metadata} >>");
-        let Object::Dict(dict) = parse_object_bytes(dict.as_bytes()).unwrap() else {
-            unreachable!()
-        };
-        Stream {
-            dict,
-            data: data.to_vec(),
-        }
-    };
-    let resource = Dict::new();
-    let fallback = |metadata, data| image_fallback(&doc, &stream(metadata, data), &resource);
-    let mono = "/ColorSpace /DeviceGray /BitsPerComponent 1";
-    // JPXDecode is decoded, not marked (docs/adr/0071).
-    assert_eq!(fallback("/Filter /JPXDecode", b"x").unwrap(), None);
-    // CCITTFaxDecode is drawn, not marked (docs/adr/0069).
-    let fax = format!(
-        "{mono} /Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null << /Columns 8 /Rows 8 >>]"
-    );
-    assert_eq!(fallback(&fax, b"ab>").unwrap(), None);
-    let jbig = format!("{mono} /Filter /JBIG2Decode");
-    assert_eq!(fallback(&jbig, b"x").unwrap(), Some((Jbig2, 8, 8)));
-    assert_eq!(
-        fallback("/Filter [/JBIG2Decode /ASCIIHexDecode]", b"x").unwrap(),
-        None
-    );
-    for invalid in [
-        "/Filter /JBIG2Decode /ColorSpace /DeviceGray /BitsPerComponent 8",
-        "/Filter /JBIG2Decode /ImageMask true /Width -1",
-        "/Filter /JBIG2Decode /BitsPerComponent 1 /ColorSpace 99 0 R",
-        "/Filter 99 0 R /ColorSpace /DeviceGray /BitsPerComponent 8",
-        "/Filter /JBIG2Decode /ImageMask true /SMask 99 0 R",
-        "/Filter /JBIG2Decode /ImageMask true /Width 999999999",
-        "/Filter /JBIG2Decode /ImageMask true /DecodeParms << /Columns 4 >>",
-    ] {
-        assert!(fallback(invalid, b"x").is_err(), "{invalid}");
-    }
-}
 
 /// `floor(n × m / d)` by i128 when it fits, for the comparison.
 fn slow(n: i128, m: i128, d: i128) -> (i128, i128) {

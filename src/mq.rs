@@ -10,7 +10,7 @@
 /// The probability estimation table (T.800 Table C.2): `Qe`, the next
 /// index after an MPS and after an LPS, and whether an LPS switches the
 /// sense of the MPS.
-const TABLE: [(u32, u8, u8, bool); 47] = [
+pub(crate) const TABLE: [(u32, u8, u8, bool); 47] = [
     (0x5601, 1, 1, true),
     (0x3401, 2, 6, false),
     (0x1801, 3, 9, false),
