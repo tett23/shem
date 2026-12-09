@@ -1,6 +1,6 @@
 # ADR 0037: マーク付き内容と互換セクションを読む
 
-Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"PDF 2.0 のテキストオブジェクト内の q/Q"}]
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"PDF 2.0 のテキストオブジェクト内の q/Q"},{"part":"OC のマーク付き区間の画素","by":["docs/adr/0074-optional-content.md"],"kind":"replace"}]
 
 ## 文脈
 
