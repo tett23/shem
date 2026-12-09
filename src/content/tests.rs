@@ -110,7 +110,7 @@ fn wrong_operands_are_errors() {
 
 #[test]
 fn unsupported_operators_are_errors() {
-    for op in ["BI", "d0", "d1", "Tk"] {
+    for op in ["d0", "d1", "Tk"] {
         let e = err(&format!("q {op} Q"));
         assert_eq!(e, format!("offset 2: unsupported operator {op}"), "{op}");
     }
@@ -411,7 +411,8 @@ fn adr0037_i3_compatibility_unknown_only() {
     assert!(parse(b"BX BX 1 /X Unknown EX EX 2 w").is_ok());
     assert!(err("1 /X Unknown").contains("unsupported operator Unknown"));
     assert!(err("BX 0 TJ EX").contains("wrong operands of TJ"));
-    assert!(err("BX BI EX").contains("unsupported operator BI"));
+    assert!(err("BX d0 EX").contains("unsupported operator d0"));
+    assert!(err("BX 1 BI EX").contains("wrong operands of BI"));
     assert!(err("BX 1e5 EX").contains("unsupported operator 1e5"));
     assert!(err("BX 1 0 R EX").contains("unsupported operator R"));
     assert!(parse(b"BX 1 /X Unknown 2 w EX").is_ok());
@@ -546,6 +547,7 @@ fn show(ops: &[Op]) -> String {
         EndCompat => "EX".into(),
         ExtGState(n) => format!("gs({})", name(n)),
         RenderingIntent(i) => format!("ri({i:?})"),
+        InlineImage(image) => format!("BI({} bytes)", image.data.len()),
     };
     ops.iter()
         .map(|op| show_op(&op.operator))

@@ -1417,6 +1417,53 @@ pub fn decode(data: &[u8]) -> Result<Image> {
     })
 }
 
+/// The length of the JPEG at the start of `data`, to the end of its EOI
+/// marker: its segments are skipped by their lengths, and the
+/// entropy-coded data after an SOS to the next marker that is not RST
+/// (docs/adr/0068). Nothing is decoded.
+pub fn length(data: &[u8]) -> Result<usize> {
+    if data.get(..2) != Some(&[0xFF, 0xD8]) {
+        return Err(corrupt("no SOI marker"));
+    }
+    let ends = || corrupt("data ends before EOI");
+    let mut pos = 2;
+    loop {
+        while data.get(pos..pos + 2) == Some(&[0xFF, 0xFF]) {
+            pos += 1;
+        }
+        let marker = match data.get(pos..pos + 2) {
+            Some(&[0xFF, m]) if m != 0 => m,
+            Some(_) => return Err(corrupt("a marker was expected")),
+            None => return Err(ends()),
+        };
+        pos += 2;
+        match marker {
+            0xD9 => return Ok(pos),
+            0x01 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let length = match data.get(pos..pos + 2) {
+            Some(&[a, b]) => usize::from(u16::from_be_bytes([a, b])),
+            _ => return Err(ends()),
+        };
+        if length < 2 {
+            return Err(corrupt("marker segment shorter than its length field"));
+        }
+        pos += length;
+        if marker == 0xDA {
+            loop {
+                match (data.get(pos), data.get(pos + 1)) {
+                    (Some(0xFF), Some(0 | 0xD0..=0xD7)) => pos += 2,
+                    (Some(0xFF), Some(0xFF)) => pos += 1,
+                    (Some(0xFF), Some(_)) => break,
+                    (Some(_), _) => pos += 1,
+                    (None, _) => return Err(ends()),
+                }
+            }
+        }
+    }
+}
+
 /// The samples of a lossless frame: each scaled up by its point
 /// transform, within the precision, then the colour transform and the
 /// reduction to 8 bits by `div_round(v × 255, 2^p − 1)` (docs/adr/0068).

@@ -187,23 +187,17 @@ fn adr0068_i2_an_inline_image_with_l_ends_after_l_bytes() {
 #[test]
 fn adr0068_i2_inline_images_of_other_forms_draw_as_their_xobjects() {
     // Gray of 4 bits, Decode inverted, and abbreviated names.
-    let samples = bytes(9, 2 * 3);
+    let samples = bytes(9, 2 * 4);
     let want = xobject(
         "",
         6,
         "/Width 3 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 4 /Decode [1 0]",
-        &samples[..6],
+        &samples,
     );
     let got = render(
         6,
         "",
-        &inline(
-            "",
-            6,
-            "/W 3 /H 4 /CS /G /BPC 4 /D [1 0]",
-            &samples[..6],
-            " EI",
-        ),
+        &inline("", 6, "/W 3 /H 4 /CS /G /BPC 4 /D [1 0]", &samples, " EI"),
         &[],
     );
     assert!(got == want);

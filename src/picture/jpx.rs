@@ -2,7 +2,10 @@
 //! dictionary or of the JP2 header, the palette, and the opacity of
 //! `SMaskInData`.
 
-use super::{Colors, KEYS, Mask, Picture, Space, dimensions, eight_bits, soft_mask, unsupported};
+use super::{
+    Colors, IMAGE, Mask, MaskEntry, Picture, Space, dimensions, eight_bits, image_mask, key_mask,
+    soft_mask, unsupported,
+};
 use crate::color::{Device, Rendering};
 use crate::content::MAX_COMPONENTS;
 use crate::error::{Error, Result};
@@ -22,21 +25,12 @@ pub(super) fn uses_jpx(doc: &Document, dict: &Dict) -> bool {
         .is_some_and(|name| name.as_name() == Some(b"JPXDecode"))
 }
 
-/// Checks the keys of a JPX image: those of [`KEYS`], `SMaskInData`,
-/// `Interpolate` false and `ImageMask` false.
+/// Checks the keys of a JPX image: those of an image (docs/adr/0068).
 fn check_keys(doc: &Document, dict: &Dict) -> Result<()> {
     if doc.get(dict, "ImageMask")? == Some(Object::Bool(true)) {
         return Err(Error::new("unsupported ImageMask with JPXDecode"));
     }
-    dict.iter().try_for_each(|(k, v)| {
-        if KEYS.iter().any(|(key, _)| *key == k.as_slice()) || k == b"SMaskInData" {
-            return Ok(());
-        }
-        if (k == b"ImageMask" || k == b"Interpolate") && *v == Object::Bool(false) {
-            return Ok(());
-        }
-        Err(unsupported(&String::from_utf8_lossy(k), v))
-    })
+    super::check_keys(dict, IMAGE)
 }
 
 /// Reads and decodes a JPX image XObject under a rendering
@@ -163,7 +157,18 @@ pub(super) fn load(doc: &Document, stream: &Stream, rendering: Rendering) -> Res
             height,
             alpha,
         }),
-        None => soft_mask(doc, dict)?,
+        None => match soft_mask(doc, dict)? {
+            Some((mask, _)) => Some(mask),
+            None => match image_mask(doc, dict, n)? {
+                Some(MaskEntry::Stencil(mask)) => Some(mask),
+                Some(MaskEntry::Key(ranges)) => {
+                    Some(key_mask(&ranges, width, height, n, |i, k| {
+                        u32::from(colours[k].samples[i])
+                    }))
+                }
+                None => None,
+            },
+        },
     };
     Ok(Picture::new(width, height, rgb, mask))
 }

@@ -377,11 +377,11 @@ fn the_errors_of_a_form_name_its_object_and_offset() {
         "/X1 Do",
         &[form(
             &format!("/BBox [0 0 100 100] {NO_RESOURCES}"),
-            "0 0 10 10 re f /G000 BI",
+            "0 0 10 10 re f /G000 d0",
         )],
     );
     assert!(
-        e.contains("page 1: object 5: offset 21: unsupported operator BI"),
+        e.contains("page 1: object 5: offset 21: unsupported operator d0"),
         "{e}"
     );
     let e = error(

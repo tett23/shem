@@ -289,6 +289,22 @@ pub fn decode(
     run(data, params, target, height.or(target), limit).map(|(out, _)| out)
 }
 
+/// The bytes of `data` that [`decode`] reads, the last one whole: up to
+/// the end of the block or the last row (docs/adr/0068).
+pub fn decoded_length(
+    data: &[u8],
+    params: &Params,
+    height: Option<usize>,
+    limit: usize,
+) -> Result<usize> {
+    let target = match (params.rows, height) {
+        (0, height) => height,
+        (rows, Some(height)) => Some(rows.min(height)),
+        (rows, None) => Some(rows),
+    };
+    run(data, params, target, height.or(target), limit).map(|(_, length)| length)
+}
+
 /// Decodes `rows` rows of `columns` pixels of T.6 data, the MMR of JBIG2
 /// (T.88 6.2.6): 1 for black, each row on `ceil(columns / 8)` bytes, the
 /// rows after an EOFB white. Returns the rows and the bytes of `data`
