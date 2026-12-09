@@ -248,6 +248,16 @@ fn write_file_with(
 fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let data = std::fs::read(&r.input).map_err(|e| Error::new(e.to_string()))?;
     let doc = Document::parse(&data)?;
+    // The warnings of reading the document go first, and those of the pages
+    // after every page is done; the same warning is written once
+    // (docs/adr/0062).
+    let mut written = std::collections::BTreeSet::new();
+    let mut warn = |warning: &str| {
+        if written.insert(warning.to_string()) {
+            let _ = writeln!(err, "shem: {}: warning: {warning}", r.input);
+        }
+    };
+    doc.warnings().iter().for_each(|warning| warn(warning));
     // The fonts are read once for the check and the rendering of every page
     // (docs/adr/0011), and the pages go to threads (docs/adr/0009, docs/adr/0012).
     // The pages are read first, so that the session can borrow them and keep
@@ -297,9 +307,7 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
             PageError::Render(e) => e,
             PageError::Consume(_, e) => io(e),
         })?;
-    for notice in notices {
-        let _ = writeln!(err, "shem: {}: warning: {notice}", r.input);
-    }
+    notices.iter().for_each(|notice| warn(&notice.to_string()));
     Ok(())
 }
 

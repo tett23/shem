@@ -963,3 +963,65 @@ fn the_check_decodes_the_image_before_anything_is_drawn() {
     let pages = doc.pages().unwrap();
     assert!(super::check_page(&doc, &pages[0], 72).is_err());
 }
+
+/// A 2 × 2 image of `filter` and a `DecodeParms` dictionary that begins
+/// `/K -1 /Columns 2` and goes on with `parms`, which closes it, drawn on
+/// 2 × 2 points, or the error.
+fn fax(filter: &str, parms: &str, data: &[u8]) -> Result<Canvas, String> {
+    render_pdf(
+        &pdf_with_streams(
+            "0 0 2 2",
+            "q 2 0 0 2 0 0 cm /X1 Do Q",
+            &[raw_image(
+                &format!(
+                    "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 {filter} << /K -1 /Columns 2 {parms}"
+                ),
+                data,
+            )],
+        ),
+        72,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Black white / white black in T.6 with an EOFB, worked out by hand:
+/// VL2 VL1 V0, then VR1 V0.
+const G4_2X2: &[u8] = b"\x09\x5c\x00\x40\x04";
+
+#[test]
+fn adr0069_i1_i3_a_g4_image_is_drawn_after_the_filters_before_it() {
+    let chain = "/Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null";
+    let draw = |parms: &str| fax(chain, &format!("{parms} >> ]"), b"095C004004>").unwrap();
+    let c = draw("");
+    assert_eq!(c.pixel(0, 0), [0; 3]);
+    assert_eq!(c.pixel(1, 0), [255; 3]);
+    assert_eq!(c.pixel(0, 1), [255; 3]);
+    assert_eq!(c.pixel(1, 1), [0; 3]);
+    let c = draw("/BlackIs1 true");
+    assert_eq!(c.pixel(0, 0), [255; 3]);
+    assert_eq!(c.pixel(1, 0), [0; 3]);
+    assert_eq!(c.pixel(0, 1), [0; 3]);
+    assert_eq!(c.pixel(1, 1), [255; 3]);
+    // One row of the data and Height 2: the second row is white.
+    let c = draw("/Rows 1");
+    assert_eq!(c.pixel(0, 0), [0; 3]);
+    assert_eq!(c.pixel(1, 1), [255; 3]);
+}
+
+#[test]
+fn adr0069_ccitt_parameters_out_of_range_are_errors() {
+    let filter = "/Filter /CCITTFaxDecode /DecodeParms";
+    assert!(fax(filter, ">>", G4_2X2).is_ok());
+    for parms in [
+        "/Columns 0",
+        "/Columns 65537",
+        "/Rows -1",
+        "/DamagedRowsBeforeError -1",
+        "/EndOfLine 1",
+        "/K 1.5",
+        "/Predictor 2",
+    ] {
+        let e = fax(filter, &format!("{parms} >>"), G4_2X2).unwrap_err();
+        assert!(e.contains("of CCITTFaxDecode"), "{parms}: {e}");
+    }
+}

@@ -20,7 +20,7 @@ These are its goals:
 
 - **Deterministic**: the same input gives the same PNG, byte for byte, on x86-64 and aarch64, on Linux and on macOS. The rendering uses integer arithmetic only.
 - **Strict by default**: unsupported page content and malformed drawing data stop rendering with an error.
-- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG, JPEG 2000) are written in this repository.
+- **Few dependencies**: the parts it needs (Flate, the outlines of CFF and TrueType fonts, PNG, JPEG, CCITT fax, JPEG 2000) are written in this repository.
 
 shem finds changes; it does not show that a rendering is correct.
 A program and its test renderer written by the same hands can share the same misreading of the specification.
@@ -29,7 +29,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) in integer arithmetic.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) in integer arithmetic.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle.
@@ -39,6 +39,7 @@ Type 0 fonts can read one- to four-byte character codes in horizontal or vertica
 Simple fonts with embedded TrueType outlines can use `WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, or an encoding dictionary for horizontal text. For symbolic fonts or fonts without an `Encoding` entry, shem uses the font's Windows Symbol or Macintosh character map.
 Simple Type 1 fonts with embedded Type1C or Type 1 `FontFile` outlines can use the font's built-in encoding, a named PDF encoding, or an encoding dictionary. Type 1 `FontFile` support covers basic outlines, local subroutines, `seac` composites, Flex curves, and hint replacement.
 For PDF 1.6 and later, shem reads TrueType and CFF 1 outlines from OpenType fonts embedded in `FontFile3`. It selects and positions glyphs using the PDF font's existing rules.
+Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -103,6 +104,7 @@ In builds from the current source, `--box crop` renders the PDF's viewing area. 
 Pages are rendered in parallel on every core; `--jobs <N>` sets how many at once, and the output does not depend on it.
 By default, if a selected page has unsupported content, shem writes no file, reports the location on standard error, and exits with 1.
 With `--on-unsupported mark`, shem can mark certain unsupported images and mesh shadings with a light gray box and a thin cross. It prints the locations on standard error. Malformed drawing data still stops rendering before any file is written.
+In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
 `shem --help` describes every option and exit status.
 
 To see where two renderings differ, compare their images:

@@ -182,6 +182,58 @@ fn a_stream_past_the_limit_allocates_at_most_twice_the_limit() {
 }
 
 #[test]
+fn adr0069_i4_ccitt_rows_past_the_limit_allocate_at_most_twice_the_limit() {
+    let _serial = one_at_a_time();
+    let limit: usize = 1 << 26;
+    // Each 1 bit is a white row of 8192 bytes in T.6 (V0): 9600 rows,
+    // past the limit of 8192 rows. Without Rows, the count is not known
+    // before the data ends.
+    let data = vec![0xffu8; 1200];
+    let pdf = |parms: &str| {
+        let mut stream = format!(
+            "<< /Length {} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 65536 {parms} >> >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        stream.extend(&data);
+        stream.extend(b"\nendstream");
+        let objects: [Vec<u8>; 4] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream,
+        ];
+        pdf_of(&objects)
+    };
+    let without_rows = pdf("");
+    let (error, peak) = peak_of(|| {
+        Document::parse(&without_rows)
+            .unwrap()
+            .pages()
+            .unwrap_err()
+            .to_string()
+    });
+    assert!(
+        error.contains("decoded data larger than 67108864 bytes"),
+        "{error}"
+    );
+    assert!(peak <= 2 * limit, "{peak} bytes");
+    // With Rows, the rows past the limit are refused before they are
+    // allocated.
+    let with_rows = pdf("/Rows 9600");
+    let (error, peak) = peak_of(|| {
+        Document::parse(&with_rows)
+            .unwrap()
+            .pages()
+            .unwrap_err()
+            .to_string()
+    });
+    assert!(error.contains("decoded data larger than"), "{error}");
+    assert!(peak < limit / 64, "{peak} bytes");
+}
+
+#[test]
 fn a_png_past_its_size_allocates_at_most_twice_its_size() {
     let _serial = one_at_a_time();
     let (width, height) = (200u32, 200u32);

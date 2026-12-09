@@ -1,11 +1,13 @@
 //! The file structure and the objects of PDF (docs/adr/0002).
 //!
 //! An xref maps the latest revision's objects to file offsets or to members
-//! of object streams (docs/adr/0036).
+//! of object streams (docs/adr/0036). A broken xref is rebuilt by scanning
+//! the file (docs/adr/0062).
 
 pub(crate) mod filter;
 pub mod lexer;
 pub(crate) mod mark;
+mod rebuild;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
 use lexer::{Lexer, Token, parse_object};
-use xref::{Entry, ObjectStream, Xref};
+use xref::{Entry, Failure, ObjectStream, Xref};
 
 pub type Dict = BTreeMap<Vec<u8>, Object>;
 
@@ -153,6 +155,8 @@ pub struct Document {
     trailer: Dict,
     version: (u16, u16),
     object_streams: Mutex<BTreeMap<u32, Arc<ObjectStream>>>,
+    /// The warnings of reading the document (docs/adr/0062).
+    warnings: Vec<String>,
 }
 
 fn unsupported(key: &str, value: &Object) -> Error {
@@ -171,6 +175,30 @@ fn parse_version(version: &[u8]) -> Option<(u16, u16)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// The offset in the value of the last `startxref` in the last 1024 bytes.
+fn startxref(data: &[u8]) -> Option<usize> {
+    let tail_start = data.len().saturating_sub(1024);
+    let at = data[tail_start..]
+        .windows(9)
+        .rposition(|w| w == b"startxref")
+        .map(|p| tail_start + p)?;
+    match Lexer::new(data, at + 9).next_token() {
+        Ok(Some((_, Token::Int(i)))) => usize::try_from(i).ok(),
+        _ => None,
+    }
+}
+
+/// The cross-reference sections and the trailer. A missing or unreadable
+/// `startxref`, a trailer without `Root` and an entry of type 1 that does
+/// not point at its object are [`Failure::Broken`] (docs/adr/0062).
+fn cross_references(data: &[u8]) -> std::result::Result<(Xref, Dict), Failure> {
+    let (xref, trailer) = xref::read(data, startxref(data).ok_or(Failure::Broken)?)?;
+    if !trailer.contains_key(b"Root".as_slice()) || !xref::entries_point_at_objects(data, &xref) {
+        return Err(Failure::Broken);
+    }
+    Ok((xref, trailer))
+}
+
 impl Document {
     pub fn parse(data: &[u8]) -> Result<Document> {
         let header = data
@@ -181,29 +209,22 @@ impl Document {
             .next()
             .and_then(parse_version)
             .ok_or_else(|| Error::new("malformed PDF header version"))?;
-        let tail_start = data.len().saturating_sub(1024);
-        let at = data[tail_start..]
-            .windows(9)
-            .rposition(|w| w == b"startxref")
-            .map(|p| tail_start + p)
-            .ok_or_else(|| Error::new("no startxref"))?;
-        let mut lx = Lexer::new(data, at + 9);
-        let xref_at = match lx.next_token()? {
-            Some((_, Token::Int(i))) => {
-                usize::try_from(i).map_err(|_| Error::new("malformed startxref"))?
-            }
-            _ => return Err(Error::new("malformed startxref").at_offset(at)),
-        };
-        let (xref, trailer) = xref::read(data, xref_at)?;
-        if !trailer.contains_key(b"Root".as_slice()) {
-            return Err(Error::new("trailer has no Root"));
-        }
-        let mut document = Document {
+        let unread = Document {
             data: data.to_vec(),
-            xref,
-            trailer,
+            xref: Xref::new(),
+            trailer: Dict::new(),
             version,
             object_streams: Mutex::new(BTreeMap::new()),
+            warnings: Vec::new(),
+        };
+        let mut document = match cross_references(data) {
+            Ok((xref, trailer)) => Document {
+                xref,
+                trailer,
+                ..unread
+            },
+            Err(Failure::Broken) => rebuild::rebuild(unread)?,
+            Err(Failure::Fatal(error)) => return Err(error),
         };
         if let Some(value) = document.get(&document.catalog()?, "Version")? {
             let catalog_version = value
@@ -218,6 +239,11 @@ impl Document {
     /// The effective PDF version (major, minor) from the header and catalog.
     pub fn version(&self) -> (u16, u16) {
         self.version
+    }
+
+    /// The warnings of reading the document (docs/adr/0062).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The current object `num`, without following the reference it may contain.
@@ -739,3 +765,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod xref_tests;
+
+#[cfg(test)]
+mod rebuild_tests;

@@ -90,6 +90,20 @@ impl EncodingDictionary {
         })
     }
 
+    /// The glyph name of each code of a Type3 font: from `Differences`,
+    /// else from `BaseEncoding`; a Type3 font has no encoding of its own
+    /// to fall back on (docs/adr/0075).
+    pub(super) fn type3_glyph_names(&self) -> [Option<&[u8]>; 256] {
+        std::array::from_fn(|code| {
+            let code = code as u8;
+            self.differences.get(&code).map(Vec::as_slice).or_else(|| {
+                self.base
+                    .map(|base| base.glyph_name(code).as_bytes())
+                    .filter(|name| !name.is_empty())
+            })
+        })
+    }
+
     pub(super) fn named_gids(
         &self,
         builtin: &[u16; 256],

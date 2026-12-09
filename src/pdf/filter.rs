@@ -2,6 +2,7 @@
 
 use super::lexer::is_whitespace;
 use super::{Dict, Document, MAX_STREAM_BYTES, Object, Stream, mark};
+use crate::ccitt;
 use crate::error::{Error, Result, UnsupportedFeature};
 use crate::flate;
 use crate::png::paeth;
@@ -14,6 +15,7 @@ enum Kind {
     RunLength,
     Lzw,
     Flate,
+    Ccitt,
     Dct,
     Jpx,
 }
@@ -26,6 +28,7 @@ impl Kind {
             Self::RunLength => "RunLengthDecode",
             Self::Lzw => "LZWDecode",
             Self::Flate => "FlateDecode",
+            Self::Ccitt => "CCITTFaxDecode",
             Self::Dct => "DCTDecode",
             Self::Jpx => "JPXDecode",
         }
@@ -36,6 +39,8 @@ struct Filter {
     kind: Kind,
     predictor: Predictor,
     early: usize,
+    /// The parameters of `CCITTFaxDecode` and the `Height` of the image.
+    fax: Option<(ccitt::Params, Option<usize>)>,
 }
 
 pub(crate) struct Filters(Vec<Filter>);
@@ -83,6 +88,7 @@ impl Filters {
                     Some(b"RunLengthDecode") => Kind::RunLength,
                     Some(b"LZWDecode") => Kind::Lzw,
                     Some(b"FlateDecode") => Kind::Flate,
+                    Some(b"CCITTFaxDecode") => Kind::Ccitt,
                     Some(b"DCTDecode") if image && i + 1 == names.len() => Kind::Dct,
                     Some(b"JPXDecode") if image && i + 1 == names.len() => Kind::Jpx,
                     _ => return Err(unsupported("Filter", &name)),
@@ -96,6 +102,21 @@ impl Filters {
                 };
 
                 let invalid = || Error::new(format!("unsupported DecodeParms of {}", kind.name()));
+                if kind == Kind::Ccitt {
+                    // The rows follow the Height of an image (docs/adr/0069).
+                    let height = dict
+                        .get(b"Height".as_slice())
+                        .map(&mut resolve)
+                        .transpose()?
+                        .and_then(|h| h.as_int())
+                        .and_then(|h| usize::try_from(h).ok());
+                    return Ok(Filter {
+                        kind,
+                        predictor: Predictor::None,
+                        early: 1,
+                        fax: Some((fax_params(params, &mut resolve)?, height)),
+                    });
+                }
                 let mut get = |key: &[u8], default| {
                     params
                         .get(key)
@@ -146,6 +167,7 @@ impl Filters {
                     kind,
                     predictor,
                     early,
+                    fax: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -202,7 +224,6 @@ pub(crate) fn image_fallback(
         return Ok(None);
     };
     let feature = match mark::value(doc, last)?.as_name() {
-        Some(b"CCITTFaxDecode") => UnsupportedFeature::CcittFax,
         Some(b"JBIG2Decode") => UnsupportedFeature::Jbig2,
         _ => return Ok(None),
     };
@@ -244,29 +265,12 @@ fn fallback_parameters(
     feature: UnsupportedFeature,
     parameters: &Dict,
 ) -> Result<()> {
-    let mut fax_size = [1_728, 0];
     for (key, parameter) in parameters {
         let parameter = mark::value(doc, parameter)?;
         if parameter == Object::Null {
             continue;
         }
         let valid = match (feature, key.as_slice()) {
-            (UnsupportedFeature::CcittFax, b"K") => parameter.as_int().is_some(),
-            (UnsupportedFeature::CcittFax, b"Columns" | b"Rows") => {
-                let minimum = i64::from(key == b"Columns");
-                let Some(value) = parameter.as_int().filter(|v| *v >= minimum) else {
-                    return Err(mark::invalid(&String::from_utf8_lossy(key)));
-                };
-                fax_size[usize::from(key == b"Rows")] = value as u64;
-                true
-            }
-            (UnsupportedFeature::CcittFax, b"DamagedRowsBeforeError") => {
-                parameter.as_int().is_some_and(|value| value >= 0)
-            }
-            (
-                UnsupportedFeature::CcittFax,
-                b"EndOfLine" | b"EncodedByteAlign" | b"EndOfBlock" | b"BlackIs1",
-            ) => matches!(parameter, Object::Bool(_)),
             (UnsupportedFeature::Jbig2, b"JBIG2Globals") => {
                 let Object::Stream(globals) = parameter else {
                     return Err(mark::invalid("JBIG2Globals"));
@@ -281,15 +285,6 @@ fn fallback_parameters(
                 "DecodeParms {}",
                 String::from_utf8_lossy(key)
             )));
-        }
-    }
-    if feature == UnsupportedFeature::CcittFax {
-        let [columns, rows] = fax_size;
-        if columns
-            .checked_mul(rows.max(1))
-            .is_none_or(|samples| samples > MAX_STREAM_BYTES as u64)
-        {
-            return Err(flate::too_large(MAX_STREAM_BYTES));
         }
     }
     Ok(())
@@ -334,6 +329,52 @@ fn unsupported(key: &str, value: &Object) -> Error {
 
 fn positive(value: i64) -> Option<usize> {
     usize::try_from(value).ok().filter(|&n| n != 0)
+}
+
+/// The `DecodeParms` of `CCITTFaxDecode` (docs/adr/0069): integers in
+/// their ranges and booleans, a null as the default.
+fn fax_params(
+    params: &Dict,
+    resolve: &mut impl FnMut(&Object) -> Result<Object>,
+) -> Result<ccitt::Params> {
+    let invalid = |key: &[u8]| {
+        Error::new(format!(
+            "unsupported DecodeParms {} of CCITTFaxDecode",
+            String::from_utf8_lossy(key)
+        ))
+    };
+    params
+        .iter()
+        .try_fold(ccitt::Params::default(), |mut p, (key, value)| {
+            let value = resolve(value)?;
+            if value == Object::Null {
+                return Ok(p);
+            }
+            let int = |range: std::ops::RangeInclusive<i64>| {
+                value
+                    .as_int()
+                    .filter(|v| range.contains(v))
+                    .ok_or_else(|| invalid(key))
+            };
+            let flag = || match value {
+                Object::Bool(b) => Ok(b),
+                _ => Err(invalid(key)),
+            };
+            match key.as_slice() {
+                b"K" => p.k = int(i64::MIN..=i64::MAX)?,
+                b"Columns" => p.columns = int(1..=ccitt::MAX_COLUMNS as i64)? as usize,
+                b"Rows" => p.rows = int(0..=i64::from(i32::MAX))? as usize,
+                b"DamagedRowsBeforeError" => {
+                    p.damaged_rows_before_error = int(0..=i64::from(i32::MAX))? as usize
+                }
+                b"EndOfLine" => p.end_of_line = flag()?,
+                b"EncodedByteAlign" => p.encoded_byte_align = flag()?,
+                b"EndOfBlock" => p.end_of_block = flag()?,
+                b"BlackIs1" => p.black_is_1 = flag()?,
+                _ => return Err(invalid(key)),
+            }
+            Ok(p)
+        })
 }
 
 fn corrupt(what: &str) -> Error {
@@ -529,6 +570,10 @@ impl Filter {
             Kind::RunLength => run_length(data, encoded_limit),
             Kind::Lzw => lzw(data, encoded_limit, self.early),
             Kind::Flate => flate::inflate_zlib(data, encoded_limit),
+            Kind::Ccitt => {
+                let (params, height) = self.fax.unwrap_or_default();
+                ccitt::decode(data, &params, height, encoded_limit)
+            }
             Kind::Dct | Kind::Jpx => {
                 unreachable!("JPEG and JPEG 2000 are decoded by the image reader")
             }

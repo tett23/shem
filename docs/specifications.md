@@ -39,11 +39,12 @@ shem --help
 - 書く前に、描くすべてのページを解釈して検査する（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。既定では範囲の外の入力があれば、ファイルを一つも書かずに終える。
 - 検査と描画は、ページを単位に並列に行う。一つのページは一つのスレッドで描く。ページの番号は小さい順に配り、エラーが出たら新しいページを配らず、実行中のページは最後まで処理する。報告するのは、エラーになったページのうち番号の最も小さいものとする。描画か書き出しのエラーでは、それまでに書いたファイルは残る（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - 標準出力には何も書かない。エラーは標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行で書く。
+- 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)）は、すべてのページの検査と描画を終えた後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - 終了コードは、成功が 0、入力が範囲の外か壊れているか出力に失敗したときが 1、使い方の誤りが 64 とする。
 
 ### 静的コンテンツの代替表示
 
-`--on-unsupported mark` の対象は、最終フィルタが `CCITTFaxDecode`、`JBIG2Decode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
+`--on-unsupported mark` の対象は、最終フィルタが `JBIG2Decode` の画像 XObject と、`sh` が描く `ShadingType` 4〜7 のストリームである。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
 
 代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。画像では CTM で写した単位正方形を使う。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
 
@@ -119,9 +120,31 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 - 先頭は `%PDF-` で始まる。末尾の 1024 バイトにある `startxref` から、古典的な xref の表か xref ストリームを読む。混在形式では同じ更新の表を先に使い、その表にない項目を `XRefStm` のストリームで補う（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
 - PDF の有効な版は、ヘッダーの版番号とカタログの `Version` の大きいほうとする。カタログに指定がなければ、ヘッダーの版を使う。版の各成分は符号なし 16 ビット整数で、不正な版番号はエラーにする。`Document::version()` はこの版を整数の組で返す（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
-- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。参照位置の不整合、循環、`Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。
+- `Prev` で増分更新を新しい順にたどる。各番号は最も新しい項目で解決し、表にない番号、空き番号、世代の異なる参照は `null` とする。型 2 の参照は、`ObjStm` の番号と索引を照合して解決する。循環と `Encrypt` はエラーにする（[ADR 0036](adr/0036-read-pdf-cross-reference-streams-and-updates.md)）。文書を読む時点で見つかる参照位置の不整合は、エラーにせず、[相互参照の表の再構築](#相互参照の表の再構築)で表を作りなおす。描画の途中で見つかる参照位置の不整合はエラーにする（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - オブジェクトは使うときに読む。ストリームの `Length` は直接の整数か、整数への間接参照とする。
+
+#### 相互参照の表の再構築
+
+文書を読む時点（`Document::parse`）で次のどれかに当たれば、ファイルを走査して相互参照の表を作りなおす（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。正しい PDF では、ファイルを走査しない。
+
+- `startxref` が無いか、その値が読めない。
+- `startxref` か `Prev` の位置が、`xref` の表も xref ストリーム（`<番号> <世代> obj` の後の `/Type /XRef` の辞書と `stream`）も指さない。
+- trailer に `Root` が無い。
+- 型 1 の項目の位置が、その項目の番号と世代の `<番号> <世代> obj` のトークンの並びを指さない。各項目の位置のトークンを三つだけ読む。
+
+これらのほかの誤り（表の行の形の誤り、`XRefStm` の位置の誤り、循環、`Encrypt` など）は、今のとおりエラーにする。
+
+- ファイルの先頭から末尾まで一度だけ走査し、トークンの頭にある `<番号> <世代> obj` をオブジェクトの位置として集める。文字列とストリームの中身は字句の解析で読み飛ばす。ストリームの長さは、`Length` が直接の整数でファイルの中に収まればそれを使い、そうでなければ次の `endstream` までとする。走査の中では参照を引かない。
+- 同じ番号が二つ以上あれば、位置がファイルの後ろにあるものを使う。
+- 走査で集めた `/Type /ObjStm` のストリームを伸長し、中のオブジェクトを型 2 の項目にする。型 2 の項目の位置は、その ObjStm の位置とみなして、上の規則に入れる。伸長が上限を超えるか壊れている ObjStm は飛ばす。
+- trailer は、`trailer` の辞書と `/Type /XRef` のストリームの辞書のうち、ファイルの後ろから探して最初に `Root` を持つものとする。どれも無ければ、`/Type /Catalog` の辞書を持つ、位置が最も後ろのオブジェクトを `Root` とする。それも無ければ `no catalog in a rebuilt cross-reference table` のエラーにする。
+- 走査で集めた項目と ObjStm の中の項目は、合わせて 2^22 個までとし、超えると `more than 4194304 xref entries` のエラーにする。
+- 再構築した文書は、警告 `rebuilt the cross-reference table` を持つ。`Document::warnings()` は文書を読む時点の警告を返す。CLI は[コマンド](#コマンド)の形で書き、wasm は警告を返さない。描いた画像のバイト列は、警告の有無によらない。
 - バイト列のフィルタは `ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`、`FlateDecode` を扱う。フィルタの配列は先頭から適用し、`DecodeParms` の辞書を該当する段に渡す。LZW の `EarlyChange` と、Flate および LZW の TIFF・PNG 予測子を扱う。Flate の Adler-32 の不一致、外部ストリーム、壊れたデータや未対応の引数はエラーにする（[ADR 0035](adr/0035-decode-pdf-filter-chains.md)）。
+- `CCITTFaxDecode` も、フィルタの配列のどの段にも置ける。`DecodeParms` の `K` が負なら T.6（G4）、0 なら T.4 の一次元の符号（MH）、正なら T.4 の二次元の符号（MR）として読む。読む項目は `K`（既定 0）、`Columns`（既定 1728、1 以上 2^16 以下）、`Rows`（既定 0、0 以上）、`EndOfLine`（既定 false）、`EncodedByteAlign`（既定 false）、`EndOfBlock`（既定 true）、`BlackIs1`（既定 false）、`DamagedRowsBeforeError`（既定 0、0 以上）で、`null` は既定の値とする。範囲の外の値、型の違う値、ほかの項目は `unsupported DecodeParms <キー> of CCITTFaxDecode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `CCITTFaxDecode` の出力は、一行を `ceil(Columns / 8)` バイトとし、行の端の余りのビットを白にする。`BlackIs1` が false なら 0 が黒、true なら 1 が黒である。ストリームの辞書に `Height` があるとき（画像）は、出力を `Height` 行とし、データから読む行を、`Rows` が正なら `Rows` と `Height` の小さいほう、0 なら `Height` までとする。`Height` がなければ、`Rows` が正なら `Rows` 行を、0 ならデータの終わりまでの行を出す。データの終わり、EOFB、RTC（続けて二つの EOL）で読むのをやめ、足りない行は白で埋める。`EndOfBlock` が false でも、EOFB と RTC では止まる（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `EndOfLine` が true で `K` が 0 以上のとき、`CCITTFaxDecode` の壊れた行は、次の EOL まで読み飛ばして前の行（一行目なら白の行）の写しにする。写した行の数の合計が `DamagedRowsBeforeError` を超えるか、この条件に当たらない壊れた行は、`corrupt CCITT data at row <行>` のエラーにする。行の番号は 1 から数える。T.4 の非圧縮のモードは `unsupported CCITT uncompressed mode` のエラーにする（[ADR 0069](adr/0069-ccittfax-decoder.md)）。
+- `CCITTFaxDecode` の出力のバイト数も、ほかの段と同じ伸長の上限に数える。行の数が先に決まるときは確保の前に、決まらないときは一行ごとに上限と比べ、超えれば `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)、[ADR 0069](adr/0069-ccittfax-decoder.md)）。
 - ページの木をたどり、`Resources`、`MediaBox`、`CropBox`、`Rotate` を継承する。木の循環はエラーにする。`Contents` の配列は、ストリームの間に空白を一つ挟んでつなぐ。`Annots` の扱いは[動的な注釈](#動的な注釈)で定める。
 - `Rotate` は 90 の整数倍を時計回りの角度として 0、90、180、270 に正規化し、省略時は 0 とする。`UserUnit` はページ自身の正の数とし、省略時は 1 とする（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 - `crop` で `CropBox` がなければ `MediaBox` を使う。`bleed`、`trim`、`art` はそれぞれページ自身の `BleedBox`、`TrimBox`、`ArtBox` を使い、省略時は `crop` と同じ範囲を使う。選択した矩形を `MediaBox` と交差させ、面積が 0 ならエラーにする。選択と既定値を求めるために読んだ矩形だけを検査する（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
@@ -130,6 +153,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 
 解釈する演算子は `q Q cm w J j M d i gs ri m l c v y h re f F f* S s B B* b b* n W W* g G rg RG k K cs CS sc SC scn BT ET Tf Tz Tc Tw TL Ts Tm Td TD T* Tr Tj TJ ' " Do sh BMC BDC EMC MP DP BX EX` である。
 その他の演算子は `unsupported operator <演算子>` のエラーにする。`BX` と `EX` に囲まれた未知の演算子の扱いは後述する。
+`d0` と `d1` は、Type3 のフォントのグリフの手続きの最初の演算子としてだけ解釈し、ページと Form の内容では `unsupported operator d0` のようにエラーにする（[Type3 フォント](#type3-フォント)、[ADR 0075](adr/0075-type3-fonts.md)）。
 `J`、`d`、`l`、`S` は、Golem が角丸の囲みの枠を線で描くために読む（[ADR 0025](adr/0025-strokes-of-paths-with-round-caps-and-dashes.md)）。
 `j`、`M`、`2 J`、`f*`、`B`、`B*`、`n`、`W`、`W*`、`CS`、`sc`、`SC` は、Golem の図版の Form が書くために読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
@@ -171,7 +195,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR
 - 一つのページで置く Form は、入れ子の中のものも数えて 4,096 回までとし、超えれば `more than 4096 forms in a page` のエラーにする。一つのページで解釈する Form の内容は合計 2^26 バイトまでとし、超えれば `form contents larger than 67108864 bytes in a page` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
 - `q` の入れ子は、ページと Form を通して（Form の `Do` の `q` を含めて）64 段までとし、超えれば `q nested deeper than 64` のエラーにする。同時に残る切り抜きは 16 個までとし、超えれば `clips nested deeper than 16` のエラーにする。`W`、`W*`、Form の `BBox`、ページボックスの初期クリップ、`ET` で適用した文字のクリップを含み、覆いを作らない検査でも数える（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)、[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)、[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - 一つの JPEG の走査は 256 個までとし、超えれば `JPEG with more than 256 scans` のエラーにする（[ADR 0030](adr/0030-limits-on-forms-clips-and-jpeg-scans.md)）。
-- Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
+- Form の入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form で `forms nested deeper than 8` のエラーにする（[ADR 0027](adr/0027-images-and-figures.md)）。Type3 のグリフの手続きの中で Type3 のフォントを使う入れ子は 8 段までとし、9 段目のグリフで `Type3 fonts nested too deeply` のエラーにする（[ADR 0075](adr/0075-type3-fonts.md)）。一つの画像の標本は `Width × Height × 成分の数` が 2^26 までとし、超えれば標本を読む前に `image larger than 67108864 samples` のエラーにする。画像の標本の伸長は、標本の大きさで打ち切る。
 - 一つの文書で読む xref の項目は、すべての節を合計して 2^22（4,194,304）個までとする。
   古典的な xref の表、xref ストリーム、混在形式の `XRefStm` のストリーム、`Prev` をたどった先の節を合計に含める。
   項目を表に入れる前に数え、超えれば `more than 4194304 xref entries` のエラーにする（[ADR 0057](adr/0057-bound-work-on-color-spaces-widths-xref-and-font-programs.md)）。
@@ -244,7 +268,7 @@ CTM が特異なら資源を検査して描画を省く。
 
 ## 文字
 
-フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントを扱う。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
+フォントは、一つの CIDFont を持つ Type 0 フォントと、TrueType、Type1C または `FontFile` の Type 1 を埋め込んだ単純フォントと、グリフを内容の手続きで描く Type3 フォント（[Type3 フォント](#type3-フォント)）を扱う。ほかの `Subtype` は `unsupported font Subtype <値>` のエラーにする。アウトラインは自前で読み、ヒンティングはしない（[ADR 0004](adr/0004-glyph-outlines-cid-mapping-and-vertical-writing.md)、[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)、[ADR 0050](adr/0050-render-embedded-type1c-fonts.md)、[ADR 0051](adr/0051-render-embedded-type1-fontfiles.md)）。
 
 埋め込みフォントのストリーム（`FontFile`、`FontFile2`、`FontFile3`）は、フォントの記述子の中のストリームへの参照ごとに、フォントのキャッシュの中で、プログラムの種類（TrueType、CFF、Type1C、Type 1）ごとに、多くとも一度伸長して読む。
 同じストリームを参照するフォントは、そこから読んだ表を共有する。
@@ -270,7 +294,7 @@ CFF、Type1C、Type 1 の表は、要るものを写して持ち、伸長した�
 - `BT` はテキスト行列と行頭の行列を初期化し、`Tm` は両方を置き換える。`Td` は行頭から移動して両方を更新する。`TD` は第 2 被演算子の符号を反転した値を行送りに設定してから同じ移動をする。`T*` は行送りの符号を反転した値だけ、行頭から y 方向に移動する。現在位置を進める字送りは行頭を変えない（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 - `Tc`、`Tw`、`TL`、`Ts` はそれぞれ字間、単語間、行送り、浮かし量を設定する。初期値は 0 で、グラフィックス状態に含める。`Tc` は横書きと縦書きの字送りに加える。`Ts` は描画位置にだけ加える。`Tw` は変換前の文字コードが 1 バイトで値 32 の場合にだけ字送りに加える。横書きでは字間と単語間を足してから `Tz` の倍率を掛ける（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)、[ADR 0044](adr/0044-read-embedded-cid-cmaps.md)）。
 - `TJ` は文字列と数を順に処理する。文字列は `Tj` と同様に表示し、数はフォントサイズの千分の一単位で、横書きでは `Tz` の倍率も掛けて x から、縦書きでは y から引く。`'` は改行して表示する。`"` は `Tw` と `Tc` を設定してから同じ処理をする（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
-- `Tr` 0、1、2、3 はそれぞれ塗り、線、塗りと線、非表示とする。4〜7 は同じ処理に加えて輪郭をクリップに使う。描画モードによらず字送りは同じである。`ET` の前に `Tr` または `Q` で 4〜7 から 0〜3 に変えるとエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
+- `Tr` 0、1、2、3 はそれぞれ塗り、線、塗りと線、非表示とする。4〜7 は同じ処理に加えて輪郭をクリップに使う。描画モードによらず字送りは同じである。`ET` の前に `Tr` または `Q` で 4〜7 から 0〜3 に変えるとエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。Type3 フォントのグリフはクリップに足さない（[Type3 フォント](#type3-フォント)）。
 
 ### 埋め込み CMap
 
@@ -362,6 +386,35 @@ OpenType の CFF 1 は `CFF ` テーブルの範囲内で読み取る。
 
 必須テーブルが欠けている場合や復号済みストリームの外を参照する場合、CFF2、フォントコレクション、`fvar` のある可変フォントでは事前検査でエラーを返す。
 事前検査でフォントのエラーが出た場合は、`--on-unsupported mark` を指定しても画像は出力しない（[ADR 0055](adr/0055-render-embedded-opentype-fonts.md)）。
+
+### Type3 フォント
+
+`/Subtype /Type3` のフォントは、各グリフを `CharProcs` の内容のストリーム（グリフの手続き）で描く（[ADR 0075](adr/0075-type3-fonts.md)）。
+フォントの辞書からは、`FontMatrix`（六つの数）、`FontBBox`（四つの数の矩形）、`CharProcs`、`Encoding`、`FirstChar`、`LastChar`、`Widths`、`Resources` を読む。
+`Encoding` は `Differences` を持つエンコーディング辞書でなければならず、ほかは `a Type3 font without an Encoding with Differences` のエラーにする。
+文字のコードは 1 バイトとし、`Differences`、無ければ `BaseEncoding` でグリフの名前にして、`CharProcs` から手続きを引く。
+名前が無いコードと、名前が `CharProcs` に無いコードは、何も描かずに送りだけを進める。
+
+字送りは、`Widths`（範囲の外は `FontDescriptor` の `MissingWidth`、無ければ 0）に `FontMatrix` の第 1 成分を掛け、文字の大きさを掛けたものとし、手続きの `d0` と `d1` の `wx` は使わない。
+`Tc`、`Tw`、`Tz` は、ほかの単純フォントと同じく字送りに加えて掛ける。
+
+グリフを描くときは、`q` をして、CTM を `FontMatrix × [Tfs·Th 0 0 Tfs 0 Ts] × Tm × CTM` にし、手続きを実行して `Q` をする。
+手続きの中で `q` と `Q` が釣り合わなければ `unbalanced q in a Type3 glyph` のエラーにする。
+手続きは、文字のオブジェクトの外（ページの直下と同じ位置）の内容として解析する。
+そのため、手続きの中ではパスの演算子と `Do` を使え、`BT` から `ET` は手続きの中の別の文字のオブジェクトになる。
+手続きの演算子は、フォントのキャッシュにグリフの名前ごとに一度だけ解析して持ち、画素は描くたびに求める。
+
+手続きの最初の演算子は `d0 wx wy` か `d1 wx wy llx lly urx ury` でなければならず、どちらでもなければ `Type3 glyph without d0 or d1` のエラーにする。
+`d0` のグリフは、手続きの中の色の演算子を使う。
+`d1` のグリフは、手続きの中の色の演算子（`g G rg RG k K cs CS sc SC scn`）を読み飛ばし、今の塗りの色と線の色で描く。`d1` のグリフの手続きの中で `Do` で置く画像は、`ImageMask true` のもの（ステンシルマスク）だけをほかの内容と同じ経路に渡し、ほかは読み飛ばす。ステンシルマスクは、[画像の XObject](#画像の-xobject)の規則で `ImageMask` の `true` のエラーになる。
+`d1` の `llx lly urx ury` でグリフを切り抜くことはしない。
+
+手続きは、フォントの `Resources` があればそれを、無ければフォントを使う内容（ページか Form）の資源を使う。
+手続きの中で Type3 フォントを使う入れ子は 8 段までとし、9 段目で `Type3 fonts nested too deeply` のエラーにする。
+
+`Tr` が 0、1、2、4、5、6 なら手続きを実行し、3 と 7 なら実行しない。
+クリップに足す描き方（4〜7）でも、Type3 のグリフはクリップに足さない。
+そのため、Type3 フォントだけで文字のクリップを作る文字のオブジェクトは、クリップを掛けない。ほかのフォントと混ぜれば、クリップはほかのフォントのグリフだけになる。
 
 ## 画像と図版
 
