@@ -109,8 +109,8 @@ fn what_is_still_an_error() {
     // docs/adr/0065 reads the default spaces, scn of every space, Indexed
     // in the content, other alternate spaces and every type of function.
     assert!(
-        error_of("/ColorSpace << /C [/Pattern] >>", "/C cs")
-            .contains("unsupported ColorSpace Pattern")
+        error_of("/ColorSpace << /C [/Pattern] >>", "/C cs 1 sc")
+            .contains("sc without a pattern in a Pattern color space")
     );
     assert!(
         error_of(

@@ -44,7 +44,6 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 - **追加のフォント資源**：埋め込まない `Symbol` と `ZapfDingbats` の代替（[ADR 0078](adr/0078-substitute-system-fonts.md)）と、Adobe の文字集合でない埋め込まない CIDFont の代替（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）を扱う。
 - 内容のストリーム：インライン画像
 - Type 3 フォント：`d1` のグリフの手続きの中のステンシルマスクを、塗りの色で描く（ステンシルマスクの実装の後）。
-- 色：パターン、Golem の出力以外のシェーディング
 - 透明：透明のグループ、ソフトマスク、ブレンドのモード、`ExtGState` の透明の項目
 - 画像：`JPXDecode` の復号、JPEG の算術符号とロスレスと階層の符号化
 

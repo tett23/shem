@@ -1,4 +1,8 @@
 //! Planning and replaying static substitutions (ADR 0053).
+//!
+//! No content is marked now (docs/adr/0072): the planning that records a
+//! substitution runs in the tests only, which mark meshes.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt;
 use std::iter::Peekable;

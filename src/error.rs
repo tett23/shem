@@ -18,9 +18,12 @@ struct Place {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Static drawing features that an ADR 0053 preflight can mark.
+/// Static drawing features that an ADR 0053 preflight can mark. No
+/// feature is marked now (docs/adr/0072); the tests mark meshes to try the
+/// substitutions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnsupportedFeature {
+    #[cfg_attr(not(test), expect(dead_code))]
     Mesh(i64),
 }
 

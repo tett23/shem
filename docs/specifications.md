@@ -45,11 +45,11 @@ shem --help
 
 ### 静的コンテンツの代替表示
 
-`--on-unsupported mark` の対象は、`sh` が描く `ShadingType` 4〜7 のストリームである。`JBIG2Decode` の画像は [JBIG2](#jbig2) の規則で復号し、対象にしない（[ADR 0070](adr/0070-jbig2-decoder.md)）。必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
+`--on-unsupported mark` は受け付けるが、今は対象が無く、出力と標準エラーは付けないときと同じになる。`ShadingType` 4〜7 のメッシュは[シェーディング](#シェーディング)の規則で描き（[ADR 0072](adr/0072-shadings-and-patterns.md)）、`JBIG2Decode` の画像は [JBIG2](#jbig2) の規則で復号する（[ADR 0070](adr/0070-jbig2-decoder.md)）。以下は、対象があるときの代替表示の規則である。対象の必須の辞書項目、参照、先行する復号段、描画位置と上限を事前に検査し、残りの描画も検査する。事前検査が失敗した場合は画像を一枚も出力しない。
 
-代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。メッシュではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
+代替表示は不透明な RGB (224, 224, 224) の領域に、RGB (96, 96, 96) の対角線を幅 1 画素、線端 butt で描く。シェーディングの対象ではシェーディング自身の `BBox`、省略時に Form の中なら最も内側の Form の `BBox` を使う。描画単位の代替表示は元の描画順で現在のクリップとページの内側に描く。描画領域が空なら代替表示を省く。
 
-ページ直下に `BBox` のない対象メッシュがあり、描画が空になると事前検査で確定できなければ、通常と同じ寸法のページに代替画像だけを出力する。CLI は代替表示の各原因と実際の置き換え範囲を、ページ番号とページ内の出現順で標準エラーに書く。ページ全体を置き換えた場合は、そのページにあるすべての原因をページ全体の代替として報告する。代替表示を含め、選択されたページをすべて出力できれば終了コードは 0 とする（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
+ページ直下に `BBox` のない対象があり、描画が空になると事前検査で確定できなければ、通常と同じ寸法のページに代替画像だけを出力する。CLI は代替表示の各原因と実際の置き換え範囲を、ページ番号とページ内の出現順で標準エラーに書く。ページ全体を置き換えた場合は、そのページにあるすべての原因をページ全体の代替として報告する。代替表示を含め、選択されたページをすべて出力できれば終了コードは 0 とする（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 
 ### PNG と PPM
 
@@ -179,7 +179,7 @@ trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンド�
 - `J` は整数 1 で、0（butt）、1（round）、2（square）を認め、ほかの整数は `malformed J <値>` のエラーにする。
 - `j` は整数 1 で、0（miter）、1（round）、2（bevel）を認め、ほかの整数は `malformed j <値>` のエラーにする。`M` は数 1 で、1 未満は `malformed M` のエラーにする。初期値は `0 j` と `10 M` である。
 - `d` は配列 1 と数 1 で、配列の要素は 0 以上の数、位相は 0 以上の数とする。負の数と数でない要素は `wrong operands of d`、空でない配列の要素がすべて 0 なら `malformed d` のエラーにする。空の配列は実線を表す。
-- `sc` と `SC` は 1 個から 4 個の数を、`scn` と `SCN` は 1 個から 32 個の数を取る（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`CS` は名前 1 を取る。
+- `sc` と `SC` は 1 個から 4 個の数を、`scn` と `SCN` は 1 個から 32 個の数を取る（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。`scn` と `SCN` は、最後の被演算子にパターンの名前も取り、その前に 0 個から 32 個の数を置ける（[ADR 0072](adr/0072-shadings-and-patterns.md)）。`CS` は名前 1 を取る。
 - `q/Q`、`BT/ET`、`BMC/EMC` または `BDC/EMC`、`BX/EX` は、最後に開いた対を先に閉じる。マークの属性の型を検査し、マーク付き区間と `MP` および `DP` の点は画素を変えない。ただし、タグが `OC` で属性が名前の `BDC` の区間は、[オプショナルコンテンツ](#オプショナルコンテンツ)として、見えなければ塗らない（[ADR 0074](adr/0074-optional-content.md)）。開いた `BX` の内側では未知の演算子だけを被演算子ごと捨てる。既知の未対応演算子と壊れた入力はエラーにする（[ADR 0037](adr/0037-read-marked-content-and-compatibility-sections.md)）。
 - テキストオブジェクトの中では `cm Do sh BT` とパスの演算子を、パスの途中では `m l c v y h re W W*` とパスを終える演算子 `f F f* S s B B* b b* n` 以外を、エラーにする。`l`、`c`、`v`、`y`、`h`、`W`、`W*` は現在点を要る。`i` は `w` と同じ場所に置ける（[ADR 0038](adr/0038-draw-pdf-path-aliases-and-device-colors.md)）。
 - テキストオブジェクトの中の `q` と `Q` は、有効な版が PDF 2.0 以降のときに使える。両方のテキスト行列をグラフィックス状態とともに保存し、同じテキストオブジェクトの中で復元する（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
@@ -268,21 +268,43 @@ Form の `BBox` は、`Do` の中だけ、切り抜きを狭める（[画像と�
 切り抜きの計算は、画素を描かない検査では省く。
 同時に残る切り抜きの数は、描画前に検査する。文字のクリップは、一つのテキストオブジェクトにつき平坦化後の点を 2^20 個までとする。超えると `text clip exceeds the outline point limit` のエラーになる（[ADR 0040](adr/0040-position-text-and-render-its-outlines.md)）。
 
-## グラデーション
+## シェーディング
 
-`sh` は、Golem が書く線形と同心円のシェーディングを描く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。
-線形は異なる二点を結ぶ軸を持つ `ShadingType 2` である。
-同心円は内半径が 0 で外半径が正の `ShadingType 3` である。
-どちらも、`Domain` の省略または `[0 1]` と、両端の色を延ばす `Extend [true true]` を扱う。
-色空間は DeviceRGB、`ICCBased` の RGB、DeviceCMYK で、[色](#色) の変換を使う。`ICCBased` の RGB は、`sh` の時点のレンダリングインテントと黒点の補正で、画素ごとにプロファイルで変換する（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。
+`sh` は、`ShadingType` 1〜7 のシェーディングを描く（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)、[ADR 0072](adr/0072-shadings-and-patterns.md)）。
+色空間は、`Pattern` のほかの[色](#色)の色空間のどれでもよい。`Pattern` は `unsupported shading ColorSpace Pattern` のエラーにする。
+`ICCBased` の色空間は、`sh` の時点のレンダリングインテントと黒点の補正で、画素ごとにプロファイルで変換する（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)）。
+`Function` があれば、位置の値を[関数](#関数)に通して色空間の成分にする。
+`BBox` は、シェーディングを置く空間のクリップとして掛ける。`Background` は[シェーディングのパターン](#パターン)でだけ使い、`sh` では使わない。`AntiAlias` は読み、使わない。
+`ShadingType` 8 以上は `unsupported ShadingType <値>` のエラーにする。
 
-画素の中心を CTM の逆で利用者の空間に写し、軸上の位置または中心からの距離を 0 から 1 の割合にする。
-範囲の外は最寄りの端の色とする。
-色は `FunctionType 2` で補間するか、`FunctionType 3` の区間を選んでから補間する。`N` が 1 でなければ、割合を `N` の冪にしてから補間する（[ADR 0065](adr/0065-color-spaces-and-pdf-functions.md)）。
-区間の境界では後ろの区間を選ぶ。
-補間は小数部が 32 ビットの固定小数点で行う。
+各画素は、中心を CTM の逆で利用者の空間に写して色を決め、クリップの覆いで重ねる。
+型ごとの位置の決め方は次のとおりである。
+
+- 型 1 は、`Matrix` の逆で中心を `Domain` の空間に写し、二つの入力の関数の値を色にする。`Domain` の外は描かない。
+- 型 2 は、軸への射影を、型 3 は二つの円の補間の `s` を、`Domain` の `t` にする。`Extend` の偽の側で範囲の外になる画素は描かない。型 3 で二つの円を満たす `s` が二つあれば、ISO 32000-2 8.7.4.5.4 の規則で大きいほうを選び、半径が負になる `s` は使わない。`s` は、シェーディングごとに数の桁をそろえてから、二次方程式を i128 の整数で解いて求める。
+- 型 4〜7 のメッシュは、三角形とパッチを画素の中心で評価する。ストリームの後の三角形とパッチを上に描く。
+  - 型 4 と 5 は、三角形の重心の座標で色の値を補間する。三角形の辺の上の中心は、辺の向きで一方の三角形にだけ属させる。型 4 は頂点ごとにバイトの境界にそろえて読み、型 5 は `VerticesPerRow` の格子の各四角を二つの三角形にする。
+  - 型 6 と 7 は、パッチを `2^d × 2^d` の四角に分け、四角を二つの三角形にして、四隅の色の値を双一次で補間する。`d` は、制御点の装置の空間での境界の箱の長いほうの辺を `e` 画素として、`ceil(log2(4e))` と 8 の小さいほう（0 以上）である。型 6 の内側の制御点は ISO 32000-2 の式で求める。
+  - 頂点とパッチの数は合わせて 2^20 までとし、超えれば `shading too complex` のエラーにする。ストリームの最後に読み切れない頂点とパッチがあれば捨てる。フラグが範囲の外か、前の三角形やパッチが無いのに続きのフラグがあれば、`malformed mesh shading: <内容>` のエラーにする。
+
+色は、型 2 と 3 で、`Domain` が `[0 1]` で関数が `FunctionType 2` か、`FunctionType 2` を区間に持つ `FunctionType 3` なら、割合を 32 ビットの小数部の固定小数点で区間の中で補間する。区間の境界では後ろの区間を選ぶ（[ADR 0033](adr/0033-draw-golem-gradient-shadings.md)）。ほかの関数は、`t` で関数を評価する。
 CTM が特異なら資源を検査して描画を省く。
-既定では、範囲の外または壊れたシェーディングは事前検査でエラーにする。対象となるメッシュにはオプションで[代替表示](#静的コンテンツの代替表示)を使える。
+範囲の外または壊れたシェーディングは事前検査でエラーにする。
+
+## パターン
+
+`cs` と `CS` で `/Pattern` か、資源の `[/Pattern]` または `[/Pattern 基の色空間]` を選ぶと、色は無くなり、`scn` と `SCN` でパターンの名前を指定するまで塗らない（[ADR 0072](adr/0072-shadings-and-patterns.md)）。
+`Pattern` の色空間で、名前のない `sc`、`SC`、`scn`、`SCN` は `<演算子> without a pattern in a Pattern color space` のエラーにし、`Pattern` でない色空間でパターンの名前を使えば `<演算子> with a pattern in a color space that is not Pattern` のエラーにする。
+パターンは、塗り、線、文字の塗りの領域を、パターンの色で埋める。
+パターンの `Matrix` は、パターンを使う内容の流れの既定の空間（ページ、Form の `Matrix` の後、Type3 のグリフの空間）に掛ける。
+
+- シェーディングのパターン（`PatternType 2`）は、`Background` があれば領域を塗ってから、シェーディングを塗りの領域をクリップにして描く。`ExtGState` は[グラフィックス状態の辞書](#グラフィックス状態の辞書)の規則で読む。
+- タイルのパターン（`PatternType 1`）は、`BBox` を装置の空間に写した大きさの画像にセルの内容を一度だけ描き、その画像を並べる。`TilingType` 1〜3 は、どれも同じ方法で描く。
+  - 各セルの位置は、最初のセルからの `XStep`、`YStep` のずれを装置の画素の整数に丸めた（最も近い整数、同じ近さなら偶数）ものとする。最初のセルの原点の小数部は、セルの画像を描くときに入れる。
+  - セルの画像は白と黒の背景に描き、二つの差から画素ごとの不透明度を求めて、領域の覆いと重ねる。
+  - `PaintType 2`（色なし）のセルは、内容の色を使わず、`scn` の基の色空間の色で塗る。基の色が無ければ `<演算子> with an uncolored pattern without a color` のエラーにする。
+  - セルの画像が 2^24 画素を、並べるセルの数が 2^20 を超えれば、セルの画像を作らず、領域の画素ごとにセルの内容を求める。画素は同じになる。
+- パターンの入れ子は 8 段までとし、超えれば `patterns nested too deeply` のエラーにする。
 
 ## 文字
 
@@ -507,7 +529,7 @@ CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`
 ## 画像と図版
 
 画像と図版（Form XObject）は、中身を復号し、解釈して描く（[ADR 0027](adr/0027-images-and-figures.md)）。
-範囲の外の画像と Form は、既定では出力前の検査でエラーにする。対象となる画像にはオプションで[代替表示](#静的コンテンツの代替表示)を使える。
+範囲の外の画像と Form は、出力前の検査でエラーにする。
 `Do` の名前は、ページか Form の `Resources` の `XObject` から引く。
 `Subtype` が `PS` の XObject は、内容を復号せず、画素や描画の状態を変えずに次の演算子へ進む（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 対応する `Subtype` は `Image`、`Form`、`PS` であり、ほかの値は `unsupported XObject Subtype <値>` のエラーにする。
@@ -651,7 +673,7 @@ CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`
 - CalGray は `A^Gamma` を `WhitePoint` の X、Y、Z に掛けて、CalRGB は各成分を `Gamma` の冪にしてから `Matrix` で、Lab は成分を `Range`（省略時は `[−100 100 −100 100]`）に切り詰めてから CIE の式で、XYZ にする。XYZ は、Bradford の順応で `WhitePoint` から D65 に写し、IEC 61966-2-1 の行列と階調で sRGB にする。`WhitePoint` は X と Z が正で Y が 1 でなければならない。`BlackPoint` は読み、使わない。
 - Indexed は、塗り、線、画像のどれでも使える。基の色空間は Indexed と Pattern のほかのどれでもよい。`lookup` は文字列かストリームで、長さが `(hival + 1) × 基の色空間の成分の数` バイトでなければエラーにする。番号は丸めてから 0 から `hival` に切り詰める。
 - Separation と DeviceN は、濃度を関数（後述）で代替の色空間の色にする。代替の色空間は、Indexed、Separation、DeviceN、Pattern のほかのどれでもよい。関数の入力の数が色材の数と、出力の数が代替の色空間の成分の数と違えばエラーにする。Separation の名前が `All` なら、代替の色空間によらず、`[0 1]` に切り詰めた濃度 `t` を灰色 `1 − t` で描く。名前が `None` の Separation と、色材の名前がどれも `None` の DeviceN は、何も描かない。DeviceN の属性の辞書（`Colorants`、`Process`、`MixingHints`）は使わない。
-- `cs` は塗りの色空間を、`CS` は線の色空間を、組み込みのデバイス色空間か、資源の `ColorSpace` の色空間にする。`g/G`、`rg/RG`、`k/K` は色空間と色を同時に設定する。
+- `cs` は塗りの色空間を、`CS` は線の色空間を、組み込みのデバイス色空間か、`Pattern` か、資源の `ColorSpace` の色空間にする（[パターン](#パターン)）。`g/G`、`rg/RG`、`k/K` は色空間と色を同時に設定する。
 - 資源の `ColorSpace` に `DefaultGray`、`DefaultRGB`、`DefaultCMYK` があれば、デバイス色の演算子と、デバイス色空間を名前で選ぶ `cs` と `CS` は、その色空間を代わりに使う（ISO 32000-2 8.6.5.6）。成分の数がデバイス色空間と違えば `<Default の名前> of <数> components` のエラーにする。画像とシェーディングのデバイス色空間には使わない。
 - 資源の `ColorSpace` が間接参照なら、その辞書は、一つのページの描画と検査のそれぞれで、参照ごとに一度だけ解決する。
   解決した辞書と、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` の色空間は、参照を鍵にして持ち、同じ参照を持つ Form を何度置いても解決しなおさない。
