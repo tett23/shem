@@ -196,7 +196,7 @@ trailer に `Encrypt` を持つ PDF は、標準のセキュリティハンド�
 - 資源に無い名前の `gs` は `no ExtGState <名前>` のエラーにする。
 - 辞書の項目は、書かれた順によらず、次の規則で設定する。`LW`、`LC`、`LJ`、`ML`、`FL`、`RI` は、それぞれ `w`、`J`、`j`、`M`、`i`、`ri` と同じに、`D` の `[配列 位相]` は `d` と同じに扱う。`Font` の `[フォントの辞書への間接参照 大きさ]` は、名前ではなく参照でフォントを引き、`Tf` と同じに扱う。値の型と範囲の誤りは、対応する演算子と同じエラーにする。
 - `SM`、`SA`、`OP`、`op`、`OPM`、`BG`、`BG2`、`UCR`、`UCR2`、`TR`、`TR2`、`HT`、`HTO` は、印刷の装置に依存する項目である。出力は 8 ビットの RGB の連続階調で色分解をしないので、型だけを検査し、画素を変えない。型の誤りは `malformed ExtGState <項目>` のエラーにする。`UseBlackPtComp` は名前の `ON`、`OFF`、`Default` を認め、ほかの値は同じ形のエラーにする。`ON` は ICC のプロファイルの色に黒点の補正をかけ、`OFF` と `Default` はかけない（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)、[ICC のプロファイル](#icc-のプロファイル)）。
-- 透明の項目の `CA`、`ca`、`BM`、`SMask`、`AIS`、`TK` は、既定値（`CA` と `ca` は 1、`BM` は `Normal` か `Compatible` か、それを最初に持つ配列、`SMask` は `None`、`AIS` は `false`、`TK` は `true`）なら画素を変えない。ほかの値は `unsupported ExtGState <項目> <値>` のエラーにする。
+- 透明の項目の `CA`、`ca`、`BM`、`SMask`、`AIS`、`TK` は、[透明](#透明)の規則で読む（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md)）。既定値は、`CA` と `ca` が 1、`BM` が `Normal`、`SMask` が `None`、`AIS` が `false`、`TK` が `true` である。`CA` と `ca` は数を 0 から 1 に切り詰める。`BM` は名前か名前の配列とし、配列なら知っている最初の名前を使い、知らない名前と、知っている名前を持たない配列は `Normal` とする。`SMask` は名前の `None` か辞書、`AIS` と `TK` は真偽値とする。これらの型の誤りは `malformed ExtGState <項目>` のエラーにする。
 - `Type` と、ほかの知らない項目は読み飛ばす。
 - レンダリングインテントは、`AbsoluteColorimetric`、`RelativeColorimetric`、`Saturation`、`Perceptual` を読み、知らない名前を `RelativeColorimetric` として扱う。初期値は `RelativeColorimetric` である。インテントは ICC のプロファイルの色だけを変え、ほかの色空間の色を変えない（[ADR 0066](adr/0066-icc-color-management-and-rendering-intents.md)、[ICC のプロファイル](#icc-のプロファイル)）。
 
@@ -606,7 +606,8 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
 - Form の中では、`Do` で画像と Form を置ける。入れ子は、ページを 0 段目として 8 段までとし、9 段目の Form は `forms nested deeper than 8` のエラーにする。自身を置く Form も、このエラーで止まる。
 - Form の文字はページと同じ演算子で描く。文字には Form の `Matrix` と `BBox` のクリップを適用する。呼び出し前に選んだフォントと文字の状態を受け継ぎ、Form 内の `Tf` の名前は Form に適用される資源から引く。`Do` から戻るときは、呼び出し元のフォント、文字の状態、クリップを復元する（[ADR 0041](adr/0041-render-text-in-form-xobjects.md)）。
 - `OC` を持つ Form は、[オプショナルコンテンツ](#オプショナルコンテンツ)の規則で見えなければ、内容を解釈して検査し、塗らない（[ADR 0074](adr/0074-optional-content.md)）。
-- `Group`、`Ref` を持つ Form は `unsupported <キー> <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。
+- `Group` の `S` が `Transparency` の Form は、[透明](#透明)の規則で透明グループとして描く（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md)）。`S` がほかの値の `Group` は読み飛ばす。辞書でない `Group` は `malformed Group <値>` のエラーにする。
+- `Ref` を持つ Form は `unsupported Ref <値>`、`FormType` が 1 でない Form は `unsupported FormType <値>` のエラーにする。
 - Form の内容のエラーは、`offset` に Form の内容の中のバイトの位置を示す。
 - `BBox` の切り抜きは、ほかの切り抜きと同じく、塗りの覆いで縁をアンチエイリアスする。面積が 0 の `BBox` の Form は何も描かない。
 
@@ -683,6 +684,7 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
   `D` が 0 の画素の色は、RGB の各成分の双線形の補間の値とする。
   不透明度が 0 の標本の RGB は、`D` が 0 でない画素の色に効かない。
 - 画素の不透明度は、覆いに `SMask` の不透明度を `div_round(a × m, 255)` で掛け、さらに切り抜きを同じ式で掛けた値とし、`(c × a + p × (255 − a) + 127) / 255` で重ねる。
+- 定数の不透明度、ブレンドモード、ソフトマスクを持つ画像と、透明グループの中の画像は、前の項の不透明度を覆いとして、[透明](#透明)の規則で合成する（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md)）。
 - 画像は、塗りと同じく、平行四辺形のうちキャンバスの中の画素だけを求める。行の中の画素の座標は、行の最初の画素の値から 1 画素ごとの差分を厳密に足して進める。CTM の成分の絶対値が 2^57（Q32.32 の生の値）を超えれば `image outside the range of coordinates` のエラーにする（四隅が装置の空間に収まる CTM では起きない。`Do` で置く画像の四隅を写せなければ、先に `arithmetic overflow` のエラーになる。[ADR 0031](adr/0031-corrections-to-image-range-and-app14.md)）。
 
 ### 検査とキャッシュ
@@ -692,6 +694,50 @@ Devanagari と Bengali の文字列は、`dev2` と `bng2` の手順（音節の
   共有の大きさは、標本（`SMask` の標本を含む）と標本の不透明度の表（[ADR 0061](adr/0061-interpolate-image-colors-weighted-by-opacity.md)）のバイトで 2^28 バイトまでとし、超える画像は置くたびに復号する。
   共有するかどうかで、出力は変わらない。
   `render_page` と `check_page` は、一つのページの中だけで共有する。
+
+## 透明
+
+定数の不透明度、ブレンドモード、ソフトマスク、透明グループを、ISO 32000-2 の 11 の基本の合成の式で合成する（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md)）。
+合成の色空間は、いつも RGB（[色](#色)の規則で求めた RGB）である。
+グループの `CS` は色空間として読んで検査し、合成には使わない。
+ページの辞書の `Group` は読まず、ページの内容は不透明な白の背景に直に合成する。
+
+### 合成の計算
+
+- 成分と不透明度は 0 から 65535 の整数で持つ。積と商は整数で厳密に求め、最も近い値に丸める（同じ近さなら偶数）。
+- 8 ビットの成分と覆いは `v × 257` で、`CA` と `ca` の数 `q` は `round(q × 65535)`（同じ近さなら偶数）で、この範囲にする。ページの画像に書くときは `div_round(v × 255, 65535)` で 8 ビットにする。
+- 源と背景の合成は、`αr = αb + αs − αb · αs`、`Cr = (1 − αs/αr) · Cb + αs/αr · ((1 − αb) · Cs + αb · B(Cb, Cs))` とし、成分ごとに一度だけ丸める。ページの背景の不透明度は 1 である。そのため、ページの直下の `Normal` でないブレンドモードは白を背景として効く。
+- 一つの画素の源の不透明度は、8 ビットの覆い（画像の `SMask` と切り抜きを掛けたもの）、ソフトマスク、定数の不透明度の順に、`div_round(a × b, 65535)` で掛ける。`AIS` が `true` なら、ソフトマスクと定数の不透明度を形（shape）にも掛ける。形は、knockout のグループと、グループの形に使う。
+- 不透明な塗り（不透明度 1、`BM` が `Normal`、ソフトマスクなし）は、グループの外では[描画](#描画)の規則で描き、この計算を通さない。そのため、透明を使わない PDF の画素は変わらない。
+
+### 不透明度とブレンドモード
+
+- `CA` は線の、`ca` はほかの塗り（文字、画像、シェーディング、グループ）の定数の不透明度とする。
+- 透明に合成する塗りは、塗りの演算子ごとに、一時の画像に色と覆いを描いてから、一度だけ合成する。同じ塗りが一つの画素を二度描けば、後の色を前の色の上に重ねる。
+- `BM` は、分離型の `Normal`（`Compatible` を含む）、`Multiply`、`Screen`、`Overlay`、`Darken`、`Lighten`、`ColorDodge`、`ColorBurn`、`HardLight`、`SoftLight`、`Difference`、`Exclusion` と、非分離型の `Hue`、`Saturation`、`Color`、`Luminosity` を、ISO 32000-2 の 11.3.5 の式で求める。分離型の式は、`SoftLight` の平方根を除いて有理数で厳密に求め、一度だけ丸める。`SoftLight` の平方根は整数の平方根で 2^−16 の単位まで求める。非分離型の式は、成分を 2^−20 の単位に広げた整数で求める。どちらも、有理数の値と 1 以内で合う。
+- `TK` が `true` なら、一つの文字のオブジェクト（`BT` から `ET`）のグリフを一つの一時の画像に描き（重なりは大きいほうの覆いとその色）、`ET` で一度だけ合成する。途中で不透明度、ブレンドモード、ソフトマスク、`AIS` が変われば、それまでのグリフを先に合成する。`false` なら、グリフの塗りと線を一つずつ合成する。Type3 のグリフの手続きの塗りは、一つずつ合成する。
+
+### 透明グループ
+
+- 透明グループの Form は、`BBox` の切り抜きの後のクリップの境界の箱の大きさの一時の画像に内容を描き、`Do` のときの `ca`、ブレンドモード、ソフトマスクで一つの塗りとして合成する。内容は、`CA`、`ca` が 1、`BM` が `Normal`、ソフトマスクなしで始める。
+- `I`（isolated）が `true` なら、一時の画像を透明から始める。`false` なら、背景の色と不透明度を写して始め、合成の後に `C = Cn + (Cn − C0) · (α0/αg − α0)` で背景の寄与を除く（ISO 32000-2 の 11.4.8）。
+- `K`（knockout）が `true` なら、グループの中の各塗りを、グループの初めの背景に対して合成し、前の塗りとは、その形の分だけ置き換える（ISO 32000-2 の 11.3.7.3）。
+- isolated でも knockout でもなく、`ca` が 1、`BM` が `Normal`、ソフトマスクなしで置くグループは、knockout のグループの中でなければ、一時の画像を使わず、内容を直に描く。これは ISO 32000-2 の式と同じ結果になる。
+- グループの入れ子は、ソフトマスクのグループを含めて 16 段までとし、超えれば `transparency groups nested too deeply` のエラーにする。ただし、Form の入れ子が 8 段までなので、Form のグループだけではこの上限に届かない。
+- 一つのページで作る一時の画像（グループとソフトマスク）の画素の合計は、ページの画素の 16 倍までとし、超えれば `transparency groups too large` のエラーにする。この上限は画素を描くときに数え、描く前の検査では数えない。
+- `I` と `K` の真偽値でない値は `malformed Group <項目> <値>` のエラーにする。
+
+### ソフトマスク
+
+- `gs` の `SMask` の辞書の `G` を、`gs` のときの CTM で、今のクリップの境界の箱の大きさの一時の画像に、透明グループとして一度だけ描く。マスクは、`gs` で別の `SMask` を設定するまで、`q` と `Q` に従って残る。箱の外のマスクの値は 0 とする。
+- `S` が `Alpha` なら、描いた不透明度をマスクの値とする。`Luminosity` なら、`BC` の色で不透明に塗った背景の上に描いた色の輝度 `div_round(30 R + 59 G + 11 B, 100)` をマスクの値とする。ほかの `S` は `unsupported SMask S <値>`、`G` の無い辞書は `an SMask without a form G` のエラーにする。
+- `BC` は、`G` のグループの `CS` の成分として RGB にする。`CS` が無ければ、成分の数（1、3、4）で `DeviceGray`、`DeviceRGB`、`DeviceCMYK` とみなし、ほかの数は `SMask BC of <n> components` のエラーにする。`BC` が無ければ黒とする。
+- `TR` が関数（[関数](#関数)）なら、マスクの値を 0 から 1 の数にして通し、`round(q × 65535)` で戻す。入力と出力が一つずつでない関数は `an SMask TR of other than one input and output` のエラーにする。`Identity` は通さない。
+- タイリングパターンのセルの内容は、セルの画像をページとして、同じ規則で合成する。
+
+### 範囲の外
+
+- グループの `CS` による合成の色空間の切り替え（CMYK での合成）、分版を前提にしたオーバープリントと透明の組み合わせ、不透明度を持つ出力は扱わない。
 
 ## オプショナルコンテンツ
 
