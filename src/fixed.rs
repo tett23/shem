@@ -6,6 +6,8 @@
 
 use crate::error::{Error, Result};
 
+pub mod math;
+
 /// A Q32.32 fixed-point number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Fixed(i64);

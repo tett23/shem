@@ -16,6 +16,7 @@ pub mod error;
 pub mod fixed;
 pub mod flate;
 pub mod font;
+pub mod function;
 pub mod image;
 pub mod jpeg;
 pub mod parallel;

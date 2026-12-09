@@ -128,21 +128,19 @@ fn adr0057_i1_two_references_are_resolved_once_each() {
 
 #[test]
 fn adr0057_i1_a_default_color_space_is_the_same_error() {
-    for (default, operator) in [
-        ("DefaultGray", "0 g"),
-        ("DefaultRGB", "0 0 0 RG"),
-        ("DefaultCMYK", "/DeviceCMYK cs"),
+    for (default, other, operator) in [
+        ("DefaultGray", "DeviceRGB", "0 g"),
+        ("DefaultRGB", "DeviceGray", "0 0 0 RG"),
+        ("DefaultCMYK", "DeviceGray", "/DeviceCMYK cs"),
     ] {
-        let spaces = format!("<< /{default} /DeviceGray >>");
+        // A default space of other components is an error (docs/adr/0065).
+        let spaces = format!("<< /{default} /{other} >>");
         let content = format!("0 0 1 1 re f {operator} {operator}");
         let direct = page_pdf("0 0 4 4", &format!("/ColorSpace {spaces}"), &content, &[]);
         let indirect = page_pdf("0 0 4 4", INDIRECT, &content, &[&spaces]);
         let error = error_of(&indirect);
         assert_eq!(error, error_of(&direct));
-        assert!(
-            error.contains(&format!("unsupported {default} DeviceGray")),
-            "{error}"
-        );
+        assert!(error.contains(&format!("{default} of")), "{error}");
         let ((_, in_check), (_, in_render)) = check_and_render(&indirect);
         assert_eq!((in_check, in_render), (1, 1));
     }

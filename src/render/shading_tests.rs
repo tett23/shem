@@ -201,7 +201,6 @@ fn adr0033_i3_rejects_bad_shadings_in_the_preflight() {
         ("0 0 m /Ramp sh n", valid.clone(), "sh inside a path"),
         ("/Ramp sh", valid.replace("ShadingType 2", "ShadingType 4"), "unsupported ShadingType 4"),
         ("/Ramp sh", valid.replace("5.5", "1.5"), "degenerate axial shading"),
-        ("/Ramp sh", valid.replace("/N 1", "/N 2"), "unsupported N 2"),
         ("/Ramp sh", valid.replace("/N 1", "/N 1 /Range [0 1]"), "unsupported shading key Range"),
         ("/Ramp sh", valid.replace(CMYK_RAMP, "<< /FunctionType 3 /Domain [0 1] /Bounds [0] /Encode [0 1 0 1] /Functions [5 0 R 5 0 R] >>"), "invalid shading Bounds"),
     ] {

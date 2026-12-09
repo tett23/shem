@@ -11,14 +11,16 @@
 //! samples, within the clip. Every computation is in integers.
 
 use crate::clip::{Clip, mul_alpha};
-use crate::color::Device;
+use crate::color::{ColorSpace, Device};
 use crate::error::{Error, Result, UnsupportedFeature};
 use crate::fixed::{Fixed, Matrix};
+use crate::function::interpolate;
 use crate::jpeg;
 use crate::pdf::filter::Filters;
 use crate::pdf::{Dict, Document, Object, Stream, mark};
 use crate::raster::{Canvas, FillRule, Path, Scratch, composite, visit_rows};
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// The most samples (`Width × Height × components`) an image may have
@@ -95,15 +97,13 @@ fn too_large() -> Error {
     jpeg::too_large()
 }
 
-/// The color space of an image: a device space, or an `Indexed` space
-/// over one (ISO 32000-1 8.6.6.3).
+/// The color space of an image: a device space, an `Indexed` space as the
+/// RGB of its entries (ISO 32000-1 8.6.6.3), or another space of
+/// docs/adr/0065.
 enum Space {
     Device(Device),
-    Indexed {
-        base: Device,
-        hival: u8,
-        table: Vec<u8>,
-    },
+    Indexed { hival: u8, palette: Vec<[u8; 3]> },
+    Other(ColorSpace),
 }
 
 impl Space {
@@ -112,39 +112,22 @@ impl Space {
         match self {
             Space::Device(d) => d.components(),
             Space::Indexed { .. } => 1,
+            Space::Other(space) => space.components(),
         }
     }
 
-    fn load(doc: &Document, obj: &Object) -> Result<Space> {
-        let space = doc.resolve(obj)?;
-        let items = match &space {
-            Object::Array(a) if a.first().and_then(Object::as_name) == Some(b"Indexed") => a,
-            _ => return Device::load(doc, &space).map(Space::Device),
+    fn load(doc: &Document, obj: &Object) -> Result<(Space, bool)> {
+        let space = ColorSpace::load(doc, obj)?;
+        let visible = space.visible();
+        let space = match space {
+            ColorSpace::Device(d) => Space::Device(d),
+            ColorSpace::Indexed(i) => Space::Indexed {
+                hival: i.hival(),
+                palette: (0..=usize::from(i.hival())).map(|k| i.entry(k)).collect(),
+            },
+            other => Space::Other(other),
         };
-        let [_, base, hival, table] = items.as_slice() else {
-            return Err(Error::new("malformed Indexed color space"));
-        };
-        let base = Device::load(doc, base)?;
-        let hival = doc
-            .resolve(hival)?
-            .as_int()
-            .and_then(|h| u8::try_from(h).ok())
-            .ok_or_else(|| Error::new("malformed hival of an Indexed color space"))?;
-        let table = match doc.resolve(table)? {
-            Object::String(s) => s,
-            other => {
-                return Err(Error::new(format!(
-                    "unsupported lookup table of an Indexed color space: {}",
-                    other.describe()
-                )));
-            }
-        };
-        if table.len() != (usize::from(hival) + 1) * base.components() {
-            return Err(Error::new(
-                "the lookup table of an Indexed color space does not have (hival + 1) × n bytes",
-            ));
-        }
-        Ok(Space::Indexed { base, hival, table })
+        Ok((space, visible))
     }
 }
 
@@ -178,11 +161,21 @@ fn inverted(doc: &Document, dict: &Dict, space: &Space) -> Result<bool> {
     };
     let n = space.components();
     let top = match space {
-        Space::Device(_) => crate::fixed::Fixed::ONE,
         Space::Indexed { hival, .. } => crate::fixed::Fixed::from_int(i64::from(*hival))?,
+        _ => crate::fixed::Fixed::ONE,
     };
     let pairs = || values.chunks(2);
     if values.len() != 2 * n {
+        return Err(unsupported("Decode", &decode));
+    }
+    // Another space takes the ranges of its components (docs/adr/0065).
+    if let Space::Other(other) = space {
+        if pairs()
+            .zip(other.ranges())
+            .all(|(p, [lo, hi])| p[0] == lo && p[1] == hi)
+        {
+            return Ok(false);
+        }
         return Err(unsupported("Decode", &decode));
     }
     if pairs().all(|p| p[0] == crate::fixed::Fixed::ZERO && p[1] == top) {
@@ -371,7 +364,7 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let space = doc
         .get(dict, "ColorSpace")?
         .ok_or_else(|| Error::new("an image without ColorSpace"))?;
-    let space = Space::load(doc, &space)?;
+    let (space, visible) = Space::load(doc, &space)?;
     let n = space.components();
     let (width, height) = dimensions(doc, dict, n)?;
     let filters = Filters::from_dict(dict, |o| doc.resolve(o), true)?;
@@ -379,14 +372,23 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
     let allowed: &[i64] = match (&space, dct) {
         (_, true) => &[8, 12],
         (Space::Indexed { .. }, false) => &[1, 2, 4, 8],
-        (Space::Device(_), false) => &[1, 2, 4, 8, 16],
+        (_, false) => &[1, 2, 4, 8, 16],
     };
     let bits = bits_per_component(doc, dict, allowed)?;
     let invert = inverted(doc, dict, &space)?;
     let samples = samples(&filters, stream, width, height, n, bits)?;
     let mut rgb = vec![0u8; width * height * 3];
-    let mut comps = [0u8; 4];
-    let convert = |comps: &mut [u8; 4], out: &mut [u8]| -> Result<()> {
+    let mut comps = [0u8; crate::content::MAX_COMPONENTS];
+    // The colors of the samples of another space, computed once each.
+    let mut colors: HashMap<Vec<u8>, [u8; 3]> = HashMap::new();
+    let ranges = match &space {
+        Space::Other(other) => other.ranges(),
+        _ => Vec::new(),
+    };
+    let last = Fixed::from_int(255)?;
+    let mut convert = |comps: &mut [u8; crate::content::MAX_COMPONENTS],
+                       out: &mut [u8]|
+     -> Result<()> {
         let color = match &space {
             Space::Device(d) => {
                 if invert {
@@ -394,16 +396,30 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
                 }
                 d.rgb8(&comps[..n])
             }
-            Space::Indexed { base, hival, table } => {
+            Space::Indexed { hival, palette } => {
                 let index = usize::from(comps[0]);
                 if index > usize::from(*hival) {
                     return Err(Error::new(format!(
                         "index {index} out of range of an Indexed color space of hival {hival}"
                     )));
                 }
-                let m = base.components();
-                base.rgb8(&table[index * m..index * m + m])
+                palette[index]
             }
+            Space::Other(other) => match colors.get(&comps[..n]) {
+                Some(&color) => color,
+                None => {
+                    let values = comps[..n]
+                        .iter()
+                        .zip(&ranges)
+                        .map(|(&c, &[lo, hi])| {
+                            interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let color = other.rgb(&values)?;
+                    colors.insert(comps[..n].to_vec(), color);
+                    color
+                }
+            },
         };
         out.copy_from_slice(&color);
         Ok(())
@@ -453,6 +469,16 @@ pub fn load(doc: &Document, stream: &Stream) -> Result<Picture> {
             };
             Some(mask.map_err(|e| num.map_or(e.clone(), |n| e.at_object(n)))?)
         }
+    };
+    // A space whose colorants are all None paints nothing (docs/adr/0065).
+    let mask = if visible {
+        mask
+    } else {
+        Some(Mask {
+            width,
+            height,
+            alpha: vec![0; width * height],
+        })
     };
     Ok(Picture::new(width, height, rgb, mask))
 }
