@@ -242,13 +242,16 @@ fn size(r: &mut Reader) -> Result<Size> {
 
 fn style_parameters(r: &mut Reader, precincts: bool) -> Result<Style> {
     let levels = r.u8()?;
-    let xcb = r.u8()? + 2;
-    let ycb = r.u8()? + 2;
+    // The exponents are stored less 2; a byte of 254 or 255 would overflow
+    // a `u8` with the 2 added (docs/adr/0081), so the sum is taken in `u16`.
+    let xcb = u16::from(r.u8()?) + 2;
+    let ycb = u16::from(r.u8()?) + 2;
     let block_style = r.u8()?;
     let transform = r.u8()?;
     if levels > 32 || xcb > 10 || ycb > 10 || xcb + ycb > 12 {
         return Err(corrupt("coding style"));
     }
+    let (xcb, ycb) = (xcb as u8, ycb as u8);
     if block_style & 0xC0 != 0 || transform > 1 {
         return Err(extension());
     }
