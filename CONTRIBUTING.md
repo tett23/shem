@@ -24,6 +24,16 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+The JPEG 2000 conformance test compares the decoder with the conformance codestreams of ISO/IEC 15444-4 ([ADR 0082](docs/adr/0082-download-jpeg-2000-conformance-codestreams.md)).
+Its files are not in the repository: their terms grant no right to use them other than for the JPEG 2000 standard, as the fetched `COPYRIGHT` states.
+The script fetches them (about 52 MB) into `tests/fixtures/jpx/conformance/` and checks their SHA-256; the test is ignored by a plain `cargo test`.
+CI runs it on Linux (x86-64).
+
+```sh
+sh scripts/fetch-jpx-conformance.sh
+cargo test --locked --test jpx_conformance -- --ignored
+```
+
 ## How a change is made
 
 1. Write an ADR and have it reviewed. Do not commit the ADR before the review.

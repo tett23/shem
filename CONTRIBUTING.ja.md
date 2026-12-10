@@ -24,6 +24,16 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+JPEG 2000 の適合のテストは、復号器を ISO/IEC 15444-4 の適合の試験の符号の流れと比べる（[ADR 0082](docs/adr/0082-download-jpeg-2000-conformance-codestreams.md)）。
+そのファイルはリポジトリに置かない。取得した `COPYRIGHT` が述べるとおり、その条件は JPEG 2000 の規格のほかの用途に権利を与えないためである。
+スクリプトがファイル（約 52 MB）を `tests/fixtures/jpx/conformance/` に取得して SHA-256 を確かめる。このテストは通常の `cargo test` では走らない。
+CI は、Linux（x86-64）でこれを走らせる。
+
+```sh
+sh scripts/fetch-jpx-conformance.sh
+cargo test --locked --test jpx_conformance -- --ignored
+```
+
 ## 変更の流れ
 
 1. ADR を書き、レビューを受ける。レビューの前に ADR をコミットしない。
