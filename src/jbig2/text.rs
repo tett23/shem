@@ -2,11 +2,11 @@
 //! regions and the symbol dictionaries share.
 
 use super::bitmap::{Bitmap, Budget, Op};
-use super::generic::{self, Id, Int, Refinement};
+use super::generic::{self, Arith, Id, Int, Refinement};
 use super::huffman::{Bits, Table};
 use super::{MAX_SYMBOL_PIXELS, corrupt, too_large};
 use crate::error::Result;
-use crate::mq::{Context, Decoder};
+use crate::mq::Context;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -43,7 +43,7 @@ pub(crate) enum Ids {
 /// The coder of a segment.
 pub(crate) enum Coder<'a> {
     Arith {
-        d: Decoder<'a>,
+        d: Arith<'a>,
         ints: Vec<Option<Int>>,
         id: Id,
     },
@@ -55,10 +55,11 @@ pub(crate) enum Coder<'a> {
 }
 
 impl<'a> Coder<'a> {
-    /// An arithmetic coder over `data`, its symbol IDs of `len` bits.
-    pub(crate) fn arith(data: &'a [u8], len: u32) -> Coder<'a> {
+    /// An arithmetic coder over `data`, its symbol IDs of `len` bits, its
+    /// work counted in `budget`.
+    pub(crate) fn arith(data: &'a [u8], len: u32, budget: &Budget) -> Coder<'a> {
         Coder::Arith {
-            d: Decoder::new(data),
+            d: Arith::new(data, budget),
             ints: (0..WHICH).map(|_| None).collect(),
             id: Id::new(len),
         }
@@ -81,7 +82,7 @@ impl<'a> Coder<'a> {
     pub(crate) fn int(&mut self, which: Which) -> Result<Option<i64>> {
         match self {
             Coder::Arith { d, ints, .. } => {
-                Ok(ints[which as usize].get_or_insert_with(Int::new).decode(d))
+                ints[which as usize].get_or_insert_with(Int::new).decode(d)
             }
             Coder::Huffman { bits, tables, .. } => tables[which as usize]
                 .as_ref()
@@ -98,7 +99,7 @@ impl<'a> Coder<'a> {
     /// The next symbol ID.
     pub(crate) fn id(&mut self) -> Result<usize> {
         match self {
-            Coder::Arith { d, id, .. } => Ok(id.decode(d)),
+            Coder::Arith { d, id, .. } => id.decode(d),
             Coder::Huffman { bits, ids, .. } => match ids {
                 Ids::Table(t) => Ok(t.decode(bits)?.ok_or_else(|| corrupt("symbol ID"))? as usize),
                 Ids::Fixed(n) => Ok(bits.read(*n)? as usize),
@@ -144,7 +145,7 @@ impl<'a> Coder<'a> {
             Coder::Arith { d, .. } => generic::refine(d, gr, &r, budget),
             Coder::Huffman { bits, .. } => {
                 let data = bits.bytes(size.unwrap_or(0))?;
-                generic::refine(&mut Decoder::new(data), gr, &r, budget)
+                generic::refine(&mut Arith::new(data, budget), gr, &r, budget)
             }
         }
     }
@@ -156,7 +157,7 @@ impl<'a> Coder<'a> {
         }
     }
 
-    pub(crate) fn decoder(&mut self) -> Option<&mut Decoder<'a>> {
+    pub(crate) fn decoder(&mut self) -> Option<&mut Arith<'a>> {
         match self {
             Coder::Arith { d, .. } => Some(d),
             Coder::Huffman { .. } => None,
@@ -298,7 +299,7 @@ pub(crate) fn decode(
             };
             let x = if right { x - w + 1 } else { x };
             let y = if bottom { y - h + 1 } else { y };
-            region.compose(&bitmap, x, y, p.op);
+            region.compose(&bitmap, x, y, p.op, budget)?;
             cursor += after;
             placed += 1;
         }

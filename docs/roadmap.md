@@ -28,11 +28,6 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
 - 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、JPEG の算術符号の可逆（SOF11）と階層の符号化である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
-- **JBIG2 の遅い入力**：fuzzing が見つけた 30 から 43 バイトの JBIG2 の入力（三つ）が、復号に 10 秒を超える時間を使う（[ADR 0081](adr/0081-coverage-guided-fuzzing.md)）。
-  入力は `tests/fixtures/fuzz-pending/jbig2/` にあり、`jbig2` のターゲットの形（先頭の 2 バイトが globals の長さ）で置いている。
-  直すには時間か仕事の上限を置く必要があり、新しい ADR で決める。
-  直すまで、定期の CI の `jbig2` のジョブは時間切れで失敗しうる。
-  直したら、入力を `tests/fixtures/fuzz/jbig2/` に移す。
 
 ## v1：汎用の PDF のラスタライザ
 

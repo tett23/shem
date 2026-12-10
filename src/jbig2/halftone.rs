@@ -1,12 +1,11 @@
 //! The pattern dictionary decoding (T.88 6.7) and the halftone region
 //! decoding (T.88 6.6), with the gray-scale image decoding of Annex C.
 
-use super::bitmap::{Bitmap, Budget, Op};
-use super::generic::{self, Generic};
+use super::bitmap::{Bitmap, Budget, Op, grid_work};
+use super::generic::{self, Arith, Generic};
 use super::symbol::code_length;
 use super::{MAX_SYMBOLS, Reader, corrupt, too_large};
 use crate::error::Result;
-use crate::mq::Decoder;
 
 /// Decodes a pattern dictionary segment into its patterns.
 pub(crate) fn patterns(data: &[u8], budget: &mut Budget) -> Result<Vec<Bitmap>> {
@@ -33,7 +32,7 @@ pub(crate) fn patterns(data: &[u8], budget: &mut Budget) -> Result<Vec<Bitmap>> 
             tpgdon: false,
             at: [(-(w as i64), 0), (-3, -1), (2, -2), (-2, -2)],
         };
-        let mut d = Decoder::new(r.rest());
+        let mut d = Arith::new(r.rest(), budget);
         generic::decode(&mut d, &mut generic::generic_contexts(), &g, None, budget)?
     };
     (0..count)
@@ -65,6 +64,9 @@ pub(crate) fn region(
     out.fill(default);
     // A cell of the grid is at least a bit of work.
     budget.take(gw.checked_mul(gh).ok_or_else(too_large)?.div_ceil(8))?;
+    // The decoding of the gray-scale image is work over the grid
+    // (docs/adr/0083).
+    budget.work(grid_work(gh, gw))?;
     let place = |mg: usize, ng: usize| {
         let (m, n) = (mg as i64, ng as i64);
         ((gx + m * ry + n * rx) >> 8, (gy + m * rx - n * ry) >> 8)
@@ -109,7 +111,7 @@ pub(crate) fn region(
                 (-2, -2),
             ],
         };
-        let mut d = Decoder::new(data);
+        let mut d = Arith::new(data, budget);
         let mut cx = generic::generic_contexts();
         for _ in 0..bpp {
             planes.push(generic::decode(
@@ -130,6 +132,8 @@ pub(crate) fn region(
             .zip(&above[j - 1].data)
             .for_each(|(b, a)| *b ^= a);
     }
+    // The placing of the patterns is work over the grid too.
+    budget.work(grid_work(gh, gw))?;
     for mg in 0..gh {
         for ng in 0..gw {
             let value = planes.iter().fold(0usize, |v, plane| {
@@ -137,7 +141,7 @@ pub(crate) fn region(
             });
             let pattern = &patterns[value.min(patterns.len() - 1)];
             let (x, y) = place(mg, ng);
-            out.compose(pattern, x, y, op);
+            out.compose(pattern, x, y, op, budget)?;
         }
     }
     Ok(out)

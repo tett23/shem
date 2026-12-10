@@ -1,24 +1,76 @@
 //! The bitmaps of JBIG2: packed rows, 1 for black, and the budget of the
-//! bytes the decoder makes (docs/adr/0070, docs/adr/0021).
+//! bytes the decoder makes and of its work (docs/adr/0070,
+//! docs/adr/0021, docs/adr/0083).
 
 use super::{corrupt, too_large};
 use crate::error::Result;
+use std::cell::Cell;
+use std::rc::Rc;
 
-/// The bytes of bitmaps the decoder may still make or draw. Every
-/// region, symbol, pattern and placed symbol takes its bytes from it, so
-/// that the memory and the work of a stream are bounded whatever its
-/// data says.
-pub(crate) struct Budget(usize);
+/// The work of a call of `decode` (docs/adr/0083): the work done and its
+/// limit, shared by every procedure and arithmetic decoder of the call.
+#[derive(Clone)]
+pub(crate) struct Work(Rc<(Cell<u64>, u64)>);
+
+impl Work {
+    pub(crate) fn new(limit: u64) -> Work {
+        Work(Rc::new((Cell::new(0), limit)))
+    }
+
+    /// Adds `n` units of work, or fails, adding nothing, when they would
+    /// pass the limit.
+    #[inline]
+    pub(crate) fn add(&self, n: u64) -> Result<()> {
+        let (done, limit) = &*self.0;
+        let after = done
+            .get()
+            .checked_add(n)
+            .filter(|after| after <= limit)
+            .ok_or_else(too_large)?;
+        done.set(after);
+        Ok(())
+    }
+
+    pub(crate) fn done(&self) -> u64 {
+        self.0.0.get()
+    }
+}
+
+/// The bytes of bitmaps the decoder may still make or draw, and the work
+/// it may still do. Every region, symbol, pattern and placed symbol takes
+/// its bytes from it, so that the memory and the work of a stream are
+/// bounded whatever its data says.
+pub(crate) struct Budget {
+    bytes: usize,
+    work: Work,
+}
 
 impl Budget {
-    pub(crate) fn new(bytes: usize) -> Budget {
-        Budget(bytes)
+    pub(crate) fn new(bytes: usize, work: Work) -> Budget {
+        Budget { bytes, work }
     }
 
     pub(crate) fn take(&mut self, bytes: usize) -> Result<()> {
-        self.0 = self.0.checked_sub(bytes).ok_or_else(too_large)?;
+        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(too_large)?;
         Ok(())
     }
+
+    /// Adds `n` units of work.
+    pub(crate) fn work(&self, n: u64) -> Result<()> {
+        self.work.add(n)
+    }
+
+    /// The work of the call, for an arithmetic decoder.
+    pub(crate) fn counter(&self) -> Work {
+        self.work.clone()
+    }
+}
+
+/// `rows × (1 + columns)` units of work, saturated: a loop over rows,
+/// each over columns.
+pub(crate) fn grid_work(rows: usize, columns: usize) -> u64 {
+    let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    wide(rows).saturating_mul(wide(columns).saturating_add(1))
 }
 
 /// A bitmap of `width × height` pixels, each row on `stride` bytes, the
@@ -123,15 +175,24 @@ impl Bitmap {
     }
 
     /// Draws `above` with its top left pixel at `(x, y)`, clipped to this
-    /// bitmap.
-    pub(crate) fn compose(&mut self, above: &Bitmap, x: i64, y: i64, op: Op) {
+    /// bitmap; the rows and the columns drawn are work.
+    pub(crate) fn compose(
+        &mut self,
+        above: &Bitmap,
+        x: i64,
+        y: i64,
+        op: Op,
+        budget: &Budget,
+    ) -> Result<()> {
         let clip = |at: i64, len: usize, limit: usize| {
             let start = (-at).clamp(0, len as i64) as usize;
             let end = (limit as i64 - at).clamp(0, len as i64) as usize;
             start..end.max(start)
         };
         let columns = clip(x, above.width, self.width);
-        for v in clip(y, above.height, self.height) {
+        let rows = clip(y, above.height, self.height);
+        budget.work(grid_work(rows.len(), columns.len()))?;
+        for v in rows {
             let ty = (y + v as i64) as usize;
             for u in columns.clone() {
                 let tx = (x + u as i64) as usize;
@@ -142,13 +203,14 @@ impl Bitmap {
                 }
             }
         }
+        Ok(())
     }
 
     /// The columns `x..x + width` of every row, the bytes taken from
     /// `budget`.
     pub(crate) fn columns(&self, x: usize, width: usize, budget: &mut Budget) -> Result<Bitmap> {
         let mut out = Bitmap::new(width, self.height, budget)?;
-        out.compose(self, -(x as i64), 0, Op::Replace);
+        out.compose(self, -(x as i64), 0, Op::Replace, budget)?;
         Ok(out)
     }
 
@@ -163,7 +225,7 @@ impl Bitmap {
         budget: &mut Budget,
     ) -> Result<Bitmap> {
         let mut out = Bitmap::new(width, height, budget)?;
-        out.compose(self, -x, -y, Op::Replace);
+        out.compose(self, -x, -y, Op::Replace, budget)?;
         Ok(out)
     }
 }

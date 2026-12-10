@@ -19,8 +19,8 @@
 
 use crate::error::{Error, Result};
 use crate::flate;
-use crate::mq::Decoder;
-use bitmap::{Bitmap, Budget, Op};
+use bitmap::{Bitmap, Budget, Op, Work};
+use generic::Arith;
 use huffman::Table;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -53,18 +53,47 @@ pub const MAX_BYTES: usize = 1 << 26;
 
 /// Decodes the segments of `globals` and then of `data`, the embedded
 /// form of a page (ISO 32000-2 7.4.7), into rows of packed samples, each
-/// row on a byte, 0 for black. The page has at most `limit` bytes.
+/// row on a byte, 0 for black. The page has at most `limit` bytes, and the
+/// work of the call at most [`work_limit`]`(limit)` units (docs/adr/0083).
 pub fn decode(data: &[u8], globals: &[u8], limit: usize) -> Result<Vec<u8>> {
+    decode_counting(data, globals, limit).0
+}
+
+/// The most work of a call of [`decode`] whose page has at most `limit`
+/// bytes: `min(64 × limit + 2^20, 2^30)` (docs/adr/0083).
+pub(crate) fn work_limit(limit: usize) -> u64 {
+    u64::try_from(limit)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(64)
+        .saturating_add(1 << 20)
+        .min(1 << 30)
+}
+
+/// [`decode`], and the work it did.
+pub(crate) fn decode_counting(data: &[u8], globals: &[u8], limit: usize) -> (Result<Vec<u8>>, u64) {
+    decode_within(data, globals, limit, work_limit(limit))
+}
+
+/// [`decode`] with at most `work` units of work, and the work it did.
+pub(crate) fn decode_within(
+    data: &[u8],
+    globals: &[u8],
+    limit: usize,
+    work: u64,
+) -> (Result<Vec<u8>>, u64) {
+    let counter = Work::new(work);
     let mut state = State {
         page: None,
         segments: BTreeMap::new(),
-        budget: Budget::new(MAX_BYTES),
+        budget: Budget::new(MAX_BYTES, counter.clone()),
         limit,
     };
-    state.read(globals)?;
-    state.read(data)?;
-    let page = state.page.ok_or_else(|| corrupt("no page information"))?;
-    Ok(page.bitmap.data.into_iter().map(|b| !b).collect())
+    let result = state
+        .read(globals)
+        .and_then(|()| state.read(data))
+        .and_then(|()| state.page.ok_or_else(|| corrupt("no page information")))
+        .map(|page| page.bitmap.data.into_iter().map(|b| !b).collect());
+    (result, counter.done())
 }
 
 fn too_large() -> Error {
@@ -287,15 +316,21 @@ impl State {
             .filter_map(|n| self.segments.get(n).map(|(_, s)| s))
     }
 
-    fn symbols(&self, refs: &[u32]) -> Vec<Rc<Bitmap>> {
+    /// The symbols the segments `refs` export, in order; an error as soon
+    /// as they pass [`MAX_SYMBOLS`] (docs/adr/0083).
+    fn symbols(&self, refs: &[u32]) -> Result<Vec<Rc<Bitmap>>> {
         self.referred(refs)
             .filter_map(|s| match s {
                 Stored::Symbols { exported, .. } => Some(exported),
                 _ => None,
             })
-            .flatten()
-            .cloned()
-            .collect()
+            .try_fold(Vec::new(), |mut out, exported| {
+                if out.len() + exported.len() > MAX_SYMBOLS {
+                    return Err(too_large());
+                }
+                out.extend(exported.iter().cloned());
+                Ok(out)
+            })
     }
 
     fn tables(&self, refs: &[u32]) -> Vec<Rc<Table>> {
@@ -311,10 +346,7 @@ impl State {
         let mut r = Reader::new(s.data);
         match s.kind {
             0 => {
-                let inputs = self.symbols(&s.refs);
-                if inputs.len() > MAX_SYMBOLS {
-                    return Err(too_large());
-                }
+                let inputs = self.symbols(&s.refs)?;
                 let kept = self
                     .referred(&s.refs)
                     .filter_map(|s| match s {
@@ -401,7 +433,7 @@ impl State {
             return Err(flate::too_large(self.limit));
         }
         let default = flags & 4 != 0;
-        let mut bitmap = Bitmap::new(width, rows, &mut Budget::new(bytes))?;
+        let mut bitmap = Bitmap::new(width, rows, &mut Budget::new(bytes, self.budget.counter()))?;
         bitmap.fill(default);
         self.page = Some(Page {
             bitmap,
@@ -428,7 +460,8 @@ impl State {
             grow(page, bottom as usize, self.limit)?;
         }
         let op = if page.override_op { info.op } else { page.op };
-        page.bitmap.compose(&bitmap, info.x, info.y, op);
+        page.bitmap
+            .compose(&bitmap, info.x, info.y, op, &self.budget)?;
         Ok(Stored::Nothing)
     }
 
@@ -453,7 +486,7 @@ impl State {
             tpgdon: flags & 8 != 0,
             at,
         };
-        let mut d = Decoder::new(r.rest());
+        let mut d = Arith::new(r.rest(), &self.budget);
         generic::decode(
             &mut d,
             &mut generic::generic_contexts(),
@@ -502,7 +535,7 @@ impl State {
             tpgron: flags & 2 != 0,
             at,
         };
-        let mut d = Decoder::new(r.rest());
+        let mut d = Arith::new(r.rest(), &self.budget);
         generic::refine(
             &mut d,
             &mut generic::refinement_contexts(),
@@ -522,10 +555,7 @@ impl State {
             at.iter_mut().try_for_each(|a| r.at().map(|p| *a = p))?;
         }
         let instances = u64::from(r.u32()?);
-        let symbols = self.symbols(refs);
-        if symbols.len() > MAX_SYMBOLS {
-            return Err(too_large());
-        }
+        let symbols = self.symbols(refs)?;
         // SBDSOFFSET, five bits in two's complement.
         let ds_offset = i64::from((flags >> 10) & 0x1f) - i64::from(flags & 0x4000 != 0) * 32;
         let p = Text {
@@ -578,7 +608,7 @@ impl State {
             let ids = huffman::symbol_ids(&mut bits, symbols.len())?;
             Coder::huffman(bits, &tables, Ids::Table(Box::new(ids)))
         } else {
-            Coder::arith(rest, symbol::code_length(symbols.len()))
+            Coder::arith(rest, symbol::code_length(symbols.len()), &self.budget)
         };
         let known = Symbols {
             first: &symbols,
