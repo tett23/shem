@@ -754,6 +754,16 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 - 画像の幅と高さは 2^16 まで、タイルの数は 2^16 まで、コードブロックの数は区画（precinct）の数と合わせて 2^22 までとし、超えれば `JPEG 2000 image too large` のエラーにする。全ての成分の標本の数は 2^26 以下とし、超えれば標本を作る前に `image larger than 67108864 samples` のエラーにする。
 - 第 2 部以降の拡張（`CAP`、`CPF`、`FF70` から `FF7F` の標記、`COD` の多成分の変換と任意のウェーブレット、第 2 部の形式の値）は `unsupported JPEG 2000 extension` のエラーにする。壊れた符号は `corrupt JPEG 2000 data: <内容>` のエラーにする。
 
+復号器は、ISO/IEC 15444-4 の適合の試験の符号の流れと参照の画像で確かめる（[ADR 0082](adr/0082-download-jpeg-2000-conformance-codestreams.md)）。
+試験のファイルは、条件が JPEG 2000 の規格のほかの用途に権利を与えないので、リポジトリに置かない。
+`scripts/fetch-jpx-conformance.sh` が、openjpeg-data の固定の commit から 86 本を取得し、`tests/fixtures/jpx/conformance.sha256` の SHA-256 で確かめて、`tests/fixtures/jpx/conformance/` に置く。
+テスト `tests/jpx_conformance.rs` は、全体の解像度で復号して比べられる項目を比べる。
+
+- クラス 1 は、p0_08 のほかの 22 本の全成分（p0_13 は第 0 から第 3 成分）を、クラス 0 は、ResFactor が 0 の 13 本の第 0 成分を比べる。p0_08 と、ResFactor が 1 以上のクラス 0 の項目は、解像度を下げる復号が要るので比べない。
+- 成分ごとに、幅、高さ、精度が参照の PGX と合い、標本の差の絶対値の最大（PEAK）と平均二乗誤差（MSE）が許容の値以下であれば通る。符号付きの参照は、`2^(p − 1)` を足してから比べる。MSE は千分の一を単位にした整数で比べる。
+- クラス 1 の 22 本は、すべて通る。クラス 0 の p0_03、p0_07、p0_10、p0_13、p0_15、p1_04 は既知の失敗としてテストの表に置き、落ちることを確かめる（[ロードマップ](roadmap.md)）。
+- このテストは `#[ignore]` を付けており、通常の `cargo test` では走らない。CI の `rust (ubuntu-24.04)` は、ファイルを取得して必ず走らせ、ファイルが無ければ失敗する。
+
 ### JBIG2
 
 `JBIG2Decode` の標本は、自前の JBIG2（ITU-T T.88）の復号器で読む（[ADR 0070](adr/0070-jbig2-decoder.md)）。

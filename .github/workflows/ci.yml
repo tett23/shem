@@ -127,6 +127,31 @@ jobs:
       - name: Test CI latency measurement
         if: env.RUNNER_LABEL == 'ubuntu-24.04'
         run: sh scripts/ci/test-ci-latency.sh
+      # The JPEG 2000 conformance files are fetched, not committed
+      # (docs/adr/0082). The cache is saved before the test, so that a
+      # failing test keeps it.
+      - name: Restore the JPEG 2000 conformance files
+        id: jpx-conformance
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/fixtures/jpx/conformance
+          key: jpx-conformance-${{ hashFiles('tests/fixtures/jpx/conformance.sha256') }}
+      - name: Fetch the JPEG 2000 conformance files
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: sh scripts/fetch-jpx-conformance.sh
+      - name: Save the JPEG 2000 conformance files
+        if: env.RUNNER_LABEL == 'ubuntu-24.04' && steps.jpx-conformance.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/fixtures/jpx/conformance
+          key: jpx-conformance-${{ hashFiles('tests/fixtures/jpx/conformance.sha256') }}
+      - name: Test the fetch of the JPEG 2000 conformance files
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: sh scripts/test-fetch-jpx-conformance.sh
+      - name: JPEG 2000 conformance
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: cargo test --locked --test jpx_conformance -- --ignored
 
   rust-linux-arm:
     needs: classify
