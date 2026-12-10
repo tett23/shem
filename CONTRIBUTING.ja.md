@@ -69,6 +69,29 @@ v1 では、汎用の PDF のラスタライザを目指す。
 - どの機械でも同じ出力になるよう、描画には整数と固定小数点の演算だけを使う。入力から画素までの経路で浮動小数点数を使わない。
 - flaky なテストを、通るまで再実行しない。原因を見つけて直す。
 
+## fuzzing
+
+fuzz のターゲットは `tests/fuzz/targets.rs` の関数で、`fuzz/` の crate がビルドする（[ADR 0081](docs/adr/0081-coverage-guided-fuzzing.md)）。
+定期のワークフローが毎日走らせる。プルリクエストでは走らせない。
+手元でターゲットを走らせるには、cargo-fuzz 0.13.2 を入れ、リポジトリのルートで `rust-toolchain.toml` のツールチェーンを使って走らせる。
+ターゲットは `render`、`inflate`、`ccitt`、`jbig2`、`jpeg`、`jpx`、`content`、`image` である。
+
+```sh
+cargo install --locked cargo-fuzz@0.13.2
+cargo fuzz build -O -a -s none
+sh scripts/ci/fuzz-seeds.sh jpx /tmp/seeds/jpx
+cargo fuzz run -O -a -s none jpx fuzz/corpus/jpx /tmp/seeds/jpx -- \
+  -max_total_time=60 -timeout=10 -rss_limit_mb=2048 -max_len=2097152
+```
+
+ターゲットが入力を見つけると、libFuzzer はそれを `fuzz/artifacts/<ターゲット>/` に書く。定期のワークフローは、そのディレクトリを成果物として上げる。
+見つけた入力を退行のテストに加えるには、次のようにする。
+
+1. `cargo fuzz run -O -a -s none <ターゲット> <入力>` で再現する。
+2. 入力を `tests/fixtures/fuzz/<ターゲット>/` に置き、`cargo test --test fuzz_regressions` が失敗することを確かめる。
+3. 直す。パニックを、仕様がすでに定めるエラーに変えるだけの修正は [ADR 0081](docs/adr/0081-coverage-guided-fuzzing.md) の下で行う。新しい上限や振る舞いの変更は、新しい ADR から始める。
+4. まだ直さないときは、代わりに入力を `tests/fixtures/fuzz-pending/<ターゲット>/` に置く。どのテストもそこを読まない。そのパスを書いた項目を docs/roadmap.md に足す。
+
 ## Git
 
 - `main` を rebase しない。ブランチは、マージするまでは rebase してよい。

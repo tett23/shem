@@ -1051,6 +1051,20 @@ PNG と Wasm の検査は、同じ CI がビルドした Linux x86-64 のネイ�
 時刻がそろう試行が 20 件に満たない場合は参考値を報告する。
 計測と報告はマージの必須チェックに加えない（[予算の一覧](budgets.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 
+## fuzzing
+
+壊れた入力でパニックせず、時間とメモリを使い尽くさないことを、カバレッジを手がかりにする fuzzing で確かめる（[ADR 0081](adr/0081-coverage-guided-fuzzing.md)）。
+fuzzer から入力を受けて shem の関数を呼ぶ関数を、ターゲットと呼ぶ。
+
+- ターゲットの本体は `tests/fuzz/targets.rs` の八つの関数である。`fuzz/` の crate `shem-fuzz` の包みと、退行のテスト `tests/fuzz_regressions.rs` が、同じファイルを取り込む。`fuzz/` は自分の workspace と `fuzz/Cargo.lock` を持ち、shem の `Cargo.toml` と `Cargo.lock` は変えない。依存は `libfuzzer-sys` と、それが引く crate だけである。
+- ターゲットは、`render`（`Document::parse` で開き、最初の 3 ページを 18 DPI で二つの `FontCache` で描き、ページごとに二つの結果が等しいことを表明する）、`inflate`、`ccitt`、`jbig2`、`jpeg`、`jpx`、`content`、`image` である。`ccitt` は先頭の 4 バイトを `Params` として、`jbig2` は先頭の 2 バイトを globals の長さとして読む。頭の長さに足りない入力は、足りない分を 0 として読む。
+- ビルドは、`rust-toolchain.toml` の版で `cargo fuzz build -O -a -s none` とする。デバッグの表明と整数のあふれの検査を有効にし、AddressSanitizer は付けない。
+- 種の入力は、`scripts/ci/fuzz-seeds.sh` がリポジトリのファイルからターゲットごとに集める。`ccitt` の種は、`tests/fixtures/ccitt/` の符号に `Params` の 4 バイトを付けて `fuzz/seeds/ccitt/` に置く。`jbig2` と `content` は空から始める。
+- 定期の CI（`.github/workflows/fuzz.yml`）は、毎日一度と `workflow_dispatch` で、`ubuntu-24.04` でターゲットごとのジョブを走らせる。各ジョブは `-max_total_time=600 -timeout=10 -rss_limit_mb=2048 -max_len=2097152` で走らせる。権限は `contents: read` だけで、issue やコメントは書かない。コーパスは `cargo fuzz cmin` で縮めてから、ターゲットごとに `actions/cache` に置く。
+- パニック、時間切れ、メモリの超過、`render` の二つの結果の違いを見つけたジョブは失敗し、`fuzz/artifacts/<ターゲット>/` を成果物に上げる。
+- 見つけた入力は、`cargo fuzz run -O -a -s none <ターゲット> <入力>` で再現してから直す。パニックを仕様がすでに定めるエラーに直すだけの変更は [ADR 0081](adr/0081-coverage-guided-fuzzing.md) の下で行い、新しい上限を置く変更と振る舞いを変える変更は新しい ADR から始める。
+- 直した入力は `tests/fixtures/fuzz/<ターゲット>/` に置き、退行のテストが通常の CI の `cargo test` でそこのすべてのファイルをターゲットの関数に通す。まだ直していない入力は `tests/fixtures/fuzz-pending/<ターゲット>/` に置き、退行のテストは読まない。
+
 ## 破棄した ADR
 
 なし。
