@@ -1,6 +1,6 @@
 # ADR 0082: JPEG 2000 の適合の試験のファイルを、テストのときに取得して比べる
 
-Status: accepted
+Status: superseded [{"part":"実装すること（取得するファイルの本数、テストのクラス 0 の比較）、不変条件 I6、受けいれ条件 A1","by":["docs/adr/0084-drop-jpeg-2000-class-0-comparisons.md"],"kind":"replace"}]
 
 ## 文脈
 

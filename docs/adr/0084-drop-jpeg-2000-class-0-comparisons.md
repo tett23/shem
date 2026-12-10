@@ -1,6 +1,6 @@
 # ADR 0084: JPEG 2000 の適合の試験で、クラス 0 の参照と比べるのをやめる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
