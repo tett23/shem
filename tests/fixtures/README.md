@@ -167,3 +167,5 @@ yet, no test reads them, and docs/roadmap.md lists them.
 | `fuzz/jpx/code-block-size-overflow.bin` | 108 bytes whose COD has a code-block height exponent byte of 255, which overflowed a `u8` when 2 was added; now `corrupt JPEG 2000 data: coding style` |
 | `fuzz-pending/jbig2/slow-data.bin` | 30 bytes of JBIG2 data, with no globals, that take more than 10 seconds to decode; found by the trial run of docs/adr/0081 with the data as the whole input, and given the 2-byte header `00 00` of the target |
 | `fuzz-pending/jbig2/slow-globals.bin` | 30 bytes, all of them globals by the header `F1 5B`, that take more than 10 seconds to decode; found by a 60-second local run of the `jbig2` target |
+| `fuzz/image/ppm-size-overflow.bin` | a PPM header of 12222222222222222222 × 13 pixels, whose product overflowed a `u64`; now `the image is too large: ...`; found by the first scheduled-workflow run |
+| `fuzz-pending/jbig2/slow-ci.bin` | 43 bytes, all of them data after the header `00 00` (no globals), that take more than 10 seconds to decode; found by the first scheduled-workflow run |

@@ -102,3 +102,11 @@ fn rejects_what_shem_does_not_write() {
     assert!(error_of(b"GIF89a").contains("neither PNG nor PPM"));
     assert!(error_of(b"P6\n100000 100000\n255\n").contains("too large"));
 }
+
+#[test]
+fn adr0081_i1_a_ppm_size_whose_product_overflows_is_too_large() {
+    assert_eq!(
+        error_of(b"P6\n12222222222222222222 13\n255\n"),
+        "the image is too large: 12222222222222222222 \u{d7} 13 pixels"
+    );
+}
