@@ -190,3 +190,48 @@ fn adr0071_i9_a_part_2_marker_is_an_extension() {
         "unsupported JPEG 2000 extension"
     );
 }
+
+/// `gray-1x1.j2k` with the exponents of the width and height of its code
+/// blocks (SPcod, T.800 A.6.1) set to `x` and `y`. The image is one pixel,
+/// so the size of a code block does not change its samples.
+fn with_code_block_exponents(x: u8, y: u8) -> Vec<u8> {
+    let mut data = fixture("gray-1x1.j2k");
+    // COD is at 45: the marker, its length, Scod, SGcod (4 bytes) and the
+    // decomposition levels come before the two exponents.
+    assert_eq!(data[45..47], [0xFF, 0x52]);
+    data[55] = x;
+    data[56] = y;
+    data
+}
+
+#[test]
+fn adr0081_i1_jpx_code_block_exponents() {
+    let original = decode(&fixture("gray-1x1.j2k")).unwrap();
+    [(8, 0), (0, 8)].into_iter().for_each(|(x, y)| {
+        let image = decode(&with_code_block_exponents(x, y)).unwrap();
+        assert_eq!(
+            image.planes[0].samples, original.planes[0].samples,
+            "{x} {y}"
+        );
+    });
+    [
+        (5, 5),
+        (253, 0),
+        (254, 0),
+        (255, 0),
+        (0, 253),
+        (0, 254),
+        (0, 255),
+    ]
+    .into_iter()
+    .for_each(|(x, y)| {
+        assert_eq!(
+            decode(&with_code_block_exponents(x, y))
+                .map(drop)
+                .unwrap_err()
+                .to_string(),
+            "corrupt JPEG 2000 data: coding style",
+            "{x} {y}"
+        );
+    });
+}

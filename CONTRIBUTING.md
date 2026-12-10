@@ -69,6 +69,29 @@ The plan of each version is in [docs/roadmap.md](docs/roadmap.md).
 - The rendering uses integer and fixed-point arithmetic only, so that its output is the same on every machine. Do not use floating-point numbers on the path from the input to the pixels.
 - Do not rerun a flaky test until it passes. Find the cause and fix it.
 
+## Fuzzing
+
+The fuzz targets are the functions of `tests/fuzz/targets.rs`, built by the crate in `fuzz/` ([ADR 0081](docs/adr/0081-coverage-guided-fuzzing.md)).
+A scheduled workflow runs them every day; pull requests do not run them.
+To run a target locally, install cargo-fuzz 0.13.2 and run it from the root of the repository with the toolchain of `rust-toolchain.toml`.
+The targets are `render`, `inflate`, `ccitt`, `jbig2`, `jpeg`, `jpx`, `content` and `image`.
+
+```sh
+cargo install --locked cargo-fuzz@0.13.2
+cargo fuzz build -O -a -s none
+sh scripts/ci/fuzz-seeds.sh jpx /tmp/seeds/jpx
+cargo fuzz run -O -a -s none jpx fuzz/corpus/jpx /tmp/seeds/jpx -- \
+  -max_total_time=60 -timeout=10 -rss_limit_mb=2048 -max_len=2097152
+```
+
+When a target finds an input, libFuzzer writes it to `fuzz/artifacts/<target>/`; the scheduled workflow uploads that directory as an artifact.
+To add a found input to the regression tests:
+
+1. Reproduce it with `cargo fuzz run -O -a -s none <target> <input>`.
+2. Put the input in `tests/fixtures/fuzz/<target>/`, and see `cargo test --test fuzz_regressions` fail.
+3. Fix it. A fix that only turns a panic into an error the specification already defines is made under [ADR 0081](docs/adr/0081-coverage-guided-fuzzing.md); a new limit or a change of behavior starts with a new ADR.
+4. If it is not fixed yet, put the input in `tests/fixtures/fuzz-pending/<target>/` instead, which no test reads, and add an item with its path to docs/roadmap.md.
+
 ## Git
 
 - Do not rebase `main`. A branch may be rebased until it is merged.
