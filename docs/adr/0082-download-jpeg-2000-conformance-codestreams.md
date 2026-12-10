@@ -1,6 +1,6 @@
 # ADR 0082: JPEG 2000 の適合の試験のファイルを、テストのときに取得して比べる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

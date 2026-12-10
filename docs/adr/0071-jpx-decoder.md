@@ -1,6 +1,6 @@
 # ADR 0071: JPXDecode（JPEG 2000）の復号器
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A1","by":["docs/adr/0082-download-jpeg-2000-conformance-codestreams.md"],"kind":"replace"}]
 
 ## 文脈
 
