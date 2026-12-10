@@ -68,7 +68,7 @@ Download the archive for your platform and `SHA256SUMS` from [Releases](https://
 | `shem.wasm` | WebAssembly, for browsers and Deno (the same name in every release) |
 
 ```sh
-tag=v0.1.0-rc11
+tag=v0.1.0-rc12
 target=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/shem-$tag-$target.tar.gz"
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/SHA256SUMS"
