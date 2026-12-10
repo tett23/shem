@@ -19,7 +19,8 @@ fn check_size(width: u64, height: u64) -> Result<(usize, usize)> {
     if width == 0 || height == 0 {
         return Err(bad("no pixels"));
     }
-    if width * height > MAX_PIXELS {
+    // A PPM size may be any u64, so the product saturates (docs/adr/0081).
+    if width.saturating_mul(height) > MAX_PIXELS {
         return Err(Error::new(format!(
             "the image is too large: {width} × {height} pixels"
         )));
