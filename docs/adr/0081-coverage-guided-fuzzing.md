@@ -1,6 +1,6 @@
 # ADR 0081: カバレッジを手がかりにする fuzzing を定期に走らせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
