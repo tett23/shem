@@ -153,3 +153,17 @@ follow simple formulas.
 | `index.j2k` | 4 × 2 gray samples `0 1 2 3 0 1 2 3`, the indices of a palette: `-n 2` |
 | `yuv420.j2k`, `yuv.raw` | a 6 × 4 image of three components, the second and third subsampled by 2 × 2, without MCT: `-F 6,4,3,8,u@1x1:2x2:2x2 -mct 0 -n 2`, and its planar source |
 | `rgba.j2k`, `rgba.raw` | a 4 × 4 image of four components (RGB and an opacity): `-F 4,4,4,8,u@1x1:1x1:1x1:1x1 -n 2`, and its planar source |
+
+## fuzz/ and fuzz-pending/
+
+Inputs that the fuzzing found (docs/adr/0081), each in the directory of its
+target and in the input format of that target (`tests/fuzz/targets.rs`).
+`tests/fuzz_regressions.rs` runs every file of `fuzz/<target>/` through the
+function of its target; the inputs of `fuzz-pending/<target>/` are not fixed
+yet, no test reads them, and docs/roadmap.md lists them.
+
+| File | Contents |
+|---|---|
+| `fuzz/jpx/code-block-size-overflow.bin` | 108 bytes whose COD has a code-block height exponent byte of 255, which overflowed a `u8` when 2 was added; now `corrupt JPEG 2000 data: coding style` |
+| `fuzz-pending/jbig2/slow-data.bin` | 30 bytes of JBIG2 data, with no globals, that take more than 10 seconds to decode; found by the trial run of docs/adr/0081 with the data as the whole input, and given the 2-byte header `00 00` of the target |
+| `fuzz-pending/jbig2/slow-globals.bin` | 30 bytes, all of them globals by the header `F1 5B`, that take more than 10 seconds to decode; found by a 60-second local run of the `jbig2` target |
