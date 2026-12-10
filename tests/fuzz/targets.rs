@@ -13,6 +13,10 @@ use shem::{ccitt, content, flate, image, jbig2, jpeg, jpx};
 /// The most bytes that a decoder of a target writes.
 const LIMIT: usize = 1 << 26;
 
+/// The most bytes of the page of `jbig2`, so that its work is at most
+/// 2^22 + 2^20 units (docs/adr/0083). `render` tries larger pages.
+const JBIG2_LIMIT: usize = 1 << 16;
+
 /// The pages of a document that `render` draws.
 const PAGES: usize = 3;
 
@@ -108,11 +112,12 @@ pub fn ccitt(data: &[u8]) -> Result<()> {
 }
 
 /// Two bytes of the length `n` of the globals, big-endian, then `n` bytes
-/// of globals (or as many as there are), then the data.
+/// of globals (or as many as there are), then the data. The page has at
+/// most [`JBIG2_LIMIT`] bytes.
 pub fn jbig2(data: &[u8]) -> Result<()> {
     let ([n0, n1], rest) = header::<2>(data);
     let (globals, data) = rest.split_at(usize::from(u16::from_be_bytes([n0, n1])).min(rest.len()));
-    jbig2::decode(data, globals, LIMIT).map(drop)
+    jbig2::decode(data, globals, JBIG2_LIMIT).map(drop)
 }
 
 pub fn jpeg(data: &[u8]) -> Result<()> {

@@ -775,6 +775,7 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 - ページの高さが `0xFFFFFFFF` なら、ページはストライプの終わりと領域の下の端まで、既定の画素で伸びる。長さが `0xFFFFFFFF` のセグメントは、直接の一般の領域（38、39）だけを認め、算術符号なら `FFAC`、MMR なら `0000` と領域の行の数が続く所までを長さとする。
 - JBIG2 の画素は 1 が黒である。出力はページの画像の各バイトを反転し、DeviceGray の標本の 0 が黒になるようにする。行はバイトの境目にそろえる。
 - 記号の辞書と文字の領域の記号の数、パターンの数は 2^20 まで、記号一つは 2^24 画素まで、参照をたどるセグメントの鎖の長さは 2^16 までとする。ページのほかの画像（記号、領域、パターン、置いた記号）のバイト数の合計は 2^26 までとする。ページの画像は 2^26 バイトまでとする。これらを超えれば、確保の前に `JBIG2 data too large` のエラーにする。ページの画像が呼び出し側の伸長の上限（画像の標本のバイト数）を超えれば、ほかの段と同じ `decoded data larger than <上限> bytes` のエラーにする（[ADR 0021](adr/0021-limits-on-hostile-input.md)）。
+- 復号の一度の呼び出し（`JBIG2Globals` とストリームの両方）の仕事を一つの数で数え、すべての手続きで共有する（[ADR 0083](adr/0083-bound-jbig2-decoding-work.md)）。仕事には、算術符号の復号 1 回につき 1、一般の領域と精細化の領域の 1 行（予測で飛ばす行と幅 0 の行を含む）につき 1、MMR の一般の領域の高さ、画像を重ねるときの重ねる行の数 × (1 + 重ねる列の数)、ハーフトーンの格子のグレースケールの画像の復号とパターンを置くループのそれぞれに格子の高さ × (1 + 格子の幅) を足す。仕事の上限は、呼び出し側の上限（ページの画像のバイト数）を `limit` として `min(64 × limit + 2^20, 2^30)` である。足すと上限を超える仕事はせずに、`JBIG2 data too large` のエラーにする。参照するセグメントの記号を集めるときは、集めた数が 2^20 を超えた時点で同じエラーにする。
 - 壊れたデータは `corrupt JBIG2 data: <内容>` のエラーにする。
 
 ### 画像を描く
@@ -1067,7 +1068,7 @@ PNG と Wasm の検査は、同じ CI がビルドした Linux x86-64 のネイ�
 fuzzer から入力を受けて shem の関数を呼ぶ関数を、ターゲットと呼ぶ。
 
 - ターゲットの本体は `tests/fuzz/targets.rs` の八つの関数である。`fuzz/` の crate `shem-fuzz` の包みと、退行のテスト `tests/fuzz_regressions.rs` が、同じファイルを取り込む。`fuzz/` は自分の workspace と `fuzz/Cargo.lock` を持ち、shem の `Cargo.toml` と `Cargo.lock` は変えない。依存は `libfuzzer-sys` と、それが引く crate だけである。
-- ターゲットは、`render`（`Document::parse` で開き、最初の 3 ページを 18 DPI で二つの `FontCache` で描き、ページごとに二つの結果が等しいことを表明する）、`inflate`、`ccitt`、`jbig2`、`jpeg`、`jpx`、`content`、`image` である。`ccitt` は先頭の 4 バイトを `Params` として、`jbig2` は先頭の 2 バイトを globals の長さとして読む。頭の長さに足りない入力は、足りない分を 0 として読む。
+- ターゲットは、`render`（`Document::parse` で開き、最初の 3 ページを 18 DPI で二つの `FontCache` で描き、ページごとに二つの結果が等しいことを表明する）、`inflate`、`ccitt`、`jbig2`、`jpeg`、`jpx`、`content`、`image` である。`ccitt` は先頭の 4 バイトを `Params` として、`jbig2` は先頭の 2 バイトを globals の長さとして読む。頭の長さに足りない入力は、足りない分を 0 として読む。`jbig2` は、ページの画像のバイト数の上限 `limit` に 2^16 を渡す。仕事の上限は 2^22 + 2^20 になり、大きな画像の仕事は `render` が PDF の `Width` と `Height` を通して試す（[ADR 0083](adr/0083-bound-jbig2-decoding-work.md)）。
 - ビルドは、`rust-toolchain.toml` の版で `cargo fuzz build -O -a -s none` とする。デバッグの表明と整数のあふれの検査を有効にし、AddressSanitizer は付けない。
 - 種の入力は、`scripts/ci/fuzz-seeds.sh` がリポジトリのファイルからターゲットごとに集める。`ccitt` の種は、`tests/fixtures/ccitt/` の符号に `Params` の 4 バイトを付けて `fuzz/seeds/ccitt/` に置く。`jbig2` と `content` は空から始める。
 - 定期の CI（`.github/workflows/fuzz.yml`）は、毎日一度と `workflow_dispatch` で、`ubuntu-24.04` でターゲットごとのジョブを走らせる。各ジョブは `-max_total_time=600 -timeout=10 -rss_limit_mb=2048 -max_len=2097152` で走らせる。権限は `contents: read` だけで、issue やコメントは書かない。コーパスは `cargo fuzz cmin` で縮めてから、ターゲットごとに `actions/cache` に置く。

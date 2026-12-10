@@ -1,6 +1,6 @@
 # ADR 0083: JBIG2 の復号の仕事に上限を置く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

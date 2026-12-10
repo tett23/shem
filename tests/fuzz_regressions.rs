@@ -1,7 +1,7 @@
 //! The inputs that the fuzzing found, and the edges of every target
 //! (docs/adr/0081). Each file of `tests/fixtures/fuzz/<target>/` goes
 //! through the function of that target; the inputs that are not fixed yet
-//! are in `tests/fixtures/fuzz-pending/`, which no test reads.
+//! go in `tests/fixtures/fuzz-pending/`, which no test reads.
 
 #[path = "fuzz/targets.rs"]
 mod targets;

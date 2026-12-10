@@ -1841,3 +1841,156 @@ pub(crate) fn globals_and_page() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         samples(&text.expected),
     )
 }
+
+// The work of a call (docs/adr/0083).
+
+#[test]
+fn adr0083_i6_work_limit() {
+    assert_eq!(work_limit(0), 1 << 20);
+    assert_eq!(work_limit(16_760_832), 1_073_741_824);
+    assert_eq!(work_limit(16_760_833), 1 << 30);
+    assert_eq!(work_limit(usize::MAX), 1 << 30);
+}
+
+/// Decodes `data` and `globals` with the work limit of `limit`, asserts
+/// that the work stayed within it, and gives the result.
+fn within(data: &[u8], globals: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let (result, work) = decode_counting(data, globals, limit);
+    assert!(
+        work <= work_limit(limit),
+        "work {work} past {}",
+        work_limit(limit)
+    );
+    result
+}
+
+fn too_large_within(data: &[u8], globals: &[u8], limit: usize) {
+    let error = within(data, globals, limit).unwrap_err();
+    assert_eq!(error.to_string(), "JBIG2 data too large");
+}
+
+#[test]
+fn adr0083_i1_the_fuzzed_inputs_stay_within_the_limit() {
+    let inputs: [(&str, &[u8]); 3] = [
+        (
+            "slow-data.bin",
+            include_bytes!("../../tests/fixtures/fuzz/jbig2/slow-data.bin"),
+        ),
+        (
+            "slow-globals.bin",
+            include_bytes!("../../tests/fixtures/fuzz/jbig2/slow-globals.bin"),
+        ),
+        (
+            "slow-ci.bin",
+            include_bytes!("../../tests/fixtures/fuzz/jbig2/slow-ci.bin"),
+        ),
+    ];
+    for (name, input) in inputs {
+        // The form of the fuzz target: the length of the globals in two
+        // bytes, the globals, and the data.
+        let n = usize::from(u16::from_be_bytes([input[0], input[1]]));
+        let (globals, data) = input[2..].split_at(n.min(input.len() - 2));
+        for limit in [1 << 16, 1] {
+            let result = within(data, globals, limit);
+            if name == "slow-data.bin" {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "JBIG2 data too large",
+                    "{name}, limit {limit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0083_i1_i3_zero_width_regions_count_their_rows() {
+    // An intermediate generic region of width 0 and TPGDON.
+    let mut data = region_info(0, 0xffff_ffff, 0, 0, 0);
+    data.push(8);
+    data.extend(at_bytes(&DEFAULT_AT));
+    too_large_within(&segment(1, 36, &[], &data), &[], 1);
+    // An immediate refinement region of width 0 and TPGRON over a page of
+    // width 0, with no referred region.
+    let mut data = region_info(0, 0xffff_ffff, 0, 0, 0);
+    data.push(2);
+    data.extend(at_bytes(&[(-1, -1), (-1, -1)]));
+    let mut stream = page_info(0, 1, 0, 0);
+    stream.extend(segment(1, 42, &[], &data));
+    too_large_within(&stream, &[], 1);
+}
+
+/// The pattern dictionary 1 of one pattern, and an intermediate halftone
+/// region of `256 × 256` over it with a grid of `width × height`.
+fn one_pattern_halftone(pattern: &Image, width: u32, height: u32) -> Vec<u8> {
+    let mut data = region_info(256, 256, 0, 0, 0);
+    data.push(0);
+    [width, height, 0, 0]
+        .iter()
+        .for_each(|v| data.extend(v.to_be_bytes()));
+    [1u16 << 8, 0]
+        .iter()
+        .for_each(|v| data.extend(v.to_be_bytes()));
+    let mut stream = pattern_dictionary(1, std::slice::from_ref(pattern), 0, false);
+    stream.extend(segment(2, 20, &[1], &data));
+    stream
+}
+
+#[test]
+fn adr0083_i1_i3_halftone_cells_count() {
+    // A pattern of 255 × 255 on 128 × 128 cells.
+    let pattern = vec![vec![true; 255]; 255];
+    too_large_within(&one_pattern_halftone(&pattern, 128, 128), &[], 1);
+    // A grid of width 0.
+    let pattern = vec![vec![true]];
+    too_large_within(&one_pattern_halftone(&pattern, 0, 0xffff_ffff), &[], 1);
+}
+
+#[test]
+fn adr0083_i4_symbol_references_stop_at_the_limit() {
+    // A dictionary of 2^20 symbols of 0 × 1 pixels in Huffman coding, and
+    // a text region that refers to it twice.
+    let empty: Vec<Image> = vec![vec![Vec::new()]; MAX_SYMBOLS];
+    let mut data = region_info(1, 1, 0, 0, 0);
+    data.extend(0u16.to_be_bytes());
+    data.extend(0u32.to_be_bytes());
+    let stream = |refs: &[u32]| {
+        let mut out = page_info(1, 1, 0, 0);
+        out.extend(symbol_dictionary(1, &[], &empty, true, 0, false));
+        out.extend(segment(2, 6, refs, &data));
+        out
+    };
+    assert!(within(&stream(&[1]), &[], LIMIT).is_ok());
+    too_large_within(&stream(&[1, 1]), &[], LIMIT);
+}
+
+#[test]
+fn adr0083_i1_i2_work_at_the_limit() {
+    let mut random = Random(0x0083);
+    let (w, h) = (13, 5);
+    let image = image(&mut random, w, h);
+    let mut data = page(&image, 0);
+    data.extend(generic_segment(
+        1,
+        38,
+        &image,
+        0,
+        0,
+        0,
+        0,
+        &DEFAULT_AT,
+        false,
+    ));
+    // A row and a decoding a pixel of the region, and the rows and the
+    // columns drawn on the page.
+    let work = (h + w * h + h * (1 + w)) as u64;
+    let (result, counted) = decode_counting(&data, &[], LIMIT);
+    assert_eq!(result.unwrap(), samples(&image));
+    assert_eq!(counted, work);
+    let (result, counted) = decode_within(&data, &[], LIMIT, work);
+    assert_eq!(result.unwrap(), samples(&image));
+    assert_eq!(counted, work);
+    let (result, counted) = decode_within(&data, &[], LIMIT, work - 1);
+    assert_eq!(result.unwrap_err().to_string(), "JBIG2 data too large");
+    assert!(counted < work);
+}

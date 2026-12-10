@@ -113,7 +113,7 @@ pub(crate) fn decode(
         ]);
         Coder::huffman(Bits::new(rest), &tables, Ids::Fixed(len.max(1) as u8))
     } else {
-        Coder::arith(rest, len)
+        Coder::arith(rest, len, budget)
     };
     let mut gb = Vec::new();
     let mut gr = Vec::new();

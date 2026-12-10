@@ -2,10 +2,35 @@
 //! region decoding (T.88 6.3), and the integer and symbol ID decoders of
 //! Annex A that the other procedures share.
 
-use super::bitmap::{Bitmap, Budget};
+use super::bitmap::{Bitmap, Budget, Work};
 use crate::ccitt;
 use crate::error::Result;
 use crate::mq::{Context, Decoder};
+
+/// The arithmetic decoder of JBIG2: the MQ-decoder that JPEG 2000 shares,
+/// each decoding a unit of the work of the call (docs/adr/0083).
+pub(crate) struct Arith<'a> {
+    d: Decoder<'a>,
+    work: Work,
+}
+
+impl<'a> Arith<'a> {
+    /// A decoder over `data`, its work counted in `budget`.
+    pub(crate) fn new(data: &'a [u8], budget: &Budget) -> Arith<'a> {
+        Arith {
+            d: Decoder::new(data),
+            work: budget.counter(),
+        }
+    }
+
+    /// The next decision in the context `cx`, or the error when it would
+    /// pass the limit of the work.
+    #[inline]
+    pub(crate) fn decode(&mut self, cx: &mut Context) -> Result<u8> {
+        self.work.add(1)?;
+        Ok(self.d.decode(cx))
+    }
+}
 
 /// The contexts of the generic region decoding: 2^16, the most a
 /// template uses.
@@ -97,9 +122,9 @@ fn context(g: &Generic, b: &Bitmap, x: i64, y: i64) -> usize {
 }
 
 /// Decodes a generic region in arithmetic coding (T.88 6.2.5), the
-/// pixels of `skip` white.
+/// pixels of `skip` white. Each row is a unit of work.
 pub(crate) fn decode(
-    d: &mut Decoder,
+    d: &mut Arith,
     cx: &mut [Context],
     g: &Generic,
     skip: Option<&Bitmap>,
@@ -110,8 +135,9 @@ pub(crate) fn decode(
     let sltp = [0x9b25, 0x0795, 0x00e5, 0x0195][usize::from(g.template & 3)];
     let mut ltp = 0;
     for y in 0..g.height {
+        budget.work(1)?;
         if g.tpgdon {
-            ltp ^= d.decode(&mut cx[sltp]);
+            ltp ^= d.decode(&mut cx[sltp])?;
             if ltp == 1 {
                 if y > 0 {
                     b.copy_row(y - 1, y);
@@ -124,7 +150,7 @@ pub(crate) fn decode(
                 continue;
             }
             let c = context(g, &b, x as i64, y as i64);
-            if d.decode(&mut cx[c]) == 1 {
+            if d.decode(&mut cx[c])? == 1 {
                 b.set(x, y, 1);
             }
         }
@@ -133,7 +159,7 @@ pub(crate) fn decode(
 }
 
 /// Decodes a generic region in MMR (T.88 6.2.6) from the start of
-/// `data`; returns it and the bytes read.
+/// `data`; returns it and the bytes read. Its height is its work.
 pub(crate) fn mmr(
     data: &[u8],
     width: usize,
@@ -141,6 +167,7 @@ pub(crate) fn mmr(
     budget: &mut Budget,
 ) -> Result<(Bitmap, usize)> {
     let empty = Bitmap::new(width, height, budget)?;
+    budget.work(u64::try_from(height).unwrap_or(u64::MAX))?;
     if width == 0 || height == 0 {
         return Ok((empty, 0));
     }
@@ -207,9 +234,10 @@ fn typical(reference: &Bitmap, x: i64, y: i64) -> Option<u8> {
         .then_some(v)
 }
 
-/// Decodes a generic refinement region (T.88 6.3.5).
+/// Decodes a generic refinement region (T.88 6.3.5). Each row is a unit
+/// of work.
 pub(crate) fn refine(
-    d: &mut Decoder,
+    d: &mut Arith,
     cx: &mut [Context],
     r: &Refinement,
     budget: &mut Budget,
@@ -219,14 +247,15 @@ pub(crate) fn refine(
     let sltp = if r.template == 0 { 0x0020 } else { 0x0008 };
     let mut ltp = 0;
     for y in 0..r.height {
+        budget.work(1)?;
         if r.tpgron {
-            ltp ^= d.decode(&mut cx[sltp]);
+            ltp ^= d.decode(&mut cx[sltp])?;
         }
         for x in 0..r.width {
             let (xi, yi) = (x as i64, y as i64);
             let pixel = match (ltp, typical(r.reference, xi - r.dx, yi - r.dy)) {
                 (1, Some(v)) => v,
-                _ => d.decode(&mut cx[refinement_context(r, &b, xi, yi)]),
+                _ => d.decode(&mut cx[refinement_context(r, &b, xi, yi)])?,
             };
             if pixel == 1 {
                 b.set(x, y, 1);
@@ -244,37 +273,41 @@ impl Int {
         Int(vec![Context::default(); 512])
     }
 
-    fn bit(&mut self, d: &mut Decoder, prev: &mut usize) -> u8 {
-        let bit = d.decode(&mut self.0[*prev]);
+    fn bit(&mut self, d: &mut Arith, prev: &mut usize) -> Result<u8> {
+        let bit = d.decode(&mut self.0[*prev])?;
         let next = *prev << 1 | usize::from(bit);
         *prev = if *prev < 256 {
             next
         } else {
             (next & 511) | 256
         };
-        bit
+        Ok(bit)
     }
 
-    fn bits(&mut self, d: &mut Decoder, prev: &mut usize, n: u32) -> i64 {
-        (0..n).fold(0, |v, _| v << 1 | i64::from(self.bit(d, prev)))
+    fn bits(&mut self, d: &mut Arith, prev: &mut usize, n: u32) -> Result<i64> {
+        (0..n).try_fold(0, |v, _| Ok(v << 1 | i64::from(self.bit(d, prev)?)))
     }
 
     /// The next integer, or `None` for the out-of-band value.
-    pub(crate) fn decode(&mut self, d: &mut Decoder) -> Option<i64> {
+    pub(crate) fn decode(&mut self, d: &mut Arith) -> Result<Option<i64>> {
         let mut prev = 1;
-        let sign = self.bit(d, &mut prev);
+        let sign = self.bit(d, &mut prev)?;
         let ranges = [(2, 0), (4, 4), (6, 20), (8, 84), (12, 340)];
-        let (n, base) = ranges
-            .iter()
-            .copied()
-            .find(|_| self.bit(d, &mut prev) == 0)
-            .unwrap_or((32, 4436));
-        let value = self.bits(d, &mut prev, n) + base;
-        match (sign, value) {
+        // The first range whose prefix bit is 0, or the last.
+        let mut range = (32, 4436);
+        for r in ranges {
+            if self.bit(d, &mut prev)? == 0 {
+                range = r;
+                break;
+            }
+        }
+        let (n, base) = range;
+        let value = self.bits(d, &mut prev, n)? + base;
+        Ok(match (sign, value) {
             (1, 0) => None,
             (1, v) => Some(-v),
             (_, v) => Some(v),
-        }
+        })
     }
 }
 
@@ -293,10 +326,10 @@ impl Id {
         }
     }
 
-    pub(crate) fn decode(&mut self, d: &mut Decoder) -> usize {
-        let prev = (0..self.len).fold(1usize, |prev, _| {
-            prev << 1 | usize::from(d.decode(&mut self.cx[prev]))
-        });
-        prev - (1 << self.len)
+    pub(crate) fn decode(&mut self, d: &mut Arith) -> Result<usize> {
+        let prev = (0..self.len).try_fold(1usize, |prev, _| {
+            Ok(prev << 1 | usize::from(d.decode(&mut self.cx[prev])?))
+        })?;
+        Ok(prev - (1 << self.len))
     }
 }
