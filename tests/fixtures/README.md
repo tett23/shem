@@ -153,7 +153,7 @@ follow simple formulas.
 | `index.j2k` | 4 × 2 gray samples `0 1 2 3 0 1 2 3`, the indices of a palette: `-n 2` |
 | `yuv420.j2k`, `yuv.raw` | a 6 × 4 image of three components, the second and third subsampled by 2 × 2, without MCT: `-F 6,4,3,8,u@1x1:2x2:2x2 -mct 0 -n 2`, and its planar source |
 | `rgba.j2k`, `rgba.raw` | a 4 × 4 image of four components (RGB and an opacity): `-F 4,4,4,8,u@1x1:1x1:1x1:1x1 -n 2`, and its planar source |
-| `conformance.sha256` | the SHA-256 and the path in openjpeg-data of the 86 conformance files that `scripts/fetch-jpx-conformance.sh` fetches (docs/adr/0082) |
+| `conformance.sha256` | the SHA-256 and the path in openjpeg-data of the 73 conformance files that `scripts/fetch-jpx-conformance.sh` fetches (docs/adr/0082) |
 | `conformance/` | where the conformance files are fetched; not committed (`.gitignore`), because their terms grant no right for uses other than the JPEG 2000 standard. The fetched `COPYRIGHT` states the terms |
 
 ## fuzz/ and fuzz-pending/

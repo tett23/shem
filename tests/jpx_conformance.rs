@@ -1,5 +1,5 @@
-//! The conformance codestreams of JPEG 2000 (ISO/IEC 15444-4, classes 0
-//! and 1) against their reference images (docs/adr/0082).
+//! The conformance codestreams of JPEG 2000 (ISO/IEC 15444-4, class 1)
+//! against their reference images (docs/adr/0082, docs/adr/0084).
 //!
 //! The files are not in the repository: `sh scripts/fetch-jpx-conformance.sh`
 //! fetches them into `tests/fixtures/jpx/conformance/` (or the directory of
@@ -104,62 +104,10 @@ fn class1() -> Vec<Item> {
     ]
 }
 
-/// The class 0 items whose ResFactor is 0 (Tables C.1 and C.4): the first
-/// component only.
-fn class0() -> Vec<Item> {
-    let item = |codestream: &'static str, components: usize, reference, peak, mse| Item {
-        class: 0,
-        codestream,
-        components,
-        compared: vec![c(0, reference, peak, mse)],
-    };
-    vec![
-        item("p0_01.j2k", 1, "c0p0_01.pgx", 0, 0),
-        item("p0_02.j2k", 1, "c0p0_02.pgx", 0, 0),
-        item("p0_03.j2k", 1, "c0p0_03r0.pgx", 0, 0),
-        item("p0_07.j2k", 3, "c0p0_07.pgx", 10, 340),
-        item("p0_10.j2k", 3, "c0p0_10.pgx", 10, 2840),
-        item("p0_11.j2k", 1, "c0p0_11.pgx", 0, 0),
-        item("p0_12.j2k", 1, "c0p0_12.pgx", 0, 0),
-        item("p0_13.j2k", 257, "c0p0_13.pgx", 0, 0),
-        item("p0_15.j2k", 1, "c0p0_15r0.pgx", 0, 0),
-        item("p0_16.j2k", 1, "c0p0_16.pgx", 0, 0),
-        item("p1_01.j2k", 1, "c0p1_01.pgx", 0, 0),
-        item("p1_04.j2k", 1, "c0p1_04r0.pgx", 2, 550),
-        item("p1_07.j2k", 2, "c0p1_07.pgx", 0, 0),
-    ]
-}
-
 /// The known failures: the class, the codestream and the component, and
-/// why it fails, as the first run before the implementation recorded them.
-/// Each has an item in docs/roadmap.md. The class 1 references of the same
-/// codestreams match.
-const KNOWN_FAILURES: &[(&str, &str)] = &[
-    (
-        "class 0 p0_03 component 0",
-        "size 256x256, expected 128x128",
-    ),
-    (
-        "class 0 p0_07 component 0",
-        "size 2048x2048, expected 128x128",
-    ),
-    (
-        "class 0 p0_10 component 0",
-        "PEAK 191, MSE 4843.176 (tolerance PEAK 10, MSE 2.840)",
-    ),
-    (
-        "class 0 p0_13 component 0",
-        "PEAK 1, MSE 1.000 (tolerance PEAK 0, MSE 0.000)",
-    ),
-    (
-        "class 0 p0_15 component 0",
-        "size 256x256, expected 128x128",
-    ),
-    (
-        "class 0 p1_04 component 0",
-        "size 1024x1024, expected 128x128",
-    ),
-];
+/// why it fails. Each has an item in docs/roadmap.md. Empty since the class
+/// 0 references are no longer compared (docs/adr/0084).
+const KNOWN_FAILURES: &[(&str, &str)] = &[];
 
 /// A PGX image: its samples as they are, signed or not.
 #[derive(Debug, PartialEq, Eq)]
@@ -318,7 +266,7 @@ fn name(item: &Item, component: &Component) -> String {
 
 /// Every failing component, by its name, with the reason.
 fn failures(dir: &Path) -> Result<BTreeMap<String, String>, String> {
-    let items: Vec<Item> = class1().into_iter().chain(class0()).collect();
+    let items = class1();
     let missing: BTreeSet<&str> = items
         .iter()
         .flat_map(|item| {
@@ -465,6 +413,23 @@ fn adr0082_i3_i4_pgx_and_error_measure() {
     // The size and the precision must be those of the reference.
     assert!(compare(&plane(8, 1, 2, vec![10, 20]), &reference, &tolerance).is_err());
     assert!(compare(&plane(9, 2, 1, vec![10, 20]), &reference, &tolerance).is_err());
+}
+
+#[test]
+fn adr0084_i3_the_list_has_no_class_0_references() {
+    let list = include_str!("fixtures/jpx/conformance.sha256");
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 73, "lines of conformance.sha256");
+    let class0: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.split_ascii_whitespace()
+                .nth(1)
+                .is_some_and(|path| path.starts_with("baseline/conformance/c0"))
+        })
+        .collect();
+    assert!(class0.is_empty(), "class 0 references: {class0:?}");
 }
 
 #[test]
