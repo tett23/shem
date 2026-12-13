@@ -1,58 +1,89 @@
 name: ADR 0100 macOS test profile measurement
 on:
   push:
-    branches: [experiment/0100-macos-timing]
+    branches:
+      - experiment/0100-macos-timing
+      - experiment/0100-macos-timing-pilot
 permissions:
   contents: read
 jobs:
-  cold:
-    name: cold ${{ matrix.repeat }} debug ${{ matrix.debug }}
+  seed:
+    name: seed debug ${{ matrix.debug }}
     runs-on: macos-15
     timeout-minutes: 20
-    strategy: &matrix
+    strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        repeat: [1, 2, 3]
         debug: ['2', '0']
-    env:
-      TIMING_PHASE: seed
-      TIMING_SOURCE: f302fe934229737481f63585d5dacdbe6ba00cd8
-    steps: &benchmark
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    steps:
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.TIMING_SOURCE }}
+          ref: f302fe934229737481f63585d5dacdbe6ba00cd8
           persist-credentials: false
-      - name: Record runner and install Rust
+      - &record
+        name: Record runner and install Rust
         run: |
           git rev-parse HEAD
           sw_vers
           uname -m
           printf 'ImageOS=%s ImageVersion=%s\n' "$ImageOS" "$ImageVersion"
           rustup toolchain install
+          rustc -vV
           cargo --version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: adr0100-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repeat }}-${{ matrix.debug }}-${{ env.TIMING_PHASE }}
-          restore-keys: |
-            adr0100-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repeat }}-${{ matrix.debug }}-
-      - run: sh scripts/ci/check-no-float.sh
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Run Rust tests
+      - &no_float
+        run: sh scripts/ci/check-no-float.sh
+      - &fmt
+        run: cargo fmt --check
+      - &clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - &test
+        name: Run Rust tests
         env:
           CARGO_PROFILE_TEST_DEBUG: ${{ matrix.debug }}
         run: cargo test --locked
+      - name: Save the matching seed
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: &cache_paths |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: &seed_key adr0100-warm-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.debug }}-seed
   warm:
     name: warm ${{ matrix.repeat }} debug ${{ matrix.debug }}
-    needs: cold
+    needs: seed
     runs-on: macos-15
     timeout-minutes: 20
-    strategy: *matrix
-    env:
-      TIMING_PHASE: measure
-      TIMING_SOURCE: a9b37bea55f544c9e5b1f895e5f9385ae1917bbb
-    steps: *benchmark
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        repeat: ${{ fromJSON(github.ref_name == 'experiment/0100-macos-timing-pilot' && '[1]' || '[1,2,3]') }}
+        debug: ['2', '0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a9b37bea55f544c9e5b1f895e5f9385ae1917bbb
+          persist-credentials: false
+      - *record
+      - name: Restore the exact seed
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *cache_paths
+          key: *seed_key
+          fail-on-cache-miss: true
+      - name: Require a restored test target
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: exit 1
+      - *no_float
+      - *fmt
+      - *clippy
+      - *test
+      - name: Save the measured cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *cache_paths
+          key: adr0100-warm-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.debug }}-measure-${{ matrix.repeat }}
