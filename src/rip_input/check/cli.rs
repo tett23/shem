@@ -602,6 +602,19 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
             planned.insert(FileKey::new(page, plate)?);
         }
     }
+    if let Some(delivery) = &plan.delivery {
+        delivery.validate_pages(pages.len(), &plan.checks)?;
+        if delivery.policy == super::delivery_scope::Policy::Dnp {
+            let plate_keys = planned
+                .iter()
+                .map(|key| super::PlateKey {
+                    page: key.page,
+                    name: key.plate.clone(),
+                })
+                .collect();
+            delivery.validate_coverage(&plate_keys)?;
+        }
+    }
     let actual = output_files(Path::new(args.output))?;
     let mut inputs = BTreeMap::from([
         ("pdf".into(), digest(&pdf)),
@@ -684,6 +697,7 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
     let press::PressResult {
         observations: press_observations,
         delivery,
+        delivery_result,
         measurements,
     } = press::assess(
         &plan,
@@ -719,6 +733,7 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
     if let Some(delivery) = delivery {
         report.findings.push(delivery);
     }
+    report.delivery = delivery_result;
     if let Some(Json::Object(offset)) = &mut report.offset {
         offset.insert("measurements".into(), Json::Object(measurements));
     }

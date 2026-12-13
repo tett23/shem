@@ -179,6 +179,7 @@ shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --o
 検査計画では、ページ番号と版名を指定して幅、高さ、解像度、標本のビット数、極性を照合できる。
 JSON 報告には入力のハッシュと検査ごとの判定を記す。
 不一致、未対応、未確認の検査があれば終了コードは 1 になる。
+DNP 向けの検査計画では `delivery.policy` に `dnp` を指定し、すべての必須 ID に検査範囲を記す。報告には案件の判定と、ページ・版ごとの除外を記す。
 
 ### 製版 TIFF の出力
 

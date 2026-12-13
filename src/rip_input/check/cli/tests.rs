@@ -28,13 +28,45 @@ fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
     )
 }
 
-fn fixture_job() -> String {
-    let names = ["C", "M", "Y", "K"];
+fn scoped_pdf() -> Vec<u8> {
+    let profile = crate::color::fixture_proof_profile();
+    let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
+    stream.extend(profile);
+    stream.extend_from_slice(b"\nendstream");
+    let ops = "/A cs 1 scn 0 0 1 1 re f /B cs .5 scn 1 0 1 1 re f";
+    let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>";
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2 1] /Resources << /ColorSpace << \
+         /A [/Separation /SpotA /DeviceCMYK {tint}] /B [/Separation /SpotB /DeviceCMYK {tint}] \
+         >> >> /Contents 4 0 R >>"
+    );
+    crate::pdf::tests::build_pdf_bytes(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".to_vec(),
+            page.as_bytes().to_vec(),
+            contents.into_bytes(),
+            b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 6 0 R >>".to_vec(),
+            stream,
+            page.as_bytes().to_vec(),
+        ],
+        "",
+    )
+}
+
+fn job_for(names: &[&str]) -> String {
     let outputs = names
+        .iter()
         .map(|name| format!(r#""{name}":{{"kind":"gray","bits":8}}"#))
+        .collect::<Vec<_>>()
         .join(",");
-    let limits = names.map(|name| format!(r#""{name}":{{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[8]}}"#)).join(",");
+    let limits = names.iter().map(|name| format!(r#""{name}":{{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[8]}}"#)).collect::<Vec<_>>().join(",");
     format!(r#"{{"dpi":72,"box":"media","plates":{{{outputs}}},"delivery":{{{limits}}}}}"#)
+}
+
+fn fixture_job() -> String {
+    job_for(&["C", "M", "Y", "K"])
 }
 
 #[test]
@@ -172,14 +204,30 @@ impl EvidenceFixture {
     }
 
     fn with_pdf(name: &str, pdf: Vec<u8>) -> Self {
-        Self::with_job(name, pdf, fixture_job())
+        Self::with_materials(name, pdf, "", fixture_job())
     }
 
     fn with_job(name: &str, pdf: Vec<u8>, job: String) -> Self {
+        Self::with_materials(name, pdf, "", job)
+    }
+
+    fn for_scopes(name: &str) -> Self {
+        Self::with_materials(
+            name,
+            scoped_pdf(),
+            concat!(
+                r#"{"name":"SpotA","role":"spot","cmyk":[0,65535,0,0],"maxUm":null},"#,
+                r#"{"name":"SpotB","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}"#,
+            ),
+            job_for(&["C", "M", "Y", "K", "SpotA", "SpotB"]),
+        )
+    }
+
+    fn with_materials(name: &str, pdf: Vec<u8>, entries: &str, job: String) -> Self {
         let root = std::env::temp_dir().join(format!("shem-{name}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("evidence")).unwrap();
         let manifest = format!(
-            r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
+            r#"{{"version":1,"pdfSha256":"{}","plates":[{entries}]}}"#,
             hex(&digest(&pdf))
         );
         let spec = Job::parse(job.as_bytes()).unwrap();
@@ -487,4 +535,208 @@ fn adr0093_a1_cli_reproduces_changed_order_limit_for_the_same_plates() {
     assert_eq!(code, 2);
     assert!(out.is_empty());
     assert!(err.contains("unknown offset field dnp"));
+}
+
+fn scoped_keys(files: &[PlateTiff]) -> String {
+    let keys = files
+        .iter()
+        .map(|plate| {
+            let (page, name) = plate.path.split_once('/').unwrap();
+            let name = name.strip_suffix(".tiff").unwrap();
+            format!(r#"{{"page":{page},"plateHex":"{name}"}}"#)
+        })
+        .collect::<Vec<_>>();
+    format!("[{}]", keys.join(","))
+}
+
+const SCOPED_IDS: [&str; 6] = [
+    "plates",
+    "density",
+    "registration",
+    "screen",
+    "polarity",
+    "receipt",
+];
+
+fn scoped_plan(fixture: &EvidenceFixture) -> String {
+    let all = scoped_keys(&fixture.files);
+    let screen = all.replace(r#"{"page":1,"plateHex":"53706f7441"},"#, "");
+    assert_ne!(all, screen);
+    let fixed = hex(&digest(b"approved material"));
+    format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K","SpotA","SpotB"],"tacPercent":400,
+        "delivery":{{"policy":"dnp","caseId":"case-a","revision":"rev-1",
+        "instruction":"{fixed}","ripSettings":"{fixed}","reference":"{fixed}",
+        "required":["plates","density","registration","screen","polarity","receipt"],
+        "scopes":{{
+            "plates":{{"role":"plateSet"}},
+            "density":{{"role":"density","plates":{all}}},
+            "registration":{{"role":"registration","plates":{all}}},
+            "screen":{{"role":"screen","plates":{screen}}},
+            "polarity":{{"role":"polarity","plates":{all}}},
+            "receipt":{{"role":"receipt"}}
+        }},
+        "exclusions":[{{"page":1,"plateHex":"53706f7441","check":"screening","role":"screen","clause":"not screened on the first page"}}]}},
+        "checks":[
+          {{"id":"plates","kind":"plateSet","stage":"press","expected":{all}}},
+          {{"id":"density","kind":"measure","stage":"press","expected":{{"unit":"D","conditions":"{fixed}","value":[1,1],"tolerance":[1,10]}}}},
+          {{"id":"registration","kind":"visual","stage":"press","expected":"accepted"}},
+          {{"id":"screen","kind":"visual","stage":"press","expected":"accepted"}},
+          {{"id":"polarity","kind":"visual","stage":"press","expected":"accepted"}},
+          {{"id":"receipt","kind":"visual","stage":"press","expected":"accepted"}}
+        ]}}"#
+    )
+}
+
+fn write_scoped_evidence(fixture: &EvidenceFixture, plan: &str) {
+    let receipt = b"synthetic signed receipt";
+    let fixed = hex(&digest(b"approved material"));
+    std::fs::write(fixture.root.join("evidence/receipt.receipt"), receipt).unwrap();
+    for id in SCOPED_IDS {
+        let extra = match id {
+            "receipt" => format!(r#","receipt":"{}""#, hex(&digest(receipt))),
+            "density" => {
+                format!(r#","measurement":{{"unit":"D","conditions":"{fixed}","value":[1,1]}}"#)
+            }
+            _ => String::new(),
+        };
+        let fields = format!(
+            r#""caseId":"case-a","decision":"accepted","judge":"synthetic reviewer"{extra}"#
+        );
+        std::fs::write(
+            fixture.root.join(format!("evidence/{id}.json")),
+            fixture.record(plan, id, &fields),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn adr0098_i2_a1_required_scope() {
+    let fixture = EvidenceFixture::for_scopes("rip-dnp-scopes");
+    let plan = scoped_plan(&fixture);
+    write_scoped_evidence(&fixture, &plan);
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 0);
+    for id in SCOPED_IDS {
+        assert_eq!(finding(&report, id)["status"].text(), Some("pass"), "{id}");
+    }
+    let delivery = report.object().unwrap()["delivery"].object().unwrap();
+    assert_eq!(delivery["verified"].boolean(), Some(true));
+    let exclusions = delivery["exclusions"].array().unwrap();
+    assert_eq!(exclusions.len(), 1);
+    assert_eq!(
+        exclusions[0].object().unwrap()["page"].integer::<u32>(),
+        Some(1)
+    );
+
+    let expected = scoped_keys(&fixture.files);
+    let incomplete = expected.replace(r#"{"page":1,"plateHex":"53706f7441"},"#, "");
+    assert_ne!(incomplete, expected);
+    let wrong_set = plan.replace(
+        &format!(r#""expected":{expected}"#),
+        &format!(r#""expected":{incomplete}"#),
+    );
+    assert_ne!(wrong_set, plan);
+    write_scoped_evidence(&fixture, &wrong_set);
+    let (code, report) = fixture.run(&wrong_set);
+    assert_eq!(code, 1);
+    assert_eq!(
+        finding(&report, "plates")["status"].text(),
+        Some("mismatch")
+    );
+    assert_eq!(
+        finding(&report, "delivery-evidence")["status"].text(),
+        Some("unverified")
+    );
+
+    let missing = plan.replace(
+        r#"{"role":"registration","plates":[{"page":1,"plateHex":"43"},"#,
+        r#"{"role":"registration","plates":["#,
+    );
+    let conflict = plan.replace(
+        r#""page":1,"plateHex":"53706f7441","check":"screening""#,
+        r#""page":2,"plateHex":"53706f7441","check":"screening""#,
+    );
+    for bad in [
+        missing,
+        conflict,
+        plan.replace(r#""role":"plateSet""#, r#""role":"receipt""#),
+    ] {
+        assert_ne!(bad, plan);
+        let (code, out, err) = fixture.run_raw(&bad);
+        assert_eq!(code, 2, "{err}");
+        assert!(out.is_empty());
+    }
+}
+
+#[test]
+fn adr0098_i3_plan_digest() {
+    let fixture = EvidenceFixture::for_scopes("rip-dnp-stale-plan");
+    let plan = scoped_plan(&fixture);
+    write_scoped_evidence(&fixture, &plan);
+    let changed = plan.replace(
+        "not screened on the first page",
+        "first page exclusion updated",
+    );
+    let (code, report) = fixture.run(&changed);
+    assert_eq!(code, 1);
+    let approval = finding(&report, "receipt");
+    assert_eq!(approval["status"].text(), Some("unverified"));
+    assert!(approval["reason"].text().unwrap().contains("plan"));
+}
+
+#[test]
+fn adr0098_i1_a2_legacy_scope() {
+    let fixture = EvidenceFixture::for_scopes("rip-dnp-legacy");
+    let scoped = scoped_plan(&fixture);
+    let mut raw = json::parse(scoped.as_bytes()).unwrap();
+    let Json::Object(plan) = &mut raw else {
+        unreachable!()
+    };
+    let Json::Object(delivery) = plan.get_mut("delivery").unwrap() else {
+        unreachable!()
+    };
+    delivery.remove("policy");
+    delivery.remove("scopes");
+    delivery.insert("exclusions".into(), Json::Array(Vec::new()));
+    let Json::Array(checks) = plan.get_mut("checks").unwrap() else {
+        unreachable!();
+    };
+    checks[0] =
+        json::parse(br#"{"id":"plates","kind":"visual","stage":"press","expected":"accepted"}"#)
+            .unwrap();
+    let mut legacy = String::new();
+    json::write(&mut legacy, &raw);
+    write_scoped_evidence(&fixture, &legacy);
+    let (code, report) = fixture.run(&legacy);
+    assert_eq!(code, 1);
+    assert_eq!(finding(&report, "receipt")["status"].text(), Some("pass"));
+    assert_eq!(
+        finding(&report, "delivery-evidence")["status"].text(),
+        Some("unverified")
+    );
+}
+
+#[test]
+fn adr0098_a1_general_visual_needs_no_receipt() {
+    let fixture = EvidenceFixture::new("rip-general-visual");
+    let fixed = hex(&digest(b"approved material"));
+    let plan = format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "delivery":{{"policy":"general","caseId":"case-a","revision":"rev-1",
+          "instruction":"{fixed}","ripSettings":"{fixed}","reference":"{fixed}",
+          "required":["visual"],"exclusions":[]}},
+        "checks":[{{"id":"visual","kind":"visual","stage":"press","expected":"accepted"}}]
+    }}"#
+    );
+    let fields = r#""caseId":"case-a","decision":"accepted","judge":"synthetic reviewer""#;
+    std::fs::write(
+        fixture.root.join("evidence/visual.json"),
+        fixture.record(&plan, "visual", fields),
+    )
+    .unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 0);
+    assert_eq!(finding(&report, "visual")["status"].text(), Some("pass"));
 }
