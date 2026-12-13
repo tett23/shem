@@ -1,6 +1,6 @@
 # ADR 0112: Golem の表紙とブックカバーの断裁・PP 加工を確認する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
