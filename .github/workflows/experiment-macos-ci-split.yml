@@ -227,7 +227,6 @@ jobs:
       actions: read
       contents: read
     env:
-      RESULTS: ${{ runner.temp }}/results
       REPEATS: ${{ needs.plan.outputs.repeats }}
     steps:
       - *checkout
@@ -237,18 +236,19 @@ jobs:
           path: ${{ runner.temp }}/results
       - name: Check identical target inventories and results
         run: |
+          results_dir="$RUNNER_TEMP/results"
           test '${{ needs.plan.result }}' = success
           test '${{ needs.direct.result }}' = success
           test '${{ needs.translations.result }}' = success
           test '${{ needs.split-build.result }}' = success
           test '${{ needs.split-run.result }}' = success
           for repeat in $(printf '%s\n' "$REPEATS" | jq -e -r '.[]'); do
-            baseline="$RESULTS/baseline-$repeat-results"
-            combined="$RESULTS/combined-$repeat-results"
+            baseline="$results_dir/baseline-$repeat-results"
+            combined="$results_dir/combined-$repeat-results"
             sh scripts/ci/macos-ci-experiment.sh compare \
               "$baseline/direct-results/results.json,$baseline/doc-results/results.json" \
               "$combined/direct-results/results.json,$combined/doc-results/results.json" \
-              "$RESULTS/split-$repeat-lib-results/results.json,$RESULTS/split-$repeat-other-results/results.json,$RESULTS/split-$repeat-doc-results/results.json"
+              "$results_dir/split-$repeat-lib-results/results.json,$results_dir/split-$repeat-other-results/results.json,$results_dir/split-$repeat-doc-results/results.json"
           done
       - name: Record Actions job and step times
         if: ${{ always() && !cancelled() }}
