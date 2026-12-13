@@ -1,12 +1,11 @@
 //! Read-only checks of press records for a fixed delivery case (ADR 0094).
 
-mod json;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::num::NonZeroU32;
 
 use crate::error::{Error, Result};
+use crate::json;
 use crate::rip_input::{Digest, Status, digest};
 
 pub struct DeliveryReview {

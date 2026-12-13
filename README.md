@@ -163,6 +163,14 @@ The `shem::delivery_evidence` module checks supplied press records and receipt f
 
 For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
 
+Use `shem rip-check` to recalculate a supported production job and inspect its existing plate TIFFs without editing them.
+
+```sh
+shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates > report.json
+```
+
+The JSON report records the input digests and each check's status. Exit status 1 includes mismatches, unsupported checks, and unverified checks.
+
 ### System fonts
 
 

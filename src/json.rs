@@ -1,6 +1,7 @@
 //! Dependency-free JSON reader shared by RIP jobs and evidence.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 pub(crate) type Object = BTreeMap<String, Value>;
 
@@ -249,4 +250,48 @@ pub(crate) fn hex_bytes(text: &str) -> Option<Vec<u8>> {
         .iter()
         .map(|&[a, b]| Some(nibble(a)? << 4 | nibble(b)?))
         .collect()
+}
+
+pub(crate) fn quote(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c <= '\u{1f}' => write!(out, "\\u{:04x}", u32::from(c)).unwrap(),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub(crate) fn write(out: &mut String, value: &Value) {
+    match value {
+        Value::Object(object) => {
+            out.push('{');
+            for (index, (name, value)) in object.iter().enumerate() {
+                if index != 0 {
+                    out.push(',');
+                }
+                quote(out, name);
+                out.push(':');
+                write(out, value);
+            }
+            out.push('}');
+        }
+        Value::Array(values) => {
+            out.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    out.push(',');
+                }
+                write(out, value);
+            }
+            out.push(']');
+        }
+        Value::Text(text) => quote(out, text),
+        Value::Number(text) => out.push_str(text),
+        Value::Null => out.push_str("null"),
+        Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+    }
 }

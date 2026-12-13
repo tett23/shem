@@ -556,6 +556,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             },
         },
         Some("text") => crate::text::run(&args[1..], out, err),
+        Some("rip-check") => crate::rip_input::check::run(&args[1..], out, err),
         Some("diff") => match parse_diff(&args[1..]) {
             Err(message) => usage(err, &message),
             Ok(d) if Path::new(&d.before).is_dir() != Path::new(&d.after).is_dir() => usage(

@@ -1,5 +1,6 @@
 //! Input and offline fixture checks from ADR 0092.
 
+pub mod check;
 pub mod pdfx4;
 pub mod tiff;
 
