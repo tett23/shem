@@ -2483,9 +2483,7 @@ impl Renderer<'_> {
                 self.state.stroke = self.pattern_operator("SCN", &space, name, c.as_ref())?;
                 self.state.stroke_values = None;
             }
-            Operator::BeginMarked | Operator::BeginMarkedWithProperties(_) => {
-                self.marked_depth += 1
-            }
+            Operator::BeginMarked => self.marked_depth += 1,
             Operator::BeginOptional(name) => self.begin_optional(name)?,
             Operator::EndMarked => self.end_marked(),
             Operator::MarkPoint | Operator::BeginCompat | Operator::EndCompat => {}

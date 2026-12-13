@@ -218,7 +218,7 @@ impl Extractor<'_, '_> {
     ) -> Result<()> {
         let mut ops = Vec::new();
         let spaces = content::space_components(self.doc, Some(resources));
-        content::parse_into_with_spaces(bytes, &mut ops, self.doc.version(), &spaces)?;
+        let mut marked = content::parse_text_into(bytes, &mut ops, self.doc.version(), &spaces)?;
         content::check_resources(self.doc, resources, &ops)?;
         let fonts = self.doc.get_dict(resources, "Font")?.unwrap_or_default();
         let objects = self.doc.get_dict(resources, "XObject")?.unwrap_or_default();
@@ -334,14 +334,10 @@ impl Extractor<'_, '_> {
                     }
                     Do(name) => self.form(&objects[name.as_ref()], &state, depth)?,
                     InlineImage(_) => self.actual_image(state.ctm)?,
-                    BeginMarked | BeginOptional(_) => self.marks.push(Mark {
-                        actual: None,
-                        run: None,
-                    }),
-                    BeginMarkedWithProperties(property) => {
-                        let dict = match *property {
-                            Object::Dict(d) => Some(d),
-                            Object::Name(name) => properties
+                    BeginMarked | BeginOptional(_) => {
+                        let dict = match marked.remove(&op.offset) {
+                            Some(Object::Dict(d)) => Some(d),
+                            Some(Object::Name(name)) => properties
                                 .get(&name)
                                 .map(|o| self.doc.resolve(o))
                                 .transpose()?
@@ -352,6 +348,7 @@ impl Extractor<'_, '_> {
                                         None
                                     }
                                 }),
+                            None => None,
                             _ => unreachable!("the parser checked BDC"),
                         };
                         let actual = dict

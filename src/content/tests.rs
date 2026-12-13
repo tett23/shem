@@ -63,12 +63,9 @@ fn every_operator_of_the_table() {
             Operator::RenderMode(0),
             Operator::EndText,
             Operator::Do(b"Im1".as_slice().into()),
-            Operator::BeginMarkedWithProperties(Box::new(Object::Dict(Dict::from([(
-                b"ActualText".to_vec(),
-                Object::String(b"x".to_vec()),
-            )])))),
+            Operator::BeginMarked,
             Operator::EndMarked,
-            Operator::BeginMarkedWithProperties(Box::new(Object::Name(b"MC0".to_vec()))),
+            Operator::BeginMarked,
             Operator::EndMarked,
         ]
     );
@@ -542,7 +539,7 @@ fn show(ops: &[Op]) -> String {
         ShowTextWithSpacing(word, character, text) => format!("\"({word},{character},{text:?})"),
         Do(n) => format!("Do({})", name(n)),
         Shade(n) => format!("sh({})", name(n)),
-        BeginMarked | BeginMarkedWithProperties(_) => "BDC".into(),
+        BeginMarked => "BDC".into(),
         BeginOptional(n) => format!("BDC(/OC,{})", name(n)),
         EndMarked => "EMC".into(),
         MarkPoint => "MP".into(),

@@ -95,8 +95,6 @@ pub enum Operator<'a> {
     Do(Cow<'a, [u8]>),
     Shade(Cow<'a, [u8]>),
     BeginMarked,
-    /// A marked-content sequence with a named or inline property list.
-    BeginMarkedWithProperties(Box<Object>),
     /// `BDC` with the tag `OC` and the name of an entry of the resources'
     /// `Properties`: a section of optional content (docs/adr/0074).
     BeginOptional(Cow<'a, [u8]>),
@@ -551,7 +549,6 @@ impl Operator<'_> {
             ExtGState(name) => ExtGState(owned_name(name)),
             RenderingIntent(intent) => RenderingIntent(intent),
             BeginMarked => BeginMarked,
-            BeginMarkedWithProperties(properties) => BeginMarkedWithProperties(properties),
             BeginOptional(name) => BeginOptional(owned_name(name)),
             EndMarked => EndMarked,
             MarkPoint => MarkPoint,
@@ -785,14 +782,10 @@ fn operator<'a>(
             [Operand::Name(tag), properties @ Operand::Name(_)] if tag.as_ref() == b"OC" => {
                 name(properties).map(|n| (BeginOptional(n), Place::Anywhere))
             }
-            [Operand::Name(_), Operand::Name(name)] => Some((
-                BeginMarkedWithProperties(Box::new(Object::Name(name.to_vec()))),
-                Place::Anywhere,
-            )),
-            [Operand::Name(_), Operand::Object(Object::Dict(properties))] => Some((
-                BeginMarkedWithProperties(Box::new(Object::Dict(std::mem::take(properties)))),
-                Place::Anywhere,
-            )),
+            [
+                Operand::Name(_),
+                Operand::Name(_) | Operand::Object(Object::Dict(_)),
+            ] => Some((BeginMarked, Place::Anywhere)),
             _ => None,
         },
         b"BMC" => match operands {
@@ -1085,9 +1078,7 @@ impl State {
             Operator::Clip => self.clipping = Some("W"),
             Operator::ClipEvenOdd => self.clipping = Some("W*"),
             op if ends_path(op) => self.in_path = false,
-            Operator::BeginMarked
-            | Operator::BeginMarkedWithProperties(_)
-            | Operator::BeginOptional(_) => {
+            Operator::BeginMarked | Operator::BeginOptional(_) => {
                 self.marked += 1;
                 self.scopes.push("BMC");
             }
@@ -1149,7 +1140,7 @@ pub(crate) fn parse_into_for_version<'a>(
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
 ) -> Result<()> {
-    parse_with(content, ops, version, None, &inline_components)
+    parse_with(content, ops, version, None, &inline_components, None)
 }
 
 /// [`parse_into_for_version`] with the color spaces of the inline images
@@ -1160,7 +1151,20 @@ pub(crate) fn parse_into_with_spaces<'a>(
     version: (u16, u16),
     spaces: Spaces,
 ) -> Result<()> {
-    parse_with(content, ops, version, None, spaces)
+    parse_with(content, ops, version, None, spaces, None)
+}
+
+/// Reads the same operators as the drawing parser and keeps the property
+/// lists of BDC keyed by the operator offsets for text extraction.
+pub(crate) fn parse_text_into<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+    spaces: Spaces,
+) -> Result<std::collections::BTreeMap<usize, Object>> {
+    let mut properties = std::collections::BTreeMap::new();
+    parse_with(content, ops, version, None, spaces, Some(&mut properties))?;
+    Ok(properties)
 }
 
 /// The kind of a Type3 glyph: `d0` for a glyph with its own colors, `d1`
@@ -1181,7 +1185,7 @@ pub(crate) fn parse_glyph_procedure<'a>(
 ) -> Result<(GlyphKind, Vec<Op<'a>>)> {
     let mut ops = Vec::new();
     let mut kind = None;
-    parse_with(content, &mut ops, version, Some(&mut kind), spaces)?;
+    parse_with(content, &mut ops, version, Some(&mut kind), spaces, None)?;
     let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
     Ok((kind, ops))
 }
@@ -1207,6 +1211,7 @@ fn parse_with<'a>(
     version: (u16, u16),
     mut glyph: Option<&mut Option<GlyphKind>>,
     spaces: Spaces,
+    mut properties: Option<&mut std::collections::BTreeMap<usize, Object>>,
 ) -> Result<()> {
     ops.clear();
     let mut lx = Lexer::new(content, 0);
@@ -1263,6 +1268,16 @@ fn parse_with<'a>(
                 state
                     .check(k, &op, place)
                     .map_err(|m| Error::new(m).at_offset(at))?;
+                if k == b"BDC"
+                    && let Some(properties) = properties.as_deref_mut()
+                {
+                    let property = match &mut operands[1] {
+                        Operand::Name(name) => Object::Name(name.to_vec()),
+                        Operand::Object(Object::Dict(dict)) => Object::Dict(std::mem::take(dict)),
+                        _ => unreachable!("the parser checked BDC"),
+                    };
+                    properties.insert(at, property);
+                }
                 ops.push(Op {
                     offset: at,
                     operator: op,
