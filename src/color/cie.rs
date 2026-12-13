@@ -135,7 +135,7 @@ pub enum DisplaySpace {
     DisplayP3,
 }
 
-pub(crate) struct DisplayTransform(Matrix3);
+pub(crate) struct DisplayTransform(pub(crate) Matrix3);
 
 impl DisplayTransform {
     pub(crate) fn new(space: DisplaySpace) -> Result<Self> {

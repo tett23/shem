@@ -46,11 +46,15 @@ const names = [
   "shem_open",
   "shem_open_with_password",
   "shem_page_count",
+  "shem_proof_approx_len",
+  "shem_proof_approx_prepare",
+  "shem_proof_approx_ptr",
   "shem_proof_bytes_len",
   "shem_proof_bytes_ptr",
   "shem_proof_encode",
   "shem_proof_manifest_len",
   "shem_proof_manifest_ptr",
+  "shem_proof_plane_ptr",
   "shem_proof_prepare",
   "shem_proof_render",
   "shem_render",
@@ -268,6 +272,19 @@ Deno.test("ADR 0086 I5, I7: Wasm returns fixed RGBA and a generation-matched PNG
   new Uint8Array(ex.memory.buffer, p, profile.length).set(profile);
   assert(ex.shem_proof_prepare(doc, 0, p, profile.length) === 1, error(ex));
   ex.shem_free(p);
+  assert(ex.shem_proof_approx_prepare(doc) === 1, error(ex));
+  assert(
+    ex.shem_proof_approx_len(doc) === (27 + 17 ** 4 * 3) * 8,
+    "forward LUT size differs",
+  );
+  for (let i = 0; i < 4; i++) {
+    const ptr = ex.shem_proof_plane_ptr(doc, i);
+    assert(ptr !== 0, "missing proof plane");
+    assert(
+      String(new Uint16Array(ex.memory.buffer, ptr, 2)) === "8192,0",
+      "proof plane differs",
+    );
+  }
   const mask = ex.shem_alloc(4);
   new Uint8Array(ex.memory.buffer, mask, 4).fill(1);
   const first = ex.shem_proof_render(doc, mask, 4, 0, 0);

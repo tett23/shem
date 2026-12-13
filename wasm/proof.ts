@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { prepareApproximation } from "./proof-gpu.ts";
 
 export type ProofExports = {
   memory: WebAssembly.Memory;
@@ -6,6 +7,10 @@ export type ProofExports = {
   shem_free(ptr: number): void;
   shem_error_ptr(): number;
   shem_error_len(): number;
+  shem_proof_approx_prepare(doc: number): number;
+  shem_proof_approx_ptr(doc: number): number;
+  shem_proof_approx_len(doc: number): number;
+  shem_proof_plane_ptr(doc: number, plane: number): number;
   shem_proof_prepare(
     doc: number,
     page: number,
@@ -109,14 +114,17 @@ function shader(
   return shader;
 }
 
-function program(gl: WebGL2RenderingContext): WebGLProgram {
+function program(
+  gl: WebGL2RenderingContext,
+  fragment = fragmentShader,
+): WebGLProgram {
   const program = gl.createProgram();
   if (!program) throw new Error("Unable to allocate a WebGL program.");
   try {
     for (
       const [type, source] of [
         [gl.VERTEX_SHADER, vertexShader],
-        [gl.FRAGMENT_SHADER, fragmentShader],
+        [gl.FRAGMENT_SHADER, fragment],
       ] as const
     ) {
       const part = shader(gl, type, source);
@@ -148,7 +156,7 @@ function setSpace(gl: WebGL2RenderingContext, space: DisplaySpace): void {
 
 /**
  * Separates a zero-based page of an open Wasm document once and draws it on the
- * supplied Canvas. This display uses textures of the CPU-confirmed RGBA.
+ * supplied Canvas. Use preview during a gesture and confirm for exact RGBA.
  * The caller owns the Wasm document and closes it after using the view.
  */
 export function prepareProofCanvas(
@@ -190,11 +198,19 @@ export function prepareProofCanvas(
     gl.deleteProgram(output);
     throw new Error("Unable to allocate a WebGL texture.");
   }
-  let latest = 0;
+  let generationCounter = 0;
+  let latest: { id: number; wasm: number } | undefined;
+  let candidate: { id: number; settings: ProofSettings } | undefined;
+  let approximation: ReturnType<typeof prepareApproximation> | undefined;
   let closed = false;
+  const snapshot = (settings: ProofSettings) => ({
+    ...settings,
+    visible: Array.from(settings.visible),
+  });
 
-  function view(settings: ProofSettings) {
-    latest = 0;
+  function confirmed(settings: ProofSettings, id: number) {
+    latest = undefined;
+    candidate = undefined;
     if (closed || gl.isContextLost()) {
       throw new Error("The WebGL2 proof view is unavailable.");
     }
@@ -220,6 +236,7 @@ export function prepareProofCanvas(
     gl.disable(gl.DITHER);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.useProgram(output);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -238,36 +255,74 @@ export function prepareProofCanvas(
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) {
       throw new Error("WebGL2 could not draw the confirmed proof.");
     }
-    latest = generation;
+    latest = { id, wasm: generation };
     return {
       ...manifest,
-      generation,
-      settings: { ...settings, visible: Array.from(settings.visible) },
+      generation: id,
+      settings: snapshot(settings),
       quality: "confirmed" as const,
       approximatesSpots: settings.visible.slice(4).some(Boolean),
     };
   }
 
-  function png(generation = latest): Uint8Array {
-    if (
-      closed || gl.isContextLost() || generation === 0 || generation !== latest
-    ) {
+  function draw(settings: ProofSettings) {
+    return confirmed(settings, ++generationCounter);
+  }
+
+  function preview(settings: ProofSettings) {
+    latest = undefined;
+    candidate = undefined;
+    if (closed || gl.isContextLost()) {
+      throw new Error("The WebGL2 proof view is unavailable.");
+    }
+    setSpace(gl, settings.displaySpace);
+    approximation ??= prepareApproximation(
+      gl,
+      wasm,
+      doc,
+      manifest,
+      (fragment) => program(gl, fragment),
+      () => failure(wasm),
+    );
+    approximation.preview(settings);
+    const id = ++generationCounter;
+    candidate = { id, settings: snapshot(settings) };
+    return {
+      ...manifest,
+      generation: id,
+      settings: snapshot(settings),
+      quality: "approximate" as const,
+      approximatesSpots: settings.visible.slice(4).some(Boolean),
+    };
+  }
+
+  function confirm(id = candidate?.id) {
+    if (!candidate || id !== candidate.id) {
+      throw new Error("The requested approximate preview is unavailable.");
+    }
+    return confirmed(candidate.settings, candidate.id);
+  }
+
+  function png(generation = latest?.id): Uint8Array {
+    if (closed || gl.isContextLost() || !latest || generation !== latest.id) {
       throw new Error("The requested confirmed proof is unavailable.");
     }
-    if (!wasm.shem_proof_encode(doc, generation)) throw failure(wasm);
+    if (!wasm.shem_proof_encode(doc, latest.wasm)) throw failure(wasm);
     return new Uint8Array(
       wasm.memory.buffer,
-      wasm.shem_proof_bytes_ptr(doc, generation, 1),
-      wasm.shem_proof_bytes_len(doc, generation, 1),
+      wasm.shem_proof_bytes_ptr(doc, latest.wasm, 1),
+      wasm.shem_proof_bytes_len(doc, latest.wasm, 1),
     ).slice();
   }
 
   function close(): void {
     if (!closed) {
+      approximation?.close();
       gl.deleteTexture(texture);
       gl.deleteProgram(output);
       closed = true;
-      latest = 0;
+      latest = undefined;
+      candidate = undefined;
     }
   }
 
@@ -278,7 +333,7 @@ export function prepareProofCanvas(
     displaySpace: "srgb",
   };
   try {
-    return { draw: view, png, close, firstFrame: view(initial) };
+    return { draw, preview, confirm, png, close, firstFrame: draw(initial) };
   } catch (error) {
     close();
     throw error;

@@ -114,7 +114,7 @@ impl ProofProfile {
         })
     }
 
-    pub(crate) fn calibration(&self, simulation: Simulation) -> Result<Calibration> {
+    pub(crate) fn black_point(&self) -> Result<[Fixed; 3]> {
         let inks = self.xyz_to_cmyk([Fixed::ZERO; 3])?;
         let black = self.cmyk_to_xyz(inks)?;
         if black
@@ -126,6 +126,11 @@ impl ProofProfile {
                 "the proof ICC black point is at or above the PCS white",
             ));
         }
+        Ok(black)
+    }
+
+    pub(crate) fn calibration(&self, simulation: Simulation) -> Result<Calibration> {
+        let black = self.black_point()?;
         let paper = if simulation.paper_white {
             let paper = self
                 .media_white

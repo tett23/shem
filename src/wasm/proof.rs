@@ -9,6 +9,7 @@ pub(super) struct Prepared {
     page: ProofPage,
     manifest: String,
     frame: Option<Frame>,
+    approximate: Option<Vec<u8>>,
 }
 
 struct Frame {
@@ -42,6 +43,7 @@ impl Prepared {
             page,
             manifest,
             frame: None,
+            approximate: None,
         }
     }
 }
@@ -69,6 +71,28 @@ impl Module {
             }
             Err(error) => self.fail(error.to_string()),
         }
+    }
+
+    pub fn proof_approx_prepare(&mut self, doc: u32) -> u32 {
+        let Some(prepared) = self.docs.get_mut(&doc).and_then(|d| d.proof.as_mut()) else {
+            return self.fail("there is no separated page to preview");
+        };
+        if prepared.approximate.is_none() {
+            match prepared.page.preview_data() {
+                Ok(data) => prepared.approximate = Some(data),
+                Err(error) => return self.fail(error.to_string()),
+            }
+        }
+        1
+    }
+
+    pub fn proof_approx_bytes(&self, doc: u32) -> Option<&[u8]> {
+        self.docs.get(&doc)?.proof.as_ref()?.approximate.as_deref()
+    }
+
+    pub fn proof_plane(&self, doc: u32, plane: usize) -> Option<&[u16]> {
+        let prepared = self.docs.get(&doc)?.proof.as_ref()?;
+        Some(&prepared.page.planar().planes.get(plane)?.samples)
     }
 
     pub fn proof_manifest(&self, doc: u32) -> Option<&str> {

@@ -23,7 +23,7 @@ pub const MAX_PROFILE_BYTES: usize = 1 << 24;
 const MAX_GRID_POINTS: usize = 1 << 24;
 
 /// The D50 illuminant of the PCS as ICC.1 encodes it (s15Fixed16).
-pub(super) const D50: [Fixed; 3] = [
+pub(crate) const D50: [Fixed; 3] = [
     Fixed::from_raw(0xf6d6 << 16),
     Fixed::ONE,
     Fixed::from_raw(0xd32d << 16),

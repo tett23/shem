@@ -157,7 +157,7 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 
 The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
 `prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
-The Canvas adapter uses WebGL2 to display the confirmed RGBA pixels produced by Rust. The program needs a browser with support for the requested drawing-buffer color space.
+Use `view.preview(settings)` for an approximate WebGL2 view during an interaction and `view.confirm(generation)` to replace it with the RGBA that Rust computes for that generation. The program needs a browser with support for the requested drawing-buffer color space.
 
 | Function | Arguments | Returns |
 |---|---|---|

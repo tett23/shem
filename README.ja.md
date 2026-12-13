@@ -158,7 +158,7 @@ import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 
 [Canvas アダプター](wasm/proof.ts) に wasm のエクスポート、HTML Canvas、開いた文書の番号、0 始まりのページと、必要なら CMYK の ICC プロファイルをバイト列で渡す。
 `prepareProofCanvas` はすべての版を sRGB で表示する。`view.draw(settings)` で版の表示、シミュレーションと表示色空間を変更できる。`view.png()` で現在の確定画像を保存する。
-Canvas アダプターは Rust が確定した RGBA を WebGL2 で表示する。選んだ描画バッファの色空間に対応するブラウザが要る。
+操作中は `view.preview(settings)` で WebGL2 の概算を表示できる。`view.confirm(generation)` は、同じ世代を Rust が確定した RGBA に切り替える。選んだ描画バッファの色空間に対応するブラウザが要る。
 
 | 関数 | 引数 | 戻り値 |
 |---|---|---|
