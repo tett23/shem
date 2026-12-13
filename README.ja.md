@@ -139,6 +139,8 @@ CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力�
 ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
 `image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
 
+Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
+
 ### テキストの抽出
 
 現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。

@@ -138,6 +138,8 @@ Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Ma
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
+The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
+
 ### Extract text
 
 In builds from the current source, `shem text` extracts the PDF's text locally.
