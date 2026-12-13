@@ -23,7 +23,7 @@ pub const MAX_PROFILE_BYTES: usize = 1 << 24;
 const MAX_GRID_POINTS: usize = 1 << 24;
 
 /// The D50 illuminant of the PCS as ICC.1 encodes it (s15Fixed16).
-pub(super) const D50: [Fixed; 3] = [
+pub(crate) const D50: [Fixed; 3] = [
     Fixed::from_raw(0xf6d6 << 16),
     Fixed::ONE,
     Fixed::from_raw(0xd32d << 16),
@@ -129,6 +129,10 @@ enum Shape {
 
 impl Shape {
     fn eval(&self, x: Fixed) -> Result<Fixed> {
+        self.eval_with(x, power)
+    }
+
+    fn eval_with(&self, x: Fixed, power: fn(Fixed, Fixed) -> Result<Fixed>) -> Result<Fixed> {
         let x = clamp_unit(x);
         let y = match self {
             Shape::Identity => x,
@@ -197,6 +201,10 @@ impl Curve {
             }
         }
         self.shape.eval(x)
+    }
+
+    fn eval_for_proof(&self, x: Fixed) -> Result<Fixed> {
+        self.shape.eval_with(x, proof::curve_power)
     }
 }
 
@@ -471,18 +479,19 @@ impl Lut {
 
     /// The PCS XYZ of the inputs of `[0, 1]`.
     fn eval(&self, x: &[Fixed]) -> Result<[Fixed; 3]> {
-        self.eval_with(x, Clut::eval)
+        self.eval_with(x, Clut::eval, Curve::eval)
     }
 
     fn eval_with(
         &self,
         x: &[Fixed],
         interpolate: impl FnOnce(&Clut, &[Fixed]) -> Result<[Fixed; 3]>,
+        curve_at: fn(&Curve, Fixed) -> Result<Fixed>,
     ) -> Result<[Fixed; 3]> {
         let mut v = [Fixed::ZERO; 4];
         for (i, out) in v.iter_mut().enumerate().take(x.len()) {
             *out = match self.a.get(i) {
-                Some(curve) => curve.eval(x[i])?,
+                Some(curve) => curve_at(curve, x[i])?,
                 None => x[i],
             };
         }
@@ -492,7 +501,7 @@ impl Lut {
         };
         if !self.m.is_empty() {
             for (k, out) in o.iter_mut().enumerate() {
-                *out = self.m[k].eval(*out)?;
+                *out = curve_at(&self.m[k], *out)?;
             }
         }
         if let Some(e) = &self.matrix {
@@ -505,7 +514,7 @@ impl Lut {
             }
         }
         for (k, out) in o.iter_mut().enumerate() {
-            *out = self.b[k].eval(*out)?;
+            *out = curve_at(&self.b[k], *out)?;
         }
         pcs_xyz(self.pcs, o)
     }
@@ -564,6 +573,15 @@ impl Pipeline {
     /// The PCS XYZ of the components, which are of `[0, 1]`, but `L*a*b*`
     /// for a profile of Lab.
     fn eval(&self, x: &[Fixed], space: Space) -> Result<[Fixed; 3]> {
+        self.eval_with(x, space, Curve::eval)
+    }
+
+    fn eval_with(
+        &self,
+        x: &[Fixed],
+        space: Space,
+        curve_at: fn(&Curve, Fixed) -> Result<Fixed>,
+    ) -> Result<[Fixed; 3]> {
         match self {
             Pipeline::Lut(lut) if space == Space::Lab => {
                 lut.eval(&lut.encode_lab([x[0], x[1], x[2]])?.map(clamp_unit))
@@ -571,14 +589,14 @@ impl Pipeline {
             Pipeline::Lut(lut) => lut.eval(x),
             Pipeline::Matrix { curves, matrix } => {
                 let linear = [
-                    curves[0].eval(x[0])?,
-                    curves[1].eval(x[1])?,
-                    curves[2].eval(x[2])?,
+                    curve_at(&curves[0], x[0])?,
+                    curve_at(&curves[1], x[1])?,
+                    curve_at(&curves[2], x[2])?,
                 ];
                 apply(matrix, linear)
             }
             Pipeline::Gray { curve, lab } => {
-                let y = curve.eval(x[0])?;
+                let y = curve_at(curve, x[0])?;
                 if *lab {
                     lab_xyz(
                         [
@@ -673,6 +691,17 @@ impl<'a> Tags<'a> {
 }
 
 impl Icc {
+    pub(super) fn parse_for_proof(d: &[u8], n: usize) -> Option<Self> {
+        if d.len() > MAX_PROFILE_BYTES
+            || u32_at(d, 0)? as usize != d.len()
+            || !matches!(d.get(8)?, 2 | 4)
+        {
+            return None;
+        }
+        proof::strict_tags(d)?;
+        Self::parse(d, n)
+    }
+
     /// Reads a profile of `n` components; none if it cannot be read
     /// (docs/adr/0066).
     pub fn parse(d: &[u8], n: usize) -> Option<Icc> {
@@ -815,9 +844,13 @@ impl Icc {
                 } else {
                     values
                 };
-                lut.eval_with(values, |clut, x| proof::simplex(&clut.grid, &clut.data, x))
+                lut.eval_with(
+                    values,
+                    |clut, x| proof::simplex(&clut.grid, &clut.data, x),
+                    Curve::eval_for_proof,
+                )
             }
-            _ => pipeline.eval(values, self.space),
+            _ => pipeline.eval_with(values, self.space, Curve::eval_for_proof),
         }
     }
 

@@ -29,7 +29,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) and JBIG2 images (`JBIG2Decode`) in integer arithmetic, and JPEG images with arithmetic coding, lossless JPEG images, and JPEG images whose height is given by a DNL marker. It draws inline images, stencil masks in the fill color, color-key and explicit masks, and soft masks with `Matte`.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) and JBIG2 images (`JBIG2Decode`) in integer arithmetic, and JPEG images with arithmetic coding, lossless JPEG images with Huffman or arithmetic coding, and JPEG images whose height is given by a DNL marker. It draws inline images, stencil masks in the fill color, color-key and explicit masks, and soft masks with `Matte`.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle. Over the page's content, it also draws the stored normal appearances of the other annotations, such as stamps, comments, and filled-in form fields, in the order of the page's annotation array. It does not create appearances for annotations that lack them.
@@ -132,7 +132,8 @@ The result includes the initial transformation matrix and lets you map image pos
 
 The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
-The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
+The result includes the page geometry. The planar renderer handles paths, text outlines, stencil masks, sampled process colors, and non-isolated opaque CMYK transparency groups without knockout.
+Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, shadings, and transparency that requires separate compositing return an error.
 
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
@@ -157,11 +158,11 @@ shem text book.pdf --format json
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
 
+For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+
 The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
 
 The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
-
-For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
 
 Use `shem rip-check` to recalculate a supported production job and inspect its existing plate TIFFs without editing them.
 
@@ -191,7 +192,7 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 
 The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
 `prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
-The Canvas adapter uses WebGL2 to display the confirmed RGBA pixels produced by Rust. The program needs a browser with support for the requested drawing-buffer color space.
+Use `view.preview(settings)` for an approximate WebGL2 view during an interaction and `view.confirm(generation)` to replace it with the RGBA that Rust computes for that generation. The program needs a browser with support for the requested drawing-buffer color space.
 
 | Function | Arguments | Returns |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 use super::Planar;
 use crate::color::{
-    DisplaySpace, DisplayTransform, ProofDirection, ProofProfile, ProofTable, Simulation, Tint,
+    D50, DisplaySpace, DisplayTransform, ProofDirection, ProofProfile, ProofTable, Simulation, Tint,
 };
 use crate::error::{Error, Result};
 use crate::fixed::Fixed;
@@ -68,6 +68,55 @@ impl ProofPage {
 
     pub fn lookup_table(&self, direction: ProofDirection) -> Result<ProofTable> {
         self.profile.lookup_table(direction)
+    }
+
+    /// Q32.32 preview payload, little-endian. First the black and paper
+    /// points, D50 and the row-major display matrices. Then the forward
+    /// CLUT, the little-endian u16 reverse CLUT and 257 Q32.32
+    /// attenuation triplets per spot in plate order.
+    pub(crate) fn preview_data(&self) -> Result<Vec<u8>> {
+        let black = self.profile.black_point()?;
+        let paper = self.profile.media_white.unwrap_or([Fixed::ZERO; 3]);
+        let srgb = DisplayTransform::new(DisplaySpace::Srgb)?;
+        let p3 = DisplayTransform::new(DisplaySpace::DisplayP3)?;
+        let clut = self.lookup_table(ProofDirection::CmykToXyz)?;
+        let reverse = self.lookup_table(ProofDirection::XyzToCmyk)?;
+        let mut output = Vec::new();
+        let header = 27 * 8 + clut.bytes.len() + reverse.bytes.len();
+        let size = self
+            .spots
+            .len()
+            .checked_mul(257 * 3 * 8)
+            .and_then(|bytes| header.checked_add(bytes))
+            .ok_or_else(Error::overflow)?;
+        output
+            .try_reserve_exact(size)
+            .map_err(|_| Error::new("the proof preview data is too large"))?;
+        for value in black
+            .into_iter()
+            .chain(paper)
+            .chain(D50)
+            .chain(srgb.0)
+            .chain(p3.0)
+        {
+            output.extend(value.raw().to_le_bytes());
+        }
+        output.extend(clut.bytes);
+        output.extend(reverse.bytes);
+        for plane in &self.planar.planes[4..] {
+            let alternate = self
+                .spots
+                .get(&plane.name)
+                .ok_or_else(|| Error::new("no soft-proof alternate for a named plate"))?;
+            let mut spot = SpotLookup::new(alternate, &self.profile)?;
+            for point in 0..=256 {
+                let sample = crate::fixed::div_round(point * 65535, 256) as u16;
+                for value in spot.factor(sample, &self.profile)? {
+                    output.extend(value.raw().to_le_bytes());
+                }
+            }
+        }
+        Ok(output)
     }
 
     /// Evaluates the source ICC tables for an opaque RGBA result. The mask

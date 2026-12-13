@@ -101,7 +101,7 @@ fn matrix_eval(matrix: &[Fixed; 12], input: &mut [Fixed]) -> Result<()> {
 
 fn evaluate_curves(curves: &[Curve], input: &mut [Fixed]) -> Result<()> {
     for (curve, value) in curves.iter().zip(input) {
-        *value = curve.eval(*value)?;
+        *value = curve.eval_for_proof(*value)?;
     }
     Ok(())
 }
@@ -260,7 +260,7 @@ impl ProofLut {
     }
 }
 
-fn strict_tags(d: &[u8]) -> Option<Tags<'_>> {
+pub(super) fn strict_tags(d: &[u8]) -> Option<Tags<'_>> {
     let count = u32_at(d, 128)? as usize;
     let table = span(d, 132, count, 12)?;
     let table_end = 132 + table.len();
@@ -362,7 +362,7 @@ fn encode_xyz(pcs: Pcs, xyz: [Fixed; 3]) -> Result<[Fixed; 3]> {
     let f = |v: Fixed, white: Fixed| -> Result<Fixed> {
         let v = v.checked_div(white)?;
         if v > super::ratio(216, 24389) {
-            crate::fixed::math::pow(v, super::ratio(1, 3))
+            rational_power(v, 1, 3)
         } else {
             v.checked_mul(super::ratio(841, 108))?
                 .checked_add(super::ratio(4, 29))
@@ -397,3 +397,11 @@ pub(crate) mod tests;
 
 mod calibration;
 pub use calibration::{ProofDirection, ProofSample, ProofTable, Simulation};
+
+mod rational;
+
+pub(super) fn curve_power(base: Fixed, exponent: Fixed) -> Result<Fixed> {
+    rational::pow(base, exponent.raw(), 1 << 32)
+}
+
+pub(in crate::color) use rational::pow as rational_power;

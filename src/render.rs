@@ -1614,7 +1614,7 @@ impl Renderer<'_> {
         // In a `d1` glyph, an image is read to see whether it is a
         // stencil mask (docs/adr/0075).
         let cached = num
-            .filter(|_| !self.uncolored)
+            .filter(|_| !self.uncolored && self.separation.is_none())
             .and_then(|n| self.pictures.cached(self.picture_key(n)));
         let placed = match cached {
             Some(picture) => self.place(&picture),
@@ -1649,10 +1649,15 @@ impl Renderer<'_> {
         {
             Some(b"Image") => {
                 // A `d1` glyph draws only stencil masks (docs/adr/0075).
-                if self.uncolored
-                    && self.doc.get(&stream.dict, "ImageMask")? != Some(Object::Bool(true))
-                {
-                    return Ok(());
+                if self.uncolored || self.separation.is_some() {
+                    let stencil =
+                        self.doc.get(&stream.dict, "ImageMask")? == Some(Object::Bool(true));
+                    if self.uncolored && !stencil {
+                        return Ok(());
+                    }
+                    if self.separation.is_some() && !stencil {
+                        return self.sampled_image(&stream);
+                    }
                 }
                 let (doc, rendering) = (self.doc, self.state.rendering);
                 let load = || picture::load_with(doc, &stream, rendering);
@@ -1914,6 +1919,9 @@ impl Renderer<'_> {
             dict,
             data: image.data.to_vec(),
         };
+        if self.separation.is_some() && !stencil {
+            return self.sampled_image(&stream);
+        }
         let picture = picture::load_with(self.doc, &stream, self.state.rendering)?;
         self.place(&picture)
     }
@@ -2109,10 +2117,11 @@ impl Renderer<'_> {
     /// default color spaces read once (docs/adr/0065).
     fn resolved_color_spaces(&mut self, reference: Ref) -> &Result<ResolvedColorSpaces> {
         let (doc, resources, functions) = (self.doc, &self.resources, &mut self.functions);
+        let proof = self.separation.is_some();
         self.color_spaces.entry(reference).or_insert_with(|| {
             count_color_space_resolution();
             let dict = doc.get_dict(resources, "ColorSpace")?;
-            let mut device = |device| with_default(doc, dict.as_ref(), device, functions);
+            let mut device = |device| with_default(doc, dict.as_ref(), device, functions, proof);
             let (gray, rgb, cmyk) = (
                 device(Device::Gray),
                 device(Device::Rgb),
@@ -2166,6 +2175,9 @@ impl Renderer<'_> {
                     _ => Err(Error::new("malformed Pattern color space")),
                 }
             }
+            _ if self.separation.is_some() => {
+                ColorSpace::load_for_proof(self.doc, &space, &mut self.functions).map(Space::Color)
+            }
             _ => ColorSpace::load_cached(self.doc, &space, &mut self.functions).map(Space::Color),
         }
     }
@@ -2175,8 +2187,9 @@ impl Renderer<'_> {
     /// (docs/adr/0065).
     fn device_color_space(&mut self, device: Device) -> Result<ColorSpace> {
         let (doc, functions) = (self.doc, &mut self.functions);
+        let proof = self.separation.is_some();
         match self.resources.get(b"ColorSpace".as_slice()) {
-            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions),
+            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions, proof),
             Some(Object::Ref(reference)) => {
                 let reference = *reference;
                 match self.resolved_color_spaces(reference) {
@@ -2186,7 +2199,13 @@ impl Renderer<'_> {
             }
             Some(_) => {
                 let spaces = self.doc.get_dict(&self.resources, "ColorSpace")?;
-                with_default(self.doc, spaces.as_ref(), device, &mut self.functions)
+                with_default(
+                    self.doc,
+                    spaces.as_ref(),
+                    device,
+                    &mut self.functions,
+                    proof,
+                )
             }
             None => Ok(ColorSpace::Device(device)),
         }
@@ -2733,12 +2752,17 @@ fn with_default(
     spaces: Option<&Dict>,
     device: Device,
     functions: &mut crate::function::Cache,
+    proof: bool,
 ) -> Result<ColorSpace> {
     let default = device.default_name();
     let Some(value) = spaces.map(|s| doc.get(s, default)).transpose()?.flatten() else {
         return Ok(ColorSpace::Device(device));
     };
-    let space = ColorSpace::load_cached(doc, &value, functions)?;
+    let space = if proof {
+        ColorSpace::load_for_proof(doc, &value, functions)?
+    } else {
+        ColorSpace::load_cached(doc, &value, functions)?
+    };
     if space.components() != device.components() {
         return Err(Error::new(format!(
             "{default} of {} components",
@@ -3119,7 +3143,9 @@ impl<'a> Session<'a> {
     ) -> Result<(ProofPage, PageGeometry)> {
         let source = self.page(page)?;
         let at_page = |e: Error| e.at_page(source.index + 1);
-        let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;
+        let dictionary = self.doc.page_dictionary(source).map_err(at_page)?;
+        separation::check_page_group(self.doc, &dictionary).map_err(at_page)?;
+        let profile = separation::profile(self.doc, &dictionary, profile).map_err(at_page)?;
         let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
         let mut separation = Separation::new(&layout, profile).map_err(at_page)?;
         if let Some(production) = production {
