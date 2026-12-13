@@ -128,6 +128,21 @@ shem diff before after diffs
 
 クレートのライブラリ（`shem::render::Session`、`shem::parallel::run`）は、shem が v0.x の間、版を上げずに変わりうる。
 
+Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
+返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
+
+### テキストの抽出
+
+現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
+`--pages` は 1 始まりの閉区間を選び、`--literal` は指定した文字列を含む行を出す。
+`--format json` は文字列の位置と復号の診断を出す。
+出力は内容ストリームに従うため、人が読む順と異なることがある。
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### RIP の入力検査
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。

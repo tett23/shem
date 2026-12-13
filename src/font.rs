@@ -6,6 +6,7 @@ mod by_unicode;
 pub mod cff;
 mod cmap;
 mod encoding;
+pub(crate) mod extract;
 mod glyph_name;
 pub(crate) mod shape;
 pub(crate) mod substitute;
