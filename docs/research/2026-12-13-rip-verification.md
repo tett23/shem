@@ -55,6 +55,23 @@ GWG161 は異なるカテゴリに同じ番号があるため、分類とファ�
 加工工程用の別配布では手引き 2 節が 39 件と記す一方、ZIP の Patches 直下に PDF が 40 件ある [P7]。
 GOOD、ERROR、WARNING は加工指示の適合性に関する期待であり、版の光沢や高さの測定値には使えない。
 
+### 組み合わせ PDF の区間交差を通過した後の診断
+
+2026 年 12 月 13 日に、[ADR 0095](../adr/0095-read-legacy-crossed-marked-content.md) の実装 `859d6cdf65443ef6d65ac26bb97cb5295b915385` と手元の変更前のバイナリを、macOS 27.0 上で比較した。
+対象は [P2] の Test Pages ZIP にある `Ghent_PDF-Output-Test-V50_ALL_X4.pdf` 一件である。
+ZIP の SHA-256 は `52d271ddd97dcb5778d1da2bdb3b86a66b96083b7f57ee3fd8ed2b5e5a5d7d29`、PDF の SHA-256 は `6d9686303ea9049350bc1b3253c22a3cc8578bd7dfcc6afeaef89cbbe37d4cbe` だった。
+
+試験した操作は `shem render --dpi 72 --format ppm "$gwg_pdf" "$output_dir"` である。
+`gwg_pdf` に展開した PDF を、`output_dir` に実行ごとの空の出力先を指定した。
+
+| バイナリ | 終了コード | 最初の診断 |
+| --- | ---: | --- |
+| 変更前 | 1 | ページ 1、オフセット 7768 の `EMC crosses another section` |
+| 変更後 | 1 | ページ 1、オブジェクト 1542、オフセット 9652 の `unsupported CFF FontMatrix other than [0.001 0 0 0.001 0 0]` |
+
+変更後の実行は従来の区間交差を通過し、CFF フォントの検査で停止した。
+この試験で確認した範囲は解析の最初の停止位置までであり、全ページの描画と PDF/X-4 の適合性は未確認である。
+
 ### 入力の適合性と描画
 
 | 検査対象 | 本文で確認したこと | 検査への影響 |
@@ -234,7 +251,7 @@ done < results.txt > run.log
 ### 一次資料
 
 - [P1] shem、上記コミットの [現行仕様](../specifications.md#色)、[内容ストリーム](../../src/content.rs)、[ADR 0064](../adr/0064-graphics-state-dictionaries-and-device-parameters.md)。
-- [P2] Ghent Workgroup、[Ghent PDF Output Suite 5.0](https://gwg.org/resources/ghent-pdf-output-suite/)、[個別 ZIP](https://gwg.org/wp-content/uploads/2026/05/Ghent_PDF_Output_Suite_V50_Patches-2.zip) の ReadMeFirst、Evaluation of the results と Categories。
+- [P2] Ghent Workgroup、[Ghent PDF Output Suite 5.0](https://gwg.org/resources/ghent-pdf-output-suite/)、[個別 ZIP](https://gwg.org/wp-content/uploads/2026/05/Ghent_PDF_Output_Suite_V50_Patches-2.zip) の ReadMeFirst、Evaluation of the results と Categories。[組み合わせ ZIP](https://gwg.org/wp-content/uploads/2026/05/Ghent_PDF_Output_Suite_V50_Testpages.zip) の `Ghent_PDF-Output-Test-V50_ALL_X4.pdf`。
 - [P3] ISO、[ISO 15930-7:2010](https://www.iso.org/standard/55843.html)、提供された第 2 版の 6.4.2.1、6.4.2.4、6.4.3.1〜4、6.13、6.20。
 - [P4] Adobe、[Previewing output (Acrobat Pro)](https://helpx.adobe.com/acrobat/desktop/print-documents/manage-color-and-print-quality/previewing-output-acrobat-pro.html)、分版と総インキ量の説明。
 - [P5] Adobe、[PDF 32000-1:2008](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)、表 58、8.6.5.7、8.6.6、8.6.7、10.4〜10.6、表 129、11.7.4 の表 148 と 149、14.6.1。
