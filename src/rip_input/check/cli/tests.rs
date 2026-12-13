@@ -275,7 +275,7 @@ fn finding<'a>(report: &'a Json, id: &str) -> &'a json::Object {
 }
 
 #[test]
-fn adr0094_i1_i2_cli_requires_a_matching_receipt_and_case() {
+fn adr0096_a2_release_evidence() {
     let fixture = EvidenceFixture::new("rip-receipt");
     let fixed = hex(&digest(b"approved material"));
     let plan = format!(
@@ -285,48 +285,62 @@ fn adr0094_i1_i2_cli_requires_a_matching_receipt_and_case() {
         "checks":[{{"id":"approval","kind":"visual","stage":"press","expected":"accepted"}}]
     }}"#
     );
-    let receipt = b"synthetic acceptance receipt";
-    let fields = format!(
-        r#""caseId":"case-a","receipt":"{}","decision":"accepted","judge":"synthetic reviewer""#,
-        hex(&digest(receipt))
-    );
-    let json_file = fixture.root.join("evidence/approval.json");
     let receipt_file = fixture.root.join("evidence/approval.receipt");
-    std::fs::write(&json_file, fixture.record(&plan, "approval", &fields)).unwrap();
-    let (code, report) = fixture.run(&plan);
-    assert_eq!(code, 1);
-    assert_eq!(
-        finding(&report, "approval")["status"].text(),
-        Some("unverified")
-    );
-    std::fs::write(receipt_file, receipt).unwrap();
+    let json_file = fixture.root.join("evidence/approval.json");
+    let write_evidence = |plan: &str, case_id: &str, receipt: &[u8]| {
+        let fields = format!(
+            r#""caseId":"{case_id}","receipt":"{}","decision":"accepted","judge":"synthetic reviewer""#,
+            hex(&digest(receipt))
+        );
+        std::fs::write(&json_file, fixture.record(plan, "approval", &fields)).unwrap();
+        std::fs::write(&receipt_file, receipt).unwrap();
+    };
+    let assert_tiffs_pass = |report: &Json| {
+        assert_eq!(fixture.files.len(), 4);
+        for plate in &fixture.files {
+            let (page, name) = plate.path.split_once('/').unwrap();
+            let name = name.strip_suffix(".tiff").unwrap();
+            assert_eq!(
+                finding(report, &format!("tiff-{page}-{name}"))["status"].text(),
+                Some("pass")
+            );
+        }
+    };
+    let assert_unverified = |reason| {
+        let (code, report) = fixture.run(&plan);
+        assert_eq!(code, 1);
+        assert_tiffs_pass(&report);
+        let approval = finding(&report, "approval");
+        assert_eq!(approval["status"].text(), Some("unverified"));
+        assert_eq!(approval["reason"].text(), Some(reason));
+    };
+
+    let receipt = b"synthetic receipt for case a";
+    write_evidence(&plan, "case-a", receipt);
     let (code, report) = fixture.run(&plan);
     assert_eq!(code, 0);
+    assert_tiffs_pass(&report);
     assert_eq!(finding(&report, "approval")["status"].text(), Some("pass"));
     let inputs = report.object().unwrap()["inputs"].object().unwrap();
     assert!(inputs.contains_key("evidence/approval.receipt"));
+
+    std::fs::remove_file(&receipt_file).unwrap();
+    assert_unverified("unverifiedReceipt: receipt");
+
+    write_evidence(&plan, "case-b", b"synthetic receipt for case b");
+    assert_unverified("differentInputs: caseId");
+
     // An attempted DNP designation must not silently select the generic review.
     let designated = plan.replace(
         r#""delivery":{"caseId""#,
         r#""delivery":{"dnp":true,"caseId""#,
     );
     assert_ne!(plan, designated);
-    std::fs::write(&json_file, fixture.record(&designated, "approval", &fields)).unwrap();
+    write_evidence(&designated, "case-a", receipt);
     let (code, out, err) = fixture.run_raw(&designated);
     assert_eq!(code, 2);
     assert!(out.is_empty());
     assert!(err.contains("unknown delivery field dnp"));
-
-    std::fs::write(
-        json_file,
-        fixture.record(&plan, "approval", &fields.replace("case-a", "case-b")),
-    )
-    .unwrap();
-    let (code, report) = fixture.run(&plan);
-    assert_eq!(code, 1);
-    let approval = finding(&report, "approval");
-    assert_eq!(approval["status"].text(), Some("unverified"));
-    assert!(approval["reason"].text().unwrap().contains("caseId"));
 }
 
 #[test]

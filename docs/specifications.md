@@ -1323,6 +1323,25 @@ README.md と CONTRIBUTING.md は英語を正とし、README.ja.md と CONTRIBUT
 - コミットメッセージの最後の段落に `Translation-Unchanged: <理由>`（キーの大文字と小文字は区別しない。理由は空でない）があれば、翻訳を変えなくてよい。
 - 検査は `scripts/check-translations.sh` が行う。git の commit-msg の hook はステージされた変更を、CI は範囲のマージ以外の各コミットを検査する。違反は `check-translations: <コミット>: <英語版> changed without <翻訳> (...)` を出し、終了コード 1 で終わる。使い方の誤りは終了コード 64 で終わる。
 
+## 校正と製版の受けいれ
+
+校正と製版の実装は、ソフトウェアの受けいれ条件、回帰テストおよび CI で確かめる。
+メンテナーは、実機の結果を対象の環境または案件ごとに記録する。
+記録には機材、入力のハッシュ、検査の条件と範囲を記す。
+実機の記録がない項目は[ロードマップの手作業の項目](roadmap.md#校正と製版の実機照合)で追跡する（[ADR 0096](adr/0096-separate-software-acceptance-from-device-qualification.md)）。
+
+| 対象 | ソフトウェアの受けいれを確かめる記録 |
+| --- | --- |
+| [ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md) | [ブラウザでの色空間の切り替えと PNG の確認](https://github.com/tett23/shem/pull/117)、[確定 PNG の寸法、画素順、値と色空間のテスト](../src/png/proof.rs) |
+| [ADR 0087](adr/0087-planar-rip-and-tiff.md) | [網点と加工版の出力テスト](../src/rip/tests.rs)、[独立した TIFF 読取器による見当、極性、解像度と標本の照合](../tests/rip_tiff.rs) |
+| [ADR 0090](adr/0090-gpu-rip-preview.md) | [CPU の高さメッシュのテスト](../src/rip_preview/tests.rs)、[WebGL2 操作と分版の再利用のテスト](../wasm/relief_browser_test.ts)、[操作前後の PNG、分版と TIFF の照合記録](research/2026-12-13-ci-latency-and-rust-profile.md#rip-プレビューの計測) |
+| [ADR 0092](adr/0092-verify-rip-output.md) | [同じジョブで TIFF と受領証跡の判定を個別に確かめる CLI テスト](../src/rip_input/check/cli/tests.rs) |
+| [ADR 0094](adr/0094-delivery-evidence.md) | [合成証跡を使った案件、入力、版、測定条件および受領書原本の照合テスト](../tests/delivery_evidence.rs) |
+
+ソフトウェアのテストで使う合成証跡は、テスト対象の計画と入力に結び付ける。
+納品先の受領が必須の案件では、版 TIFF が一致しても、案件に対応する受領書の原本が欠けていれば受領は未確認となる。
+別案件の受領書だけがある場合も、同じ判定となる。
+
 ## ADR の検査
 
 ADR の検査には adr-guard の v0.14.0 を使う（[ADR 0017](adr/0017-update-adr-guard-to-v0.10.0.md)、[ADR 0091](adr/0091-update-adr-guard-to-v0.14.0.md)）。
