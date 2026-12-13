@@ -189,6 +189,10 @@ The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the 
 `prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
 Use `view.preview(settings)` for an approximate WebGL2 view during an interaction and `view.confirm(generation)` to replace it with the RGBA that Rust computes for that generation. The program needs a browser with support for the requested drawing-buffer color space.
 
+Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an explicit height plate from the prepared proof.
+`readProofRelief` copies the height plate and the optional varnish plate. `prepareReliefCanvas` supports drag rotation, wheel zoom, and front or oblique views.
+The status callback reports the height multiplier and WebGL2 availability.
+
 | Function | Arguments | Returns |
 |---|---|---|
 | `shem_alloc` | `len` | a pointer to `len` bytes of 0, to write the PDF to, or 0 |

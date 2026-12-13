@@ -192,6 +192,10 @@ import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 `prepareProofCanvas` はすべての版を sRGB で表示する。`view.draw(settings)` で版の表示、シミュレーションと表示色空間を変更できる。`view.png()` で現在の確定画像を保存する。
 操作中は `view.preview(settings)` で WebGL2 の概算を表示できる。`view.confirm(generation)` は、同じ世代を Rust が確定した RGBA に切り替える。選んだ描画バッファの色空間に対応するブラウザが要る。
 
+[高さ面アダプター](wasm/relief.ts) は、準備済みの分版に高さ版が指定されたときに、別の Canvas に立体を描く。
+`readProofRelief` は高さ版と、指定があればニス版を写す。`prepareReliefCanvas` ではドラッグで回転、ホイールで拡大し、正面と斜視を切り替えられる。
+状態の通知から高さの強調倍率と WebGL2 の利用可否を表示できる。
+
 | 関数 | 引数 | 戻り値 |
 |---|---|---|
 | `shem_alloc` | `len` | PDF を書き込む、0 で埋めた `len` バイトへのポインタ、または 0 |
