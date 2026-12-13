@@ -135,8 +135,10 @@ mod tests {
                 (geometry.width, geometry.height)
             );
             assert!(
-                rgba.chunks_exact(4)
-                    .zip(canvas.pixels.chunks_exact(3))
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(canvas.pixels.as_chunks::<3>().0)
                     .all(|(rendered, expected)| rendered[..3] == *expected && rendered[3] == 255)
             );
         }
