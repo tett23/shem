@@ -363,9 +363,30 @@ fn builtin(id: String, stage: Stage, status: Status, reason: Option<String>) -> 
     }
 }
 
+enum OpenedTiff<'a> {
+    MatchesJob(tiff::Image<'a>),
+    DifferentLayout(tiff::Layout),
+}
+
+impl<'a> OpenedTiff<'a> {
+    fn layout(&self) -> tiff::Layout {
+        match self {
+            Self::MatchesJob(image) => image.layout(),
+            Self::DifferentLayout(layout) => *layout,
+        }
+    }
+
+    fn matching_image(&self) -> Option<&tiff::Image<'a>> {
+        match self {
+            Self::MatchesJob(image) => Some(image),
+            Self::DifferentLayout(_) => None,
+        }
+    }
+}
+
 struct TiffChecks<'a> {
     findings: Vec<Finding>,
-    opened: BTreeMap<FileKey, tiff::Image<'a>>,
+    opened: BTreeMap<FileKey, OpenedTiff<'a>>,
 }
 
 fn inspect_outputs<'a>(
@@ -395,8 +416,10 @@ fn inspect_outputs<'a>(
                 .get(key)
                 .ok_or_else(|| "missing TIFF file".to_owned())?;
             let actual = tiff::read(bytes).map_err(|e| e.to_string())?;
+            let actual_layout = actual.layout();
             let wanted = layout(pages[key.page.get() as usize - 1], job, &key.plate);
-            if wanted != Some(actual.layout()) {
+            if wanted != Some(actual_layout) {
+                opened.insert(key.clone(), OpenedTiff::DifferentLayout(actual_layout));
                 return Err(
                     "TIFF dimensions, resolution or sample format differs from the job".into(),
                 );
@@ -436,7 +459,7 @@ fn inspect_outputs<'a>(
                     item.actual = None;
                     item.reason = Some("TIFF structure read; reference samples unavailable".into());
                 }
-                opened.insert(key.clone(), actual);
+                opened.insert(key.clone(), OpenedTiff::MatchesJob(actual));
             }
         }
         findings.push(item);
@@ -479,6 +502,17 @@ fn observe_check(
     stopped: Option<&Error>,
     plates: usize,
 ) -> Option<Observation> {
+    if let Value::Tag(expected) = &check.expected {
+        let key = FileKey::from(check.point.as_ref()?);
+        return Some(match actual.opened.get(&key) {
+            Some(tiff) => {
+                Observation::actual(&check.id, Value::Tag(expected.observe(tiff.layout())))
+            }
+            None => {
+                Observation::unverified(&check.id, "plate TIFF is missing or could not be read")
+            }
+        });
+    }
     if let Some(error) = stopped {
         if check.stage == Stage::Input && matches!(check.expected, Value::Reject { .. }) {
             return Some(Observation::actual(&check.id, rejection(error)));
@@ -504,6 +538,7 @@ fn observe_check(
                 actual
                     .opened
                     .get(&FileKey::from(point))?
+                    .matching_image()?
                     .sample(tiff::Point { x, y })?,
             ))
         }
@@ -518,7 +553,7 @@ fn observe_check(
         }
         (Stage::Tiff, Kind::Digest) => {
             let key = FileKey::from(check.point.as_ref()?);
-            actual.opened.get(&key)?;
+            actual.opened.get(&key)?.matching_image()?;
             Value::Digest(digest(files.plates.get(&key)?))
         }
         (Stage::Press | Stage::External, _) => return None,

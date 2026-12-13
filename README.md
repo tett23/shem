@@ -192,6 +192,7 @@ See [ADR 0101](docs/adr/0101-align-pdf-x4-decisions-with-golem.md) for the inspe
 shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates > report.json
 ```
 
+A plan can check a plate TIFF's dimensions, resolution, sample depth, or polarity by page number and plate name.
 The JSON report records the input digests and each check's status. Exit status 1 includes mismatches, unsupported checks, and unverified checks.
 For a DNP delivery plan, set `delivery.policy` to `dnp` and give every required check a scope. The report includes the outcome of the delivery review and any exclusions by page and plate.
 

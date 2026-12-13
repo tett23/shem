@@ -20,7 +20,7 @@ pub enum Format {
 }
 
 impl Format {
-    fn bits(self) -> u16 {
+    pub(super) fn bits(self) -> u16 {
         match self {
             Self::Screen1 => 1,
             Self::Gray8 => 8,

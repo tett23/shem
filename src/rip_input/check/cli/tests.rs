@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod tiff_tags;
+
 fn fixture_pdf() -> Vec<u8> {
     fixture_pdf_with_operators("1 0 0 0 k 0 0 1 1 re f")
 }
@@ -247,6 +249,10 @@ impl EvidenceFixture {
         Self::with_materials(name, pdf, "", fixture_job())
     }
 
+    fn with_job(name: &str, pdf: Vec<u8>, job: String) -> Self {
+        Self::with_materials(name, pdf, "", job)
+    }
+
     fn for_scopes(name: &str) -> Self {
         Self::with_materials(
             name,
@@ -267,13 +273,13 @@ impl EvidenceFixture {
             hex(&digest(&pdf))
         );
         let spec = Job::parse(job.as_bytes()).unwrap();
-        let files = spec
+        let files: Vec<_> = spec
             .tiff
             .render_pdf(&pdf, Some(manifest.as_bytes()), PdfRipOptions::default())
             .unwrap()
             .into_iter()
             .flat_map(|page| page.plates)
-            .collect::<Vec<_>>();
+            .collect();
         for plate in &files {
             let path = root.join("output").join(&plate.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
