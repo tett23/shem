@@ -132,6 +132,8 @@ The result includes the initial transformation matrix and lets you map image pos
 
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
+The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
+
 ### Extract text
 
 In builds from the current source, `shem text` extracts the PDF's text locally.
