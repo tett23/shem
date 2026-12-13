@@ -46,6 +46,152 @@ function pixels(gl: WebGL2RenderingContext): Uint8Array {
   return bytes;
 }
 
+function checkLighting(
+  page: ReliefPage,
+  coefficient: "diffuse" | "gloss",
+  observations: readonly {
+    light: readonly [number, number, number];
+    expected: number;
+  }[],
+  maxTileSide?: number,
+) {
+  const canvas = display();
+  const view = prepareReliefCanvas(canvas, page, { maxTileSide });
+  try {
+    assert(view.state().status === "ready", view.state().reason ?? "lighting");
+    const gl = canvas.getContext("webgl2")!;
+    const checkDiffuse = coefficient === "diffuse";
+    view.setComposite(
+      new Uint8Array(page.width * page.height * 4).fill(checkDiffuse ? 255 : 0),
+    );
+    for (const { light, expected } of observations) {
+      view.setLight(light);
+      const image = pixels(gl);
+      let painted = 0;
+      for (let offset = 0; offset < image.length; offset += 4) {
+        const level = image[offset];
+        // The framebuffer background is blue-grey. The fixture is greyscale.
+        if (level !== image[offset + 1] || level !== image[offset + 2]) {
+          continue;
+        }
+        painted++;
+        // Undo the display's ambient term to measure the diffuse coefficient.
+        const measured = checkDiffuse ? (level / 255 - 0.2) / 0.8 : level / 255;
+        assert(
+          Math.abs(measured - expected) <= 1 / 255,
+          `lighting for ${light}: expected ${expected}, received ${measured}`,
+        );
+      }
+      assert(painted > 0, "the lighting fixture covers at least one pixel");
+    }
+  } finally {
+    view.close();
+    canvas.remove();
+  }
+}
+
+function adr0097_i1_a1_relief_normal() {
+  const sheet = { width: 5, height: 4, dpi: 254, maxUm: 800 };
+  checkLighting(
+    { ...sheet, samples: new Uint16Array(20).fill(8192) },
+    "diffuse",
+    [{ light: [3, 0, 4], expected: 4 / 5 }],
+  );
+  // At 254 dpi a pixel is 100 um wide. This plane rises by about 100 um
+  // to the right and 50 um down, so its camera-space normal is (-2, 1, 2)/3.
+  const incline = {
+    ...sheet,
+    samples: Uint16Array.from(
+      { length: 20 },
+      (_, i) => (i % 5) * 8192 + Math.floor(i / 5) * 4096,
+    ),
+  };
+  const normal = [
+    { light: [-1, 0, 0], expected: 2 / 3 },
+    { light: [0, 1, 0], expected: 1 / 3 },
+    { light: [0, 0, 1], expected: 2 / 3 },
+    { light: [1, 0, 0], expected: 0 },
+  ] as const;
+  checkLighting(incline, "diffuse", normal);
+  checkLighting(incline, "diffuse", normal, 4);
+  // A one-column plane has no horizontal derivative, including at its ends.
+  checkLighting(
+    {
+      width: 1,
+      height: 5,
+      dpi: 254,
+      maxUm: 800,
+      samples: Uint16Array.of(0, 8192, 16384, 24576, 32768),
+    },
+    "diffuse",
+    [
+      { light: [-1, 0, 0], expected: 0 },
+      { light: [0, 1, 0], expected: Math.SQRT1_2 },
+    ],
+    4,
+  );
+}
+
+function adr0097_i2_varnish() {
+  const flat = {
+    width: 2,
+    height: 2,
+    dpi: 254,
+    maxUm: 100,
+    samples: new Uint16Array(4),
+  };
+  checkLighting(
+    { ...flat, varnish: new Uint16Array(4) },
+    "gloss",
+    [{ light: [0, 0, 1], expected: 0 }],
+  );
+  checkLighting(
+    { ...flat, varnish: new Uint16Array(4).fill(65535) },
+    "gloss",
+    [
+      { light: [0, 0, 1], expected: 1 },
+      { light: [0, 0, -1], expected: 0 },
+      // L = (0.6, 0, 0.8) yields N·H = sqrt((1 + 0.8)/2).
+      { light: [3, 0, 4], expected: 0.9 ** 16 },
+    ],
+  );
+  // A nearly opposite light still has a direction halfway to the eye.
+  // This steep slope has N = (-100, 0, 1) / sqrt(10001).
+  const steep = {
+    ...flat,
+    height: 1,
+    maxUm: 10000,
+    samples: Uint16Array.of(0, 65535),
+    varnish: Uint16Array.of(65535, 65535),
+  };
+  checkLighting(steep, "gloss", [
+    { light: [0, 0, -1], expected: 0 },
+    { light: [-1e-6, 0, -1], expected: (100 / Math.sqrt(10001)) ** 32 },
+    { light: [-1e-22, 0, -1], expected: (100 / Math.sqrt(10001)) ** 32 },
+  ]);
+}
+
+function adr0097_i3_display_only(
+  before: { rgba: Uint8Array; png: Uint8Array },
+  after: { rgba: Uint8Array; png: Uint8Array },
+  planeBefore: Uint8Array[],
+  wasm: Exports,
+  doc: number,
+) {
+  assert(
+    same(before.rgba, after.rgba) && same(before.png, after.png),
+    "confirmed CPU raster and PNG unchanged",
+  );
+  for (const [index, plane] of planeBefore.entries()) {
+    const current = new Uint8Array(
+      wasm.memory.buffer,
+      wasm.shem_proof_plane_ptr(doc, index),
+      plane.length,
+    );
+    assert(same(plane, current), "unchanged CPU plate " + index);
+  }
+}
+
 function once(canvas: HTMLCanvasElement, name: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -59,8 +205,15 @@ function once(canvas: HTMLCanvasElement, name: string): Promise<void> {
   });
 }
 
-/** Headless-browser smoke test. Load a built module with no imports. */
-export async function runReliefBrowserTest(module: WebAssembly.Module) {
+/** Headless-browser smoke test. Load a built module with no imports.
+ * Supply the same PDF to this test and the RIP CLI to compare TIFFs.
+ */
+export async function runReliefBrowserTest(
+  module: WebAssembly.Module,
+  pdf = proofPdf(),
+) {
+  adr0097_i1_a1_relief_normal();
+  adr0097_i2_varnish();
   const compiled = (await WebAssembly.instantiate(module, {}))
     .exports as unknown as Exports;
   let separations = 0;
@@ -76,7 +229,6 @@ export async function runReliefBrowserTest(module: WebAssembly.Module) {
     new Uint8Array(wasm.memory.buffer, value, bytes.length).set(bytes);
     return value;
   };
-  const pdf = proofPdf();
   const pdfPointer = install(pdf);
   const doc = wasm.shem_open(pdfPointer, pdf.length, 288);
   wasm.shem_free(pdfPointer);
@@ -134,12 +286,18 @@ export async function runReliefBrowserTest(module: WebAssembly.Module) {
         (_, i) => i === 3 ? 1 : i === 11 ? 2 : 0,
       ),
     };
-    const preparedRelief = prepareReliefCanvas(display(), original);
+    const preparedCanvas = display();
+    const preparedRelief = prepareReliefCanvas(preparedCanvas, original);
     assert(
       preparedRelief.state().status === "ready",
       preparedRelief.state().reason || "use the current proof plane for relief",
     );
     preparedRelief.setProjection("oblique");
+    const preparedGl = preparedCanvas.getContext("webgl2")!;
+    const beforeLight = pixels(preparedGl);
+    preparedRelief.setLight([0, 0, -1]);
+    assert(!same(beforeLight, pixels(preparedGl)), "light changes the relief");
+    preparedRelief.setHeightMultiplier(2);
     const cpu: number[] = [];
     const gpu: number[] = [];
     const settings = (all: boolean) => ({
@@ -170,6 +328,7 @@ export async function runReliefBrowserTest(module: WebAssembly.Module) {
       "rotate relief and switch proof plates after a single separation",
     );
     preparedRelief.close();
+    preparedCanvas.remove();
     proof.close();
 
     const canvas = display();
@@ -275,18 +434,7 @@ export async function runReliefBrowserTest(module: WebAssembly.Module) {
       "GPU loss is reported",
     );
     const after = confirmed();
-    assert(
-      same(before.rgba, after.rgba) && same(before.png, after.png),
-      "confirmed CPU raster and PNG unchanged",
-    );
-    for (const [index, plane] of planeBefore.entries()) {
-      const current = new Uint8Array(
-        wasm.memory.buffer,
-        wasm.shem_proof_plane_ptr(doc, index),
-        plane.length,
-      );
-      assert(same(plane, current), "unchanged CPU plate " + index);
-    }
+    adr0097_i3_display_only(before, after, planeBefore, wasm, doc);
     view.close();
     assert(
       messages.some((s) => s.status === "context-lost") &&

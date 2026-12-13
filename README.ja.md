@@ -247,6 +247,7 @@ shem.shem_close(doc);
 [高さ面アダプター](wasm/relief.ts) は、準備済みの分版に高さ版が指定されたときに、別の Canvas に立体を描く。
 `readProofRelief` は高さ版と、指定があればニス版を写す。`prepareReliefCanvas` ではドラッグで回転、ホイールで拡大し、正面と斜視を切り替えられる。
 状態の通知から高さの強調倍率と WebGL2 の利用可否を表示できる。
+高さ面の陰影とニスの光沢は [ADR 0097](docs/adr/0097-share-relief-lighting-rules-with-aleph.md) の照明式で求める。
 
 
 ## 開発
