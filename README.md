@@ -57,6 +57,9 @@ Release candidates are available on [Releases](https://github.com/tett23/shem/re
 The design is decided in ADRs (Architecture Decision Records) under [docs/adr/](docs/adr/).
 The specification is in [docs/specifications.md](docs/specifications.md).
 
+Software checks for soft proofs and plate output are tracked separately from the checks on physical equipment and vendor receipts.
+See the [equipment and receipt checks](docs/roadmap.md#校正と製版の実機照合).
+
 ## Installation
 
 Download the archive for your platform and `SHA256SUMS` from [Releases](https://github.com/tett23/shem/releases), check it, and put `shem` on your `PATH`.

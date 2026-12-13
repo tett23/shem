@@ -43,8 +43,8 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
   [Illustrator の比較試料](research/2026-12-13-illustrator-spot-names.md) で同じ代替色の版を区別し、抜きと重ね刷りを確かめる。
 - **製版と出力の検査**：[ADR 0087](adr/0087-planar-rip-and-tiff.md) の連続階調、網点と版別 TIFF を [ADR 0092](adr/0092-verify-rip-output.md) で照合する。
   [ADR 0093](adr/0093-offset-print-conditions.md) に従い、総インキ量の上限は発注条件ごとに検査する。
-- **DNP の実機照合**：受け付ける形式と版名を先に確認し、同じ試料の版数、濃度、抜き、見当、網点と極性を照合する。
-  [ADR 0094](adr/0094-delivery-evidence.md) に従って結果を案件ごとに記録し、不一致を修正して再検査する。
+
+印刷所へ試料を渡したあとの手順は[校正と製版の実機照合](#校正と製版の実機照合)に置く。
 
 ### 第 2 段以降
 
@@ -74,6 +74,18 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **JBIG2 の画像**：`jbig2enc` で一般の領域と記号の辞書に符号化した PDF を作り、shem が描いた画像が元の画像と合うこと（[ADR 0070](adr/0070-jbig2-decoder.md) の A2）。ITU-T の適合の試験のデータ（A1）は、ライセンスを確かめてから同じく比べる。
 - **透明**：16 種類のブレンドモードと、isolated と knockout の 4 つの組のグループを並べた PDF を手で作り、shem と PDFKit で描いて並べる。色と重なりが PDFKit と合うこと（[ADR 0073](adr/0073-transparency-groups-soft-masks-and-blend-modes.md) の A2）。ページの直下の `Normal` でないブレンドモードと、CMYK のグループの合成は、違ってよい。
 - **注釈の外観**：Preview でテキストの注釈、スタンプ、図形を付け、フォームに記入した PDF を手で作り、shem と PDFKit で描いて並べる。保存済みの外観の位置、大きさ、向き、重なりの順が PDFKit と合うこと（[ADR 0076](adr/0076-stored-annotation-appearances.md) の A2）。`NoZoom` と `NoRotate` の注釈と、外観を持たない注釈は、違ってよい。
+
+### 校正と製版の実機照合
+
+メンテナーは、次の項目を環境または案件ごとに確かめる。
+機材、入力のハッシュ、検査の条件と範囲を結果に添える（[ADR 0096](adr/0096-separate-software-acceptance-from-device-qualification.md)）。
+
+- **Display P3 の物理ディスプレイ**：対応するディスプレイとブラウザを用意し、sRGB と Display P3 の切り替え、および各色空間で書き出した PNG の表示を確認する（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)）。
+- **Acrobat**：製版に使う同じジョブで版を確認し、Acrobat のバージョンと確認できた範囲を記録する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
+- **商用 RIP**：同じジョブを対象の RIP に渡し、製品名、バージョン、確認できた版と項目を記録する（[ADR 0092](adr/0092-verify-rip-output.md)）。
+- **CTP**：対象の製版機で同じ版の極性と解像度を確認し、見当を合意した許容差と照合する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
+- **加工機**：対象の加工機で同じ版の高さ 0、半量と全量の標本を作り、高さの測定値を合意した許容差と照合する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
+- **DNP の入稿案件**：受け付ける形式と版名を先に確認し、同じ試料の版数、濃度、抜き、見当、網点と極性を照合する。DNP から返った記録と受領書原本を使い、判定者と受領範囲を当該案件に結び付ける。不一致は修正後に再検査する（[ADR 0094](adr/0094-delivery-evidence.md)）。
 
 ## 未決事項
 

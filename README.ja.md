@@ -58,6 +58,9 @@ v0.1 の範囲を実装した。
 設計は [docs/adr/](docs/adr/) の ADR（Architecture Decision Record）で決めている。
 仕様は [docs/specifications.md](docs/specifications.md) にある。
 
+校正と製版のソフトウェア検査と、実機や発注先の受領書の確認は別々に記録する。
+メンテナーが確かめる対象は[校正と製版の実機照合](docs/roadmap.md#校正と製版の実機照合)にある。
+
 ## インストール
 
 [Releases](https://github.com/tett23/shem/releases) から、環境に合うアーカイブと `SHA256SUMS` を取得し、検証してから `shem` を `PATH` にあるディレクトリに置く。
