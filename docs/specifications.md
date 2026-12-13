@@ -176,7 +176,7 @@ PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 な�
 
 `shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
-製版前に PDF/X-4 の網点辞書と転送関数の規則を検査する。
+製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 
 出力先は新しいディレクトリを指定する。
 すべてのページの TIFF を同じ親ディレクトリに作った一時ディレクトリへ書き、成功したときに一度のリネームで指定先に公開する。
@@ -195,7 +195,8 @@ PDF の SHA-256、復号した特色名のバイト列の集合、各色材の D
 版の用途は `plates.json` の指定を使い、高さ版では正の整数の `maxUm` を求める。
 加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
 
-PDF/X-4 モードでは、製版前に共通の転送関数と網点辞書の検査を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
+PDF/X-4 モードでは、製版前に `shem::rip_input::pdfx4::inspect` と同じ入力規則を検査する（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+版指示、発注条件と分版能力の検査は入力規格の判定とは別に扱う。
 許容した埋め込み網点を無視したことを、TIFF と一緒に返す。
 
 ### 分版済みデータの TIFF 出力
@@ -296,6 +297,11 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 ### 製版ジョブの検査コマンド
 
 `shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates` は、基になった PDF と設定から版 TIFF を再計算し、出力ディレクトリの TIFF を読み取り専用で検査する（[ADR 0092](adr/0092-verify-rip-output.md)）。
+計画の `mode: pdfx4` では、JSON の `inputConformance` が規則 ID、位置、根拠、各判定と集約を返す。
+集約は違反を優先し、違反がない状態で適用規則が判定不能、または適用規則が評価されなければ判定不能となる。
+この集約には対応する入力規則の範囲が付き、製版可否や納品条件は `production` に記録する。
+`mode: pdf` では `inputConformance` を省く（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+
 ジョブの JSON には `dpi`、`box`、版別の `plates` と `delivery` を指定する。
 出力プロファイルは PDF/X の出力インテントから選ぶ。
 `shem::rip::Job::parse` は同じ設定を Rust API で読み取る。

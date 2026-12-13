@@ -1,7 +1,7 @@
 use std::num::NonZeroUsize;
 
 use crate::error::{Error, Result};
-use crate::pdf::{Document, PageBox};
+use crate::pdf::{Document, Page, PageBox};
 use crate::render::{PageGeometry, Planar, Session};
 use crate::rip_input::{digest, pdfx4};
 
@@ -22,6 +22,25 @@ pub struct PdfRipOptions<'a> {
     pub profile: Option<&'a [u8]>,
 }
 
+pub(crate) enum ProductionFailure {
+    Rip(Error),
+    Delivery(Error),
+}
+
+impl ProductionFailure {
+    pub(crate) fn error(&self) -> &Error {
+        match self {
+            Self::Rip(error) | Self::Delivery(error) => error,
+        }
+    }
+}
+
+impl From<Error> for ProductionFailure {
+    fn from(error: Error) -> Self {
+        Self::Rip(error)
+    }
+}
+
 impl TiffJob {
     /// Separates the PDF and returns the complete document's TIFF data.
     /// No page is returned if a later page or delivery check fails.
@@ -31,49 +50,58 @@ impl TiffJob {
         plates_json: Option<&[u8]>,
         options: PdfRipOptions<'_>,
     ) -> Result<Vec<PageTiffs>> {
-        self.render_pdf_with(pdf, plates_json, options, |_, _, _| Ok(()))
+        let doc = Document::parse(pdf)?;
+        let pages = doc.pages_with_box(NonZeroUsize::MIN, options.page_box)?;
+        if options.mode == RipMode::PdfX4
+            && let Some(error) = pdfx4::inspect_pages(&doc, &pages).rejection()
+        {
+            return Err(error);
+        }
+        self.render_pdf_checked(pdf, plates_json, options, &doc, &pages, |_, _, _| Ok(()))
+            .map_err(|failure| match failure {
+                ProductionFailure::Rip(error) | ProductionFailure::Delivery(error) => error,
+            })
     }
 
-    pub(crate) fn render_pdf_with(
+    /// Produces TIFFs after the caller has applied any input conformance gate.
+    pub(crate) fn render_pdf_checked(
         &self,
         pdf: &[u8],
         plates_json: Option<&[u8]>,
         options: PdfRipOptions<'_>,
+        doc: &Document,
+        pages: &[Page],
         mut observe: impl FnMut(&Planar, &PageGeometry, crate::rip_input::Digest) -> Result<()>,
-    ) -> Result<Vec<PageTiffs>> {
-        let plates = plates_json.map(PlateFile::parse).transpose()?;
+    ) -> std::result::Result<Vec<PageTiffs>, ProductionFailure> {
+        let plates = plates_json
+            .map(PlateFile::parse)
+            .transpose()
+            .map_err(ProductionFailure::Delivery)?;
         if plates
             .as_ref()
             .is_some_and(|plates| plates.pdf_sha256 != digest(pdf))
         {
-            return Err(Error::new(
+            return Err(ProductionFailure::Delivery(Error::new(
                 "plates.json PDF SHA-256 does not match the input PDF",
-            ));
+            )));
         }
-        let doc = Document::parse(pdf)?;
-        let pages = doc.pages_with_box(NonZeroUsize::MIN, options.page_box)?;
         if pages.is_empty() {
-            return Err(Error::new("the production PDF has no pages"));
+            return Err(Error::new("the production PDF has no pages").into());
         }
-        let is_pdfx4 = options.mode == RipMode::PdfX4;
-        let input = pdfx4::check_production(&doc, &pages, is_pdfx4)?;
-        if let Some(issue) = input.issues.first() {
-            return Err(Error::new(format!("PDF/X-4 input uses {:?}", issue.rule))
-                .at_page(issue.page)
-                .at_object(issue.object));
-        }
+        self.check_delivery().map_err(ProductionFailure::Delivery)?;
+        let input = pdfx4::check_production(doc, pages)?;
         let has_finishes = if let Some(plates) = &plates {
             if plates.plates.keys().ne(input.spots.keys()) {
-                return Err(Error::new(
+                return Err(ProductionFailure::Delivery(Error::new(
                     "plates.json and PDF spot plate names must match",
-                ));
+                )));
             }
             for (name, tint) in &input.spots {
                 if tint.plate_alternate()? != plates.plates[name].cmyk {
-                    return Err(Error::new(format!(
+                    return Err(ProductionFailure::Delivery(Error::new(format!(
                         "plates.json alternate does not match PDF plate {}",
                         String::from_utf8_lossy(name)
-                    )));
+                    ))));
                 }
             }
             plates
@@ -82,7 +110,9 @@ impl TiffJob {
                 .any(|plate| plate.role != PlateRole::Spot)
         } else {
             if !input.spots.is_empty() {
-                return Err(Error::new("plates.json is required for PDF spot plates"));
+                return Err(ProductionFailure::Delivery(Error::new(
+                    "plates.json is required for PDF spot plates",
+                )));
             }
             false
         };
@@ -90,7 +120,7 @@ impl TiffJob {
             embedded_halftone: input.embedded_halftone,
             ..PdfX4Screening::default()
         };
-        let session = Session::from_pages(&doc, &pages, self.dpi);
+        let session = Session::from_pages(doc, pages, self.dpi);
         (0..session.page_count())
             .map(|page| {
                 let (planar, geometry, profile) =
@@ -120,14 +150,8 @@ impl TiffJob {
                         tiles,
                     })
                     .collect();
-                self.encode_page(
-                    geometry.page,
-                    width,
-                    height,
-                    &planes,
-                    is_pdfx4.then_some(&settings),
-                )
-                .map_err(|error| error.at_page(geometry.page))
+                self.encode_page(geometry.page, width, height, &planes, Some(&settings))
+                    .map_err(|error| ProductionFailure::Rip(error.at_page(geometry.page)))
             })
             .collect()
     }
