@@ -185,7 +185,8 @@ impl ProofLut {
     fn read_v4(t: &[u8], forward: bool, inputs: usize, outputs: usize, lab: bool) -> Option<Self> {
         let offset = |at| {
             let value = u32_at(t, at)? as usize;
-            (value == 0 || (32..t.len()).contains(&value) && value.is_multiple_of(4)).then_some(value)
+            (value == 0 || (32..t.len()).contains(&value) && value.is_multiple_of(4))
+                .then_some(value)
         };
         let (b, matrix, m, clut, a) = (
             offset(12)?,
