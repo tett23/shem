@@ -178,22 +178,24 @@ pub(super) fn srgb_xyz(input: [Fixed; 3]) -> Result<[Fixed; 3]> {
         ratio(1191920, 10_000_000),
         ratio(9503041, 10_000_000),
     ];
-    let decode = |value: Fixed| {
-        let value = value.clamp(Fixed::ZERO, Fixed::ONE);
-        if value <= ratio(4045, 100_000) {
-            value.checked_div(ratio(1292, 100))
-        } else {
-            let base = value
-                .checked_add(ratio(55, 1000))?
-                .checked_div(ratio(1055, 1000))?;
-            super::icc::proof::rational_power(base, 12, 5)
-        }
-    };
-    let [r, g, b] = input.map(decode);
+    let [r, g, b] = input.map(srgb_decode);
     apply(
         &adapt(D65, super::icc::D50)?,
         apply(&XYZ_FROM_SRGB, [r?, g?, b?])?,
     )
+}
+
+/// Converts an encoded sRGB component to linear light.
+pub(crate) fn srgb_decode(value: Fixed) -> Result<Fixed> {
+    let value = value.clamp(Fixed::ZERO, Fixed::ONE);
+    if value <= ratio(4045, 100_000) {
+        value.checked_div(ratio(1292, 100))
+    } else {
+        let base = value
+            .checked_add(ratio(55, 1000))?
+            .checked_div(ratio(1055, 1000))?;
+        super::icc::proof::rational_power(base, 12, 5)
+    }
 }
 
 /// The XYZ of `L*a*b*` under `white` (CIE 15).

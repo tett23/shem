@@ -1,0 +1,49 @@
+id	row	column	pages.pdf	shuffle.pdf	input
+01	1	1	1	33	TAC K=0
+02	1	2	2	39	TAC K=.19
+03	1	3	3	20	TAC K=.199
+04	1	4	4	34	TAC K=.20
+05	1	5	5	19	TAC K=.201
+06	1	6	6	15	TAC K=.21
+07	2	1	7	26	0 0 0 0 k Off
+08	2	2	8	40	0 0 0 0 k On0
+09	2	3	9	22	0 0 0 0 k On1
+10	2	4	10	8	0 0 0 1 k Off
+11	2	5	11	6	0 0 0 1 k On0
+12	2	6	12	25	0 0 0 1 k On1
+13	3	1	13	10	Varnish Off 1
+14	3	2	14	37	Varnish On1 1
+15	3	3	15	4	Varnish On1 .5
+16	3	4	16	1	Foil Off 1
+17	3	5	17	24	Foil On1 1
+18	3	6	18	11	Foil On1 .5
+19	4	1	19	48	Emboss Off 1
+20	4	2	20	21	Emboss On1 1
+21	4	3	21	36	Emboss On1 .5
+22	4	4	22	5	White_Ink Off 1
+23	4	5	23	47	White_Ink On1 1
+24	4	6	24	29	White_Ink On1 .5
+25	5	1	25	27	DIC#201 On1
+26	5	2	26	9	PANTONE#20185#20C On1
+27	5	3	27	2	PANTONE#20185#20U On1
+28	5	4	28	14	PANTONE#20185#20c On1
+29	5	5	29	31	DeviceN On0
+30	5	6	30	42	DeviceN On1
+31	6	1	31	44	RGB image 72
+32	6	2	32	30	RGB image 149
+33	6	3	33	18	RGB image 150
+34	6	4	34	45	RGB image 151
+35	6	5	35	3	RGB image 299
+36	6	6	36	16	RGB image 300
+37	7	1	37	17	RGB image 301
+38	7	2	38	43	RGB image 600
+39	7	3	39	23	RGB image 1200
+40	7	4	40	35	.4 .2 .1 rg
+41	7	5	41	28	.5 g
+42	7	6	42	13	0 .3 0 0 k
+43	8	1	43	41	stroke 0
+44	8	2	44	12	stroke .1
+45	8	3	45	32	stroke .24
+46	8	4	46	7	stroke .25
+47	8	5	47	38	stroke .26
+48	8	6	48	46	stroke .5
