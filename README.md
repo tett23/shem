@@ -137,6 +137,17 @@ The result includes the page geometry. Paths, text outlines, and stencil masks c
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
+### Extract text
+
+In builds from the current source, `shem text` extracts the PDF's text locally.
+Use `--pages` for a 1-based inclusive range, `--literal` to find lines containing a string, or `--format json` for run positions and decoding diagnostics.
+Text follows the order of the content stream, which can differ from reading order.
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### System fonts
 
 

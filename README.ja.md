@@ -138,6 +138,18 @@ CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力�
 ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
 `image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
 
+### テキストの抽出
+
+現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
+`--pages` は 1 始まりの閉区間を選び、`--literal` は指定した文字列を含む行を出す。
+`--format json` は文字列の位置と復号の診断を出す。
+出力は内容ストリームに従うため、人が読む順と異なることがある。
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### システムフォント
 
 
