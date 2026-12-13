@@ -7,7 +7,8 @@
 //! (SOF11) of 2 to 16 bits (docs/adr/0068 and 0085); 1, 3 or 4
 //! components, sampling factors 1 to 4 (1 for
 //! the lossless frames), restart intervals, and the height of a DNL
-//! marker. The inverse
+//! marker. Hierarchical grayscale SOF0/SOF1 plus SOF5 is supported (docs/adr/0106).
+//! The inverse
 //! DCT is the integer one of libjpeg's `jidctint.c` (`jpeg_idct_islow`),
 //! the chroma upsampling the "fancy" triangle filter of `jdsample.c`, and
 //! the colour transform the integer one of `jdcolor.c`, all written again
@@ -145,9 +146,13 @@ fn idct_1d(input: [i64; 8]) -> [i64; 8] {
 /// 1 for 12 bits. The sums are taken in i64, where libjpeg's `JLONG` is
 /// `long`, so nothing wraps (docs/adr/0027).
 pub fn idct_islow(coefs: &[i32; 64], precision: u8) -> [u16; 64] {
-    let pass1_bits: u32 = if precision == 8 { 2 } else { 1 };
     let center: i64 = 1 << (precision - 1);
     let max: i64 = (1 << precision) - 1;
+    idct_with(coefs, precision, |v| (v + center).clamp(0, max) as u16)
+}
+
+fn idct_with(coefs: &[i32; 64], precision: u8, sample: impl Fn(i64) -> u16) -> [u16; 64] {
+    let pass1_bits: u32 = if precision == 8 { 2 } else { 1 };
     // Pass 1: columns, scaled up by 2^PASS1_BITS.
     let mut workspace = [0i64; 64];
     (0..8).for_each(|col| {
@@ -163,8 +168,7 @@ pub fn idct_islow(coefs: &[i32; 64], precision: u8) -> [u16; 64] {
         let line = std::array::from_fn(|i| workspace[row * 8 + i]);
         let out = idct_1d(line);
         (0..8).for_each(|i| {
-            let v = descale(out[i], CONST_BITS + pass1_bits + 3) + center;
-            samples[row * 8 + i] = v.clamp(0, max) as u16;
+            samples[row * 8 + i] = sample(descale(out[i], CONST_BITS + pass1_bits + 3));
         });
     });
     samples
@@ -470,6 +474,7 @@ struct Frame {
     progressive: bool,
     coding: Coding,
     lossless: bool,
+    differential: bool,
     /// Whether the height comes from a DNL marker (docs/adr/0068).
     dnl: bool,
     precision: u8,
@@ -567,10 +572,11 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
             scanned: false,
         })
         .collect();
-    let mut frame = Frame {
+    Ok(Frame {
         progressive,
         coding,
         lossless,
+        differential: marker == 0xC5,
         dnl: false,
         precision,
         width,
@@ -580,11 +586,7 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
         mcus_x: 0,
         mcus_y: 0,
         components,
-    };
-    if height > 0 {
-        frame.allocate(height)?;
-    }
-    Ok(frame)
+    })
 }
 
 impl Frame {
@@ -845,10 +847,15 @@ fn decode_sequential(
     dc_pred: &mut i32,
     dc: &Huffman,
     ac: &Huffman,
+    differential: bool,
 ) -> Result<()> {
     let t = dc.decode(input)?;
     let diff = input.receive_extend(u32::from(t))?;
-    *dc_pred = predict(*dc_pred, diff)?;
+    *dc_pred = if differential {
+        diff
+    } else {
+        predict(*dc_pred, diff)?
+    };
     store(block, 0, i64::from(*dc_pred))?;
     let mut k = 1;
     while k < 64 {
@@ -1119,9 +1126,14 @@ fn decode_scan(
         let ac = ta.and_then(|t| tables.ac[t].as_ref());
         let input = &mut input;
         match (scan.kind, dc, ac) {
-            (Kind::Sequential, Some(dc), Some(ac)) => {
-                decode_sequential(input, block, &mut component.dc_pred, dc, ac)
-            }
+            (Kind::Sequential, Some(dc), Some(ac)) => decode_sequential(
+                input,
+                block,
+                &mut component.dc_pred,
+                dc,
+                ac,
+                frame.differential,
+            ),
             (Kind::DcFirst, Some(dc), _) => {
                 decode_dc_first(input, block, &mut component.dc_pred, dc, scan.al)
             }
@@ -1160,9 +1172,9 @@ fn transform(components: usize, adobe: Option<u8>) -> Result<Transform> {
     }
 }
 
-struct Parsed {
-    frame: Frame,
-    adobe: Option<u8>,
+enum Parsed {
+    Frame(Frame, Option<u8>),
+    Hierarchy(Image),
 }
 
 fn parse(data: &[u8]) -> Result<Parsed> {
@@ -1173,6 +1185,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
     let mut tables = Tables::default();
     let mut conditioning = arith::Conditioning::default();
     let mut frame: Option<Frame> = None;
+    let mut hierarchy: Option<hierarchy::Hierarchy> = None;
     let mut adobe = None;
     let mut restart_interval = 0usize;
     let mut scans = 0usize;
@@ -1191,7 +1204,8 @@ fn parse(data: &[u8]) -> Result<Parsed> {
             0xD9 => break,
             0xD8 => return Err(corrupt("SOI marker twice")),
             0xD0..=0xD7 => return Err(corrupt("RST marker outside a scan")),
-            0xC5..=0xC7 | 0xCD..=0xCF => {
+            0xC5 if hierarchy.is_none() => return Err(unsupported("SOF5")),
+            0xC6..=0xC7 | 0xCD..=0xCF => {
                 return Err(unsupported(format!("SOF{}", marker - 0xC0)));
             }
             0x01..=0xBF => return Err(corrupt(format!("marker FF{marker:02X}"))),
@@ -1209,11 +1223,37 @@ fn parse(data: &[u8]) -> Result<Parsed> {
         };
         pos += length;
         match marker {
-            0xC0..=0xC3 | 0xC9..=0xCB => {
-                if frame.is_some() {
+            0xC0..=0xC3 | 0xC5 | 0xC9..=0xCB => {
+                if hierarchy.is_none() && frame.is_some() {
                     return Err(corrupt("a second frame"));
                 }
-                frame = Some(parse_frame(marker, body)?);
+                let mut next = parse_frame(marker, body)?;
+                if let Some(hierarchy) = &mut hierarchy {
+                    if let Some(previous) = frame.take() {
+                        hierarchy.complete(previous)?;
+                    }
+                    hierarchy.check_frame(&next, next.height)?;
+                }
+                if next.height != 0 {
+                    next.allocate(next.height)?;
+                }
+                frame = Some(next);
+            }
+            0xDE => {
+                if frame.is_some() || hierarchy.is_some() {
+                    return Err(corrupt("DHP must precede the first frame"));
+                }
+                hierarchy = Some(hierarchy::Hierarchy::new(body)?);
+            }
+            0xDF => {
+                let Some(hierarchy) = &mut hierarchy else {
+                    return Err(corrupt("EXP without DHP"));
+                };
+                let previous = frame
+                    .take()
+                    .ok_or_else(|| corrupt("EXP without a preceding frame"))?;
+                hierarchy.complete(previous)?;
+                hierarchy.expand_next(body)?;
             }
             0xC4 => parse_dht(body, &mut tables)?,
             0xDB => parse_dqt(body, &mut tables)?,
@@ -1232,8 +1272,15 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 let Some(frame) = frame.as_mut() else {
                     return Err(corrupt("scan before the frame"));
                 };
+                if hierarchy.is_some() && frame.components[0].quant.is_some() {
+                    return Err(corrupt("a second scan of a hierarchical component"));
+                }
                 if frame.height == 0 {
-                    frame.allocate(dnl_height(data, pos)?)?;
+                    let height = dnl_height(data, pos)?;
+                    if let Some(hierarchy) = &hierarchy {
+                        hierarchy.check_frame(frame, height)?;
+                    }
+                    frame.allocate(height)?;
                     frame.dnl = true;
                 }
                 let scan = parse_sos(body, frame, &tables)?;
@@ -1261,15 +1308,21 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 }
                 adobe = Some(body[11]);
             }
-            // APPn, COM, DHP/EXP (hierarchical, refused by their SOF), JPGn.
+            // APPn, COM, JPGn.
             _ => {}
         }
+    }
+    if let Some(mut hierarchy) = hierarchy {
+        if let Some(frame) = frame {
+            hierarchy.complete(frame)?;
+        }
+        return hierarchy.finish(adobe).map(Parsed::Hierarchy);
     }
     let frame = frame.ok_or_else(|| corrupt("no frame"))?;
     if scans == 0 {
         return Err(corrupt("no scan"));
     }
-    Ok(Parsed { frame, adobe })
+    Ok(Parsed::Frame(frame, adobe))
 }
 
 // ---------------------------------------------------------------------------
@@ -1282,7 +1335,7 @@ struct Plane {
     samples: Vec<u16>,
 }
 
-fn plane(component: &mut Component, precision: u8) -> Result<Plane> {
+fn plane(component: &mut Component, precision: u8, differential: bool) -> Result<Plane> {
     let quant = component
         .quant
         .ok_or_else(|| corrupt(format!("component {} has no scan", component.id)))?;
@@ -1298,7 +1351,13 @@ fn plane(component: &mut Component, precision: u8) -> Result<Plane> {
                 (i64::from(coefs[at + k]) * i64::from(quant[k]))
                     .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
             });
-            let out = idct_islow(&block, precision);
+            let out = if differential {
+                // J.2.3.1 removes the level shift. Carry the signed
+                // difference un-clamped to the reconstruction step.
+                idct_with(&block, precision, |v| v as u16)
+            } else {
+                idct_islow(&block, precision)
+            };
             (0..8).for_each(|y| {
                 let row = (by * 8 + y) * stride + bx * 8;
                 samples[row..row + 8].copy_from_slice(&out[y * 8..y * 8 + 8]);
@@ -1363,7 +1422,10 @@ fn upsample_row(
 
 /// Decodes a JPEG stream into its samples (docs/adr/0027).
 pub fn decode(data: &[u8]) -> Result<Image> {
-    let Parsed { mut frame, adobe } = parse(data)?;
+    let (mut frame, adobe) = match parse(data)? {
+        Parsed::Frame(frame, adobe) => (frame, adobe),
+        Parsed::Hierarchy(image) => return Ok(image),
+    };
     let transform = transform(frame.components.len(), adobe)?;
     if frame.lossless {
         return decode_lossless(&frame, transform);
@@ -1374,7 +1436,7 @@ pub fn decode(data: &[u8]) -> Result<Image> {
     let planes = frame
         .components
         .iter_mut()
-        .map(|c| plane(c, precision))
+        .map(|c| plane(c, precision, false))
         .collect::<Result<Vec<Plane>>>()?;
     let methods: Vec<Upsampling> = frame
         .components
@@ -1515,7 +1577,9 @@ fn restore_point_transform(value: u16, shift: u32, max: u16) -> u16 {
 
 #[cfg(test)]
 fn lossless_samples(data: &[u8]) -> Result<Vec<Vec<u16>>> {
-    let frame = parse(data)?.frame;
+    let Parsed::Frame(frame, _) = parse(data)? else {
+        return Err(corrupt("expected a lossless frame"));
+    };
     if !frame.lossless {
         return Err(corrupt("expected a lossless frame"));
     }
@@ -1536,6 +1600,7 @@ fn lossless_samples(data: &[u8]) -> Result<Vec<Vec<u16>>> {
 }
 
 mod arith;
+mod hierarchy;
 mod lossless;
 
 #[cfg(test)]
@@ -1543,3 +1608,6 @@ mod tests;
 
 #[cfg(test)]
 mod vectors;
+
+#[cfg(test)]
+mod hierarchical_tests;
