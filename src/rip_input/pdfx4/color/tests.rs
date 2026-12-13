@@ -108,6 +108,14 @@ fn adr0101_a1_catalog_output_intent_and_profile() {
             Verdict::Violation
         );
     }
+    let wrong_class = stream(&profile(b"CMYK", b"mntr", 0x20, 0), 3, "");
+    let bytes = pdf(INTENT, wrong_class, b"null".to_vec());
+    let doc = Document::parse(&bytes).unwrap();
+    assert_eq!(
+        verdict(&inspect(&doc, &[]), "output-profile-icc"),
+        Verdict::Violation,
+    );
+    assert_eq!(ProfileAudit::new(&doc).model(), Some(*b"CMYK"));
 }
 
 #[test]

@@ -97,14 +97,13 @@ fn identifier(doc: &Document, intent: &Intent) -> Result<(), Failure> {
     }
 }
 
-fn profiled_output(doc: &Document, intent: &Intent) -> Result<Profile, Failure> {
-    let raw = intent
+fn output_stream(intent: &Intent) -> Result<&Object, Failure> {
+    intent
         .dict
         .get(b"DestOutputProfile".as_slice())
         .ok_or(Failure::Violation(
             "GTS_PDFX requires an embedded DestOutputProfile",
-        ))?;
-    read_profile(doc, raw, true)
+        ))
 }
 
 pub(super) fn inspect(doc: &Document, _pages: &[Page]) -> Vec<PdfRuleResult> {
@@ -156,7 +155,9 @@ pub(super) fn inspect(doc: &Document, _pages: &[Page]) -> Vec<PdfRuleResult> {
             INTENT_CLAUSE,
             None,
             object,
-            profiled_output(doc, &intent).map(|_| ()),
+            output_stream(&intent)
+                .and_then(|raw| read_profile(doc, raw, true))
+                .map(|_| ()),
         ),
     ]
 }
@@ -184,12 +185,7 @@ fn parse_profile(
     reference: Option<Ref>,
     output: bool,
 ) -> Result<Profile, Failure> {
-    let Object::Stream(stream) = obj else {
-        return Err(Failure::Violation(
-            "an embedded ICC profile stream is required",
-        ));
-    };
-    let mut bytes = doc.stream_data_with_limit(&stream, MAX_PROFILE_BYTES)?;
+    let (dict, mut bytes) = decode_profile(doc, obj)?;
     let model = profile_header(&bytes, output)?;
     let components = match &model {
         b"GRAY" => 1,
@@ -197,7 +193,7 @@ fn parse_profile(
         b"CMYK" => 4,
         _ => unreachable!("checked ICC profile data color space"),
     };
-    if doc.get(&stream.dict, "N")?.and_then(|n| n.as_int()) != Some(components) {
+    if doc.get(&dict, "N")?.and_then(|n| n.as_int()) != Some(components) {
         return Err(Failure::Violation(
             "ICC stream N must match the number of profile components",
         ));
@@ -210,11 +206,28 @@ fn parse_profile(
     })
 }
 
+fn decode_profile(doc: &Document, obj: Object) -> Result<(Dict, Vec<u8>), Failure> {
+    let Object::Stream(stream) = obj else {
+        return Err(Failure::Violation(
+            "an embedded ICC profile stream is required",
+        ));
+    };
+    let bytes = doc.stream_data_with_limit(&stream, MAX_PROFILE_BYTES)?;
+    Ok((stream.dict, bytes))
+}
+
+fn header_model(bytes: &[u8]) -> Result<[u8; 4], Failure> {
+    if bytes.len() < 132 || word(bytes, 0) != Some(bytes.len()) || &bytes[36..40] != b"acsp" {
+        return Err(Failure::Violation("malformed ICC profile header"));
+    }
+    Ok(bytes[16..20]
+        .try_into()
+        .expect("ICC header has four color bytes"))
+}
+
 fn profile_header(bytes: &[u8], output: bool) -> Result<[u8; 4], Failure> {
     let invalid = || Failure::Violation("malformed ICC profile header or tag table");
-    if bytes.len() < 132 || word(bytes, 0) != Some(bytes.len()) || &bytes[36..40] != b"acsp" {
-        return Err(invalid());
-    }
+    let model = header_model(bytes)?;
     let minor = bytes[9];
     if minor & 0x0f > 9
         || minor >> 4 > 9
@@ -236,9 +249,6 @@ fn profile_header(bytes: &[u8], output: bool) -> Result<[u8; 4], Failure> {
             "ICC profile class is not permitted in PDF 1.6",
         ));
     }
-    let model: [u8; 4] = bytes[16..20]
-        .try_into()
-        .expect("ICC header has four color bytes");
     if !matches!(&model, b"GRAY" | b"RGB " | b"CMYK") && (output || &model != b"Lab ") {
         return Err(Failure::Violation(
             "ICC profile data color space is not permitted",
@@ -285,6 +295,26 @@ fn profile_id(bytes: &mut [u8]) -> [u8; 16] {
     md5(bytes)
 }
 
+fn output_identity(doc: &Document) -> Result<Profile, Failure> {
+    let intent = catalog_intent(doc)?;
+    let (obj, reference) = doc.resolve_with_ref(output_stream(&intent)?)?;
+    let (_, mut bytes) = decode_profile(doc, obj)?;
+    let model = header_model(&bytes)?;
+    if !matches!(&model, b"GRAY" | b"RGB " | b"CMYK") {
+        return Err(Failure::Violation(
+            "ICC profile data color space is not permitted",
+        ));
+    }
+    // Class, edition, and stream N are evaluated independently by inspect.
+    // They do not erase the Catalog header's evidence about the output model.
+    let id = profile_id(&mut bytes);
+    Ok(Profile {
+        reference,
+        model,
+        id,
+    })
+}
+
 /// Checks profiles only as graphics and group traversal observes their use.
 /// A shared stream needs one finding, at its first inspected use.
 pub(super) struct ProfileAudit<'a> {
@@ -296,9 +326,7 @@ pub(super) struct ProfileAudit<'a> {
 
 impl<'a> ProfileAudit<'a> {
     pub(super) fn new(doc: &'a Document) -> Self {
-        let output = catalog_intent(doc)
-            .and_then(|intent| profiled_output(doc, &intent))
-            .ok();
+        let output = output_identity(doc).ok();
         Self {
             doc,
             output,
