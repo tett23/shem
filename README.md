@@ -146,6 +146,8 @@ shem text book.pdf --format json
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
 
+The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
