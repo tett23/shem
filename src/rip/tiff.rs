@@ -88,7 +88,9 @@ pub(super) fn encode(
         (339, 3, 1),
     ];
     for (entry, (tag, kind, value)) in data[10..RESOLUTION as usize - 4]
-        .chunks_exact_mut(12)
+        .as_chunks_mut::<12>()
+        .0
+        .iter_mut()
         .zip(tags)
     {
         entry[0..2].copy_from_slice(&tag.to_le_bytes());
@@ -96,7 +98,10 @@ pub(super) fn encode(
         entry[4..8].copy_from_slice(&1u32.to_le_bytes());
         entry[8..12].copy_from_slice(&value.to_le_bytes());
     }
-    for value in data[RESOLUTION as usize..STRIP as usize].chunks_exact_mut(8) {
+    for value in data[RESOLUTION as usize..STRIP as usize]
+        .as_chunks_mut::<8>()
+        .0
+    {
         value[..4].copy_from_slice(&dpi.to_le_bytes());
         value[4..].copy_from_slice(&1u32.to_le_bytes());
     }
