@@ -441,20 +441,43 @@ fn adr0039_i2_reads_the_effective_pdf_version() {
     }
 }
 
-#[test]
-fn contents_arrays_are_joined_with_a_space() {
-    let data = build_pdf(
+fn pdf_with_contents_array(contents: &str, second: &str) -> Vec<u8> {
+    build_pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents [4 0 R 5 0 R] >>",
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents {contents} >>"
+            ),
             "<< /Length 1 >>\nstream\nq\nendstream",
-            "<< /Length 1 >>\nstream\nQ\nendstream",
+            second,
+            "[4 0 R 5 0 R]",
         ],
         "",
-    );
-    let pages = Document::parse(&data).unwrap().pages().unwrap();
-    assert_eq!(pages[0].contents, b"q Q");
+    )
+}
+
+#[test]
+fn contents_arrays_are_joined_with_a_space() {
+    for contents in ["[4 0 R 5 0 R]", "6 0 R"] {
+        let data = pdf_with_contents_array(contents, "<< /Length 1 >>\nstream\nQ\nendstream");
+        let pages = Document::parse(&data).unwrap().pages().unwrap();
+        assert_eq!(pages[0].contents, b"q Q");
+    }
+}
+
+#[test]
+fn contents_arrays_report_the_number_of_a_broken_stream() {
+    for contents in ["[4 0 R 5 0 R]", "6 0 R"] {
+        let data = pdf_with_contents_array(
+            contents,
+            "<< /Length 1 /Filter /FlateDecode >>\nstream\nx\nendstream",
+        );
+        let error = Document::parse(&data).unwrap().pages().unwrap_err();
+        assert_eq!(error.page(), Some(1));
+        assert_eq!(error.object(), Some(5));
+        assert!(error.message().contains("corrupt Flate data"));
+    }
 }
 
 #[test]
