@@ -166,6 +166,17 @@ Separation の `All` は全版に適用し、`None` は描かない。
 確定画素には表を使わず、プロファイルの元の格子を使う。
 PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
 
+### 製版コマンド
+
+`shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
+指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
+製版前に PDF/X-4 の網点辞書と転送関数の規則を検査する。
+
+出力先は新しいディレクトリを指定する。
+すべてのページの TIFF を同じ親ディレクトリに作った一時ディレクトリへ書き、成功したときに一度のリネームで指定先に公開する。
+出力先がすでにある場合はエラーにする。
+成功は終了 0、入力や書き出しの失敗は 1、使い方の誤りは 64 とする。
+
 ### PDF からの製版
 
 `rip::TiffJob::render_pdf` は、PDF、必要な場合は Golem の `plates.json`、ページボックス、検査モードと CMYK 出力プロファイルの指定を受け取り、各ページの TIFF を返す（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。

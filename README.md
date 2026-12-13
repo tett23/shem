@@ -159,6 +159,14 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### Produce plate TIFFs
+
+```sh
+shem rip book.pdf --plates plates.json --job job.json --output plates
+```
+
+The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory.
+
 ### System fonts
 
 

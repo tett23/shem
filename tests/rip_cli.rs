@@ -1,0 +1,243 @@
+use std::process::Command;
+
+const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+
+  INPUT.pdf      分版する PDF
+  --plates FILE  PDF と対応する版の定義
+  --job FILE     出力領域、解像度と版ごとの出力条件を持つ JSON
+  --output DIR   ページ別の TIFF を書き出すディレクトリ
+  -h, --help  このヘルプを表示する
+";
+
+fn shem(args: &[&str]) -> (i32, String, String) {
+    let process = Command::new(env!("CARGO_BIN_EXE_shem"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        process.status.code().unwrap(),
+        String::from_utf8(process.stdout).unwrap(),
+        String::from_utf8(process.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn adr0090_a1_help() {
+    for flag in ["--help", "-h"] {
+        let (status, out, err) = shem(&["rip", flag]);
+        assert_eq!((status, out.as_str(), err.as_str()), (0, RIP_HELP, ""));
+    }
+    assert!(
+        shem(&["--help"])
+            .1
+            .contains("shem rip INPUT.pdf --plates FILE --job FILE --output DIR")
+    );
+}
+
+#[test]
+fn adr0090_a1_help_rejects_missing_and_unknown_arguments() {
+    let cases = [
+        (&[][..], "INPUT.pdf"),
+        (&["--bad"][..], "unknown option --bad"),
+        (&["book.pdf"][..], "--plates is required"),
+        (&["book.pdf", "--plates"][..], "--plates needs a value"),
+        (
+            &["book.pdf", "--plates", "plates.json"][..],
+            "--job is required",
+        ),
+        (
+            &["book.pdf", "--plates", "plates.json", "--job", "--output"][..],
+            "--job needs a value",
+        ),
+        (
+            &["book.pdf", "--plates", "plates.json", "--job", "job.json"][..],
+            "--output is required",
+        ),
+        (
+            &[
+                "book.pdf",
+                "--plates",
+                "plates.json",
+                "--plates",
+                "extra.json",
+            ][..],
+            "--plates is given twice",
+        ),
+        (&["book.pdf", "second.pdf"][..], "one INPUT.pdf"),
+    ];
+    for (args, expected) in cases {
+        let mut invocation = vec!["rip"];
+        invocation.extend(args);
+        let (status, out, err) = shem(&invocation);
+        assert_eq!(status, 64, "{args:?}: {err}");
+        assert!(out.is_empty(), "{args:?}: {out}");
+        assert!(err.contains(expected), "{args:?}: {err}");
+        assert!(
+            err.contains("使い方: shem rip INPUT.pdf"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[path = "common/icc_profile.rs"]
+mod icc_profile;
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("shem-rip-cli-{}-{name}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    directory
+}
+
+fn production_pdf(second_page: &[u8]) -> Vec<u8> {
+    let stream = |dictionary: &str, data: &[u8]| {
+        let mut stream =
+            format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
+        stream.extend(data);
+        stream.extend_from_slice(b"\nendstream");
+        stream
+    };
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [7 0 R] >>".to_vec(),
+        concat!(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 4 1] /CropBox [1 0 4 1] ",
+            "/Resources << /ColorSpace << /Finish [/Separation /OP#20Varnish /DeviceCMYK ",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> ",
+            "/ExtGState << /HT1 << /HT << /HalftoneType 1 >> >> >> >> >>"
+        )
+        .as_bytes()
+        .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        stream("", b"1 0 0 0 k 1 0 1 1 re f /Finish cs 1 scn 2 0 2 1 re f"),
+        stream("", second_page),
+        b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 8 0 R >>".to_vec(),
+        stream("/N 4", &icc_profile::fixture_profile()),
+    ];
+    let mut pdf = b"%PDF-1.6\n".to_vec();
+    let mut offsets = vec![0];
+    for (i, object) in objects.into_iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for offset in &offsets[1..] {
+        pdf.extend(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len(),
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn inputs(directory: &std::path::Path, second_page: &[u8]) -> [String; 3] {
+    let paths = ["book.pdf", "plates.json", "job.json"].map(|name| directory.join(name));
+    let pdf = production_pdf(second_page);
+    let digest: String = shem::rip_input::digest(&pdf)
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(&paths[0], pdf).unwrap();
+    std::fs::write(&paths[1], format!(concat!(
+        r#"{{"version":1,"pdfSha256":"{digest}","plates":[{{"name":"OP Varnish","role":"op-varnish","#,
+        r#""cmyk":[0,65535,0,0],"maxUm":null}}]}}"#,
+    ), digest = digest)).unwrap();
+    let names = ["C", "M", "Y", "K", "OP Varnish"];
+    let plates = names
+        .map(|name| format!(r#""{name}":{{"kind":"gray","bits":8}}"#))
+        .join(",");
+    let delivery = names.map(|name| format!(
+        r#""{name}":{{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[8]}}"#
+    )).join(",");
+    std::fs::write(
+        &paths[2],
+        format!(r#"{{"dpi":72,"box":"crop","plates":{{{plates}}},"delivery":{{{delivery}}}}}"#,),
+    )
+    .unwrap();
+    paths.map(|path| path.to_str().unwrap().to_owned())
+}
+
+fn rip(input: &[String; 3], output: &std::path::Path) -> (i32, String, String) {
+    shem(&[
+        "rip",
+        &input[0],
+        "--plates",
+        &input[1],
+        "--job",
+        &input[2],
+        "--output",
+        output.to_str().unwrap(),
+    ])
+}
+
+fn strip(tiff: &[u8]) -> &[u8] {
+    assert_eq!(&tiff[..4], b"II*\0");
+    let n = u16::from_le_bytes(tiff[8..10].try_into().unwrap()) as usize;
+    let value = |key| {
+        tiff[10..][..n * 12]
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .find(|entry| u16::from_le_bytes(entry[..2].try_into().unwrap()) == key)
+            .map(|entry| u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize)
+            .unwrap()
+    };
+    let start = value(273);
+    &tiff[start..start + value(279)]
+}
+
+#[test]
+fn adr0090_a1_cli_writes_the_complete_pdf_tiff_set() {
+    let directory = scratch("complete");
+    let input = inputs(&directory, b"0 0 0 1 k 1 0 3 1 re f");
+    let output = directory.join("output");
+    let (status, out, err) = rip(&input, &output);
+    assert_eq!(status, 0, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("embedded halftone ignored"), "{err}");
+    for page in 1..=2 {
+        assert_eq!(
+            std::fs::read_dir(output.join(page.to_string()))
+                .unwrap()
+                .count(),
+            5
+        );
+    }
+    let plate = "4f50205661726e697368.tiff";
+    let first = std::fs::read(output.join("1").join(plate)).unwrap();
+    let second = std::fs::read(output.join("2").join(plate)).unwrap();
+    assert_eq!(strip(&first), &[0, 255, 255]);
+    assert_eq!(strip(&second), &[0, 0, 0]);
+    assert_eq!(
+        strip(&std::fs::read(output.join("1/43.tiff")).unwrap()),
+        &[255, 0, 0]
+    );
+
+    let (status, _, err) = rip(&input, &output);
+    assert_eq!(status, 1);
+    assert!(err.contains("output already exists"), "{err}");
+    assert_eq!(std::fs::read(output.join("1").join(plate)).unwrap(), first);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 4);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn adr0090_a1_cli_leaves_no_output_for_a_late_pdf_error() {
+    let directory = scratch("late-error");
+    let input = inputs(&directory, b"/Missing sh");
+    let output = directory.join("output");
+    let (status, out, err) = rip(&input, &output);
+    assert_eq!(status, 1, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("page 2"), "{err}");
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 3);
+    std::fs::remove_dir_all(directory).unwrap();
+}

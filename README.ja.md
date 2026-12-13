@@ -162,6 +162,14 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### 製版 TIFF の出力
+
+```sh
+shem rip book.pdf --plates plates.json --job job.json --output plates
+```
+
+PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。
+
 ### システムフォント
 
 
