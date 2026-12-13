@@ -196,6 +196,11 @@ PDF の SHA-256、復号した特色名のバイト列の集合、各色材の D
 加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
 
 PDF/X-4 モードでは、製版前に `shem::rip_input::pdfx4::inspect` と同じ入力規則を検査する（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+Catalog の XMP では、PDF/X-4 宣言（`pdfx4-declaration`）、文書の識別子、日付と題名を検査する。
+XMP のストリーム形式、名前空間接頭辞、パケットの開始属性と `Trapped` の値も確認する。
+Info に対応項目があれば文字・日付を XMP の値と照合し、トレーラーのファイル ID は `trailer-id` で独立して判定する（[ADR 0103](adr/0103-check-pdf-x4-document-identification.md)）。
+対応する RDF/XML 表現は文書の `rdf:Description` の属性と直接子要素、および対応する Alt と Seq の配列である。
+未対応の表現や 1 MiB の読み取り上限に達した場合は判定不能を返す。
 版指示、発注条件と分版能力の検査は入力規格の判定とは別に扱う。
 PDF/X-4 製版では Catalog の PDF/X 出力インテントを使う。異なるプロファイルを明示した製版は RIP 未対応となる。
 許容した埋め込み網点を無視したことを、TIFF と一緒に返す。

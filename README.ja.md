@@ -160,7 +160,7 @@ shem text book.pdf --format json
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
 オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
-出力インテント、色材、グラフィックス状態、網点を含む対応範囲の PDF/X-4 入力規則も調べる。
+PDF/X-4 の宣言と文書メタデータ、出力インテント、色材、グラフィックス状態、網点を含む対応範囲の入力規則も調べる。
 
 `rip::TiffJob::render_pdf` は、PDF を分版して網点や加工用の TIFF に変換し、文書全体の TIFF を返す。特色があれば、対応する Golem の `plates.json` を渡す。
 
