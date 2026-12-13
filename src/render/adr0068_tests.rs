@@ -524,7 +524,7 @@ fn adr0068_i5_matte_colors_are_brought_back_within_one() {
 fn adr0068_i5_a_matte_sample_of_opacity_0_is_the_matte() {
     let data = pdf_with_streams(
         "0 0 1 1",
-        "",
+        "/X1 Do",
         &[
             (
                 "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R".into(),
@@ -542,6 +542,7 @@ fn adr0068_i5_a_matte_sample_of_opacity_0_is_the_matte() {
     };
     let picture = crate::picture::load(&doc, &image).unwrap();
     assert_eq!(picture.rgb, vec![255, 255, 255]);
+    assert_eq!(render_pdf(&data, 72).unwrap().pixel(0, 0), [255; 3]);
 }
 
 #[test]
@@ -657,4 +658,78 @@ fn adr0068_a1_the_other_entries_of_an_image() {
             let alpha = crate::fixed::div_round(i128::from(v) * 255, (1i128 << bits) - 1) as u8;
             assert_eq!(c.pixel(0, 0), [composite(0, alpha, 255); 3], "{bits}");
         });
+}
+
+fn jpeg_fixture(name: &str) -> Vec<u8> {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/jpeg");
+    std::fs::read(format!("{directory}/{name}")).unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+/// Draws one PDF image XObject at 1:1 on a 19 × 13 page.
+fn render_jpeg(data: Vec<u8>, color_space: &str, bits: u8) -> crate::error::Result<Canvas> {
+    let pdf = pdf_with_streams(
+        "0 0 19 13",
+        "q 19 0 0 13 0 0 cm /X1 Do Q",
+        &[(
+            format!(
+                "/Type /XObject /Subtype /Image /Width 19 /Height 13 /ColorSpace /{color_space} /BitsPerComponent {bits} /Filter /DCTDecode"
+            ),
+            data,
+        )],
+    );
+    render_pdf(&pdf, 72)
+}
+
+#[test]
+fn adr0068_a1_a2_arithmetic_jpeg_renders_like_the_huffman_copy() {
+    let expected = render_jpeg(jpeg_fixture("arithmetic-huffman.jpg"), "DeviceRGB", 8).unwrap();
+    for name in [
+        "arithmetic.jpg",
+        "arithmetic-progressive.jpg",
+        "arithmetic-restart.jpg",
+    ] {
+        let rendered = render_jpeg(jpeg_fixture(name), "DeviceRGB", 8).unwrap();
+        assert_eq!(rendered, expected, "{name}");
+    }
+}
+
+#[test]
+fn adr0068_a1_a2_lossless_jpeg_renders_the_source_samples() {
+    let rgb8 = jpeg_fixture("baseline-444.pnm");
+    let expected = rgb8.strip_prefix(b"P6\n19 13\n255\n").unwrap();
+    let rendered = render_jpeg(jpeg_fixture("lossless.jpg"), "DeviceRGB", 8).unwrap();
+    assert_eq!(rendered.pixels, expected);
+
+    let reduced = |source: &str, header: &[u8]| {
+        let file = jpeg_fixture(source);
+        let (samples, remainder) = file.strip_prefix(header).unwrap().as_chunks::<2>();
+        assert!(remainder.is_empty());
+        // v × 255 / 65535 is v / 257. There can be no ties.
+        samples
+            .iter()
+            .map(|&sample| ((u32::from(u16::from_be_bytes(sample)) + 128) / 257) as u8)
+            .collect::<Vec<_>>()
+    };
+    let gray16 = reduced("gray16.pgm", b"P5\n19 13\n65535\n");
+    let gray_rgb: Vec<_> = gray16.into_iter().flat_map(|sample| [sample; 3]).collect();
+    for predictor in 1..=7 {
+        let name = format!("lossless-16bit-gray-p{predictor}.jpg");
+        let rendered = render_jpeg(jpeg_fixture(&name), "DeviceGray", 16).unwrap();
+        assert_eq!(rendered.pixels, gray_rgb, "{name}");
+    }
+    let rgb16 = reduced("rgb16.ppm", b"P6\n19 13\n65535\n");
+    let rendered = render_jpeg(jpeg_fixture("lossless-16bit-rgb-p6.jpg"), "DeviceRGB", 16).unwrap();
+    assert_eq!(rendered.pixels, rgb16);
+}
+
+#[test]
+fn adr0068_a1_i11_pdf_with_sof5_reports_the_unsupported_frame() {
+    let mut data = jpeg_fixture("baseline-444.jpg");
+    let sof = data
+        .windows(2)
+        .position(|marker| marker == [0xFF, 0xC0])
+        .unwrap();
+    data[sof + 1] = 0xC5;
+    let error = render_jpeg(data, "DeviceRGB", 8).unwrap_err();
+    assert_eq!(error.message(), "unsupported JPEG SOF5");
 }

@@ -29,7 +29,7 @@ shem は変化を見つけるものであり、描いた結果が正しいこと
 ## 版ごとの範囲
 
 - **v0.1**：今の Golem が書く PDF の部分集合だけを読む。画像（Flate の標本と JPEG、SMask つき）と図版（Form XObject）を描く。v0.1.0-rc10 からは、Golem の線形と同心円のグラデーションも描く。ほかの PDF は、多くの場合エラーで拒む。
-- **v0.x**：Golem が書くものに追従し、v1 に向けて範囲を少しずつ広げる。現在のソースでは、xref ストリーム、オブジェクトストリーム、増分更新、予測子つきのフィルタの連鎖、CCITT のファクスの画像（`CCITTFaxDecode`）、およびパスや色、内容ストリームの追加の演算子（グラフィックス状態の辞書の `gs` を含む）にも対応する。対応する埋め込みフォントでは、ページと Form XObject で文字の位置調整、8 種類の描画モード、文字の輪郭によるクリップを扱う。JPEG 2000 の画像（`JPXDecode`）と JBIG2 の画像（`JBIG2Decode`）は整数の演算で復号し、算術符号の JPEG、可逆の JPEG、DNL の印で高さを決める JPEG も復号する。インライン画像、塗りの色で描くステンシルマスク、色キーと明示のマスク、`Matte` つきのソフトマスクを描く。
+- **v0.x**：Golem が書くものに追従し、v1 に向けて範囲を少しずつ広げる。現在のソースでは、xref ストリーム、オブジェクトストリーム、増分更新、予測子つきのフィルタの連鎖、CCITT のファクスの画像（`CCITTFaxDecode`）、およびパスや色、内容ストリームの追加の演算子（グラフィックス状態の辞書の `gs` を含む）にも対応する。対応する埋め込みフォントでは、ページと Form XObject で文字の位置調整、8 種類の描画モード、文字の輪郭によるクリップを扱う。JPEG 2000 の画像（`JPXDecode`）と JBIG2 の画像（`JBIG2Decode`）は整数の演算で復号し、算術符号の JPEG、ハフマン符号または算術符号の可逆 JPEG、DNL の印で高さを決める JPEG も復号する。インライン画像、塗りの色で描くステンシルマスク、色キーと明示のマスク、`Matte` つきのソフトマスクを描く。
 - **v1**：汎用の PDF のラスタライザを目指す。ほかの生成系が書く PDF も対象にする。
 
 現在のソースでは、動画や 3D などの表示対象の注釈に、薄い灰色の矩形と細いバツを描く。矩形の範囲には注釈のページ座標を使う。ページの内容の上には、スタンプ、コメント、記入済みのフォームのフィールドなど、ほかの注釈の保存済みの通常の外観も、ページの注釈の配列の順に描く。外観を持たない注釈の外観は作らない。
@@ -131,6 +131,14 @@ shem diff before after diffs
 Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
 返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
 
+Rust ライブラリの `Session::render_separations(page, profile)` は、プロセス色と特色の版を 16 ビットの平面配列で返す。
+CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力インテントを使う場合は `None` を渡す。
+返り値にはページの幾何情報も含む。分版経路ではパス、文字の輪郭、ステンシルマスク、プロセス色の標本画像と、分離もノックアウトもしない不透明な CMYK 透明グループを描く。
+特色の標本画像、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディングと、別個の合成を要する透明ではエラーを返す。
+
+ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
+`image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
+
 Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
 
 Rust ライブラリの `shem::offset` は、総インキ量、周期網点の線数と、測色条件が一致した記録を、指定されたオフセット印刷条件と照合する。
@@ -158,6 +166,8 @@ Rust の `shem::rip_input::tiff` は非圧縮の版 TIFF を読み、復号し�
 
 ### システムフォント
 
+
+
 CLI は、同梱の代替で描けないものを、機械に入っているフォント（システムフォント）で描く。埋め込まない `Symbol`、`ZapfDingbats` とそのほかの記号のフォント、Tamil や Thai などの同梱のフォントに無い文字である。
 同梱の代替で描けるものにはシステムフォントを使わないので、同梱のフォントで描ける PDF は、どの機械でも同じバイト列に描く。
 macOS では `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/Library/Fonts`、`~/Library/Fonts` を、Linux では `$XDG_DATA_HOME/fonts`、`~/.fonts` と、`$XDG_DATA_DIRS` の各ディレクトリの `fonts` を探す。
@@ -171,6 +181,10 @@ macOS では `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/
 `shem.wasm` は、ブラウザ（Web Worker）か Deno の中で、ページを RGBA に描く。
 import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 関数は 32 ビットの整数（メモリの中のポインタ、長さ、番号）を受け取って返す。
+
+[Canvas アダプター](wasm/proof.ts) に wasm のエクスポート、HTML Canvas、開いた文書の番号、0 始まりのページと、必要なら CMYK の ICC プロファイルをバイト列で渡す。
+`prepareProofCanvas` はすべての版を sRGB で表示する。`view.draw(settings)` で版の表示、シミュレーションと表示色空間を変更できる。`view.png()` で現在の確定画像を保存する。
+操作中は `view.preview(settings)` で WebGL2 の概算を表示できる。`view.confirm(generation)` は、同じ世代を Rust が確定した RGBA に切り替える。選んだ描画バッファの色空間に対応するブラウザが要る。
 
 | 関数 | 引数 | 戻り値 |
 |---|---|---|

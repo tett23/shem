@@ -1,0 +1,521 @@
+//! Planar output from the page interpreter (docs/adr/0086).
+
+use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate};
+use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile};
+use crate::error::{Error, Result};
+use crate::fixed::{Fixed, div_round};
+use crate::pdf::{Dict, Document, Object, Stream};
+use crate::picture::{self, ContoneImage};
+use crate::raster::{FillRule, Path, visit_coverage};
+use crate::transparency as alpha;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// A plane of 16-bit ink samples in top-to-bottom row order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plane {
+    pub name: Vec<u8>,
+    pub samples: Vec<u16>,
+}
+
+/// The planes of a page, with C, M, Y, K first and the named spots in byte order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Planar {
+    pub width: usize,
+    pub height: usize,
+    pub planes: Vec<Plane>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Plate {
+    Process(u8),
+    Spot(Vec<u8>),
+}
+
+const PROCESS: [&[u8]; 4] = [b"Cyan", b"Magenta", b"Yellow", b"Black"];
+const PROCESS_LABELS: [u8; 4] = *b"CMYK";
+
+// All planes together are limited, including the backing plane used for All
+// before the first paint of a spot colorant.
+const MAX_SAMPLES: usize = 1 << 27;
+
+#[derive(Clone, Debug)]
+pub(super) enum Ink {
+    Channels {
+        values: Vec<(Plate, u16)>,
+        alternates: Vec<(Vec<u8>, SpotAlternate)>,
+        direct_cmyk: bool,
+    },
+    All(u16),
+}
+
+impl Ink {
+    pub(super) fn black() -> Self {
+        Self::process([0, 0, 0, 65535], false)
+    }
+
+    fn process(values: [u16; 4], direct_cmyk: bool) -> Self {
+        let values = (0..4).map(Plate::Process).zip(values).collect();
+        Self::Channels {
+            values,
+            alternates: Vec::new(),
+            direct_cmyk,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Overprint {
+    pub fill: bool,
+    pub stroke: bool,
+    pub nonzero: bool,
+}
+
+pub(super) struct Separation {
+    width: usize,
+    height: usize,
+    planes: BTreeMap<Plate, Vec<u16>>,
+    spots: BTreeMap<Vec<u8>, SpotAlternate>,
+    future_spots: Vec<u16>,
+    profile: ProofProfile,
+    pub(super) stroke: bool,
+}
+
+impl Separation {
+    pub(super) fn new(layout: &PageLayout, profile: ProofProfile) -> Result<Self> {
+        let pixels = layout
+            .width
+            .checked_mul(layout.height)
+            .ok_or_else(Error::overflow)?;
+        let fill = || buffer(pixels, 0);
+        if pixels > MAX_SAMPLES / 5 {
+            return Err(too_large());
+        }
+        Ok(Self {
+            width: layout.width,
+            height: layout.height,
+            planes: (0..4)
+                .map(|i| Ok((Plate::Process(i), fill()?)))
+                .collect::<Result<_>>()?,
+            future_spots: fill()?,
+            spots: BTreeMap::new(),
+            profile,
+            stroke: false,
+        })
+    }
+
+    pub(super) fn finish(self) -> ProofPage {
+        let planes = self
+            .planes
+            .into_iter()
+            .map(|(plate, samples)| {
+                let name = match plate {
+                    Plate::Process(i) => vec![PROCESS_LABELS[usize::from(i)]],
+                    Plate::Spot(name) => name,
+                };
+                Plane { name, samples }
+            })
+            .collect();
+        ProofPage::new(
+            Planar {
+                width: self.width,
+                height: self.height,
+                planes,
+            },
+            self.profile,
+            self.spots,
+        )
+    }
+
+    fn add_spots(&mut self, ink: &Ink) -> Result<()> {
+        if let Ink::Channels {
+            values, alternates, ..
+        } = ink
+        {
+            for (name, alternate) in alternates {
+                self.spots
+                    .entry(name.clone())
+                    .or_insert_with(|| alternate.clone());
+            }
+            for (plate, _) in values {
+                if !self.planes.contains_key(plate) {
+                    let count = self.planes.len() + 2;
+                    if self.future_spots.len() > MAX_SAMPLES / count {
+                        return Err(too_large());
+                    }
+                    let mut samples = Vec::new();
+                    samples
+                        .try_reserve_exact(self.future_spots.len())
+                        .map_err(|_| too_large())?;
+                    samples.extend_from_slice(&self.future_spots);
+                    self.planes.insert(plate.clone(), samples);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn targets(&mut self, ink: &Ink, overprint: bool, nonzero: bool) -> Vec<(&mut [u16], u16)> {
+        let color = |plate: &Plate| match ink {
+            Ink::All(v) => Some(*v),
+            Ink::Channels {
+                values,
+                direct_cmyk,
+                ..
+            } => match values.iter().find(|(key, _)| key == plate) {
+                Some((_, 0)) if overprint && nonzero && *direct_cmyk => None,
+                Some((_, v)) => Some(*v),
+                None => (!overprint).then_some(0),
+            },
+        };
+        let mut targets: Vec<_> = self
+            .planes
+            .iter_mut()
+            .filter_map(|(plate, samples)| {
+                color(plate).map(|value| (samples.as_mut_slice(), value))
+            })
+            .collect();
+        match ink {
+            Ink::All(value) => targets.push((&mut self.future_spots, *value)),
+            _ if !overprint => targets.push((&mut self.future_spots, 0)),
+            _ => {}
+        }
+        targets
+    }
+}
+
+fn too_large() -> Error {
+    Error::new("the page separations exceed the sample limit")
+}
+
+fn buffer(count: usize, value: u16) -> Result<Vec<u16>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(count).map_err(|_| too_large())?;
+    buffer.resize(count, value);
+    Ok(buffer)
+}
+
+pub(super) fn unsupported(what: &str) -> Error {
+    Error::new(format!("unsupported in page separations: {what}"))
+}
+
+fn selected_profile(dict: &Dict, doc: &Document) -> Result<Option<Vec<u8>>> {
+    let Some(value) = doc.get(dict, "OutputIntents")? else {
+        return Ok(None);
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(Error::new("OutputIntents is not an array"));
+    };
+    let mut chosen = None;
+    for entry in entries {
+        let Object::Dict(dict) = doc.resolve(entry)? else {
+            return Err(Error::new("an output intent is not a dictionary"));
+        };
+        if doc.get(&dict, "S")?.as_ref().and_then(Object::as_name) == Some(b"GTS_PDFX") {
+            if chosen.is_some() {
+                return Err(Error::new(
+                    "more than one PDF/X output intent at the selected level",
+                ));
+            }
+            chosen = Some(dict);
+        }
+    }
+    let Some(dict) = chosen else {
+        return Ok(None);
+    };
+    match doc.get(&dict, "DestOutputProfile")? {
+        Some(Object::Stream(profile)) => doc
+            .stream_data_with_limit(&profile, MAX_PROFILE_BYTES)
+            .map(Some),
+        _ => Err(Error::new(
+            "PDF/X output intent has no DestOutputProfile stream",
+        )),
+    }
+}
+
+pub(super) fn check_page_group(doc: &Document, page: &Dict) -> Result<()> {
+    let Some(group) = doc.get_dict(page, "Group")? else {
+        return Ok(());
+    };
+    if doc.get(&group, "S")?.as_ref().and_then(Object::as_name) != Some(b"Transparency") {
+        return Ok(());
+    }
+    let compatible = match doc.get(&group, "CS")? {
+        None => true,
+        Some(color) => matches!(
+            ColorSpace::load_for_proof(doc, &color, &mut Default::default())?,
+            ColorSpace::Device(Device::Cmyk)
+        ),
+    };
+    if !compatible || doc.get(&group, "K")? == Some(Object::Bool(true)) {
+        return Err(unsupported(
+            "a page group with a non-CMYK color space or knockout",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn profile(
+    doc: &Document,
+    page: &Dict,
+    explicit: Option<&[u8]>,
+) -> Result<ProofProfile> {
+    if let Some(bytes) = explicit {
+        return ProofProfile::parse(bytes);
+    }
+    let chosen = match selected_profile(page, doc)? {
+        Some(profile) => profile,
+        None => selected_profile(&doc.catalog()?, doc)?
+            .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))?,
+    };
+    ProofProfile::parse(&chosen)
+}
+
+impl Renderer<'_> {
+    pub(super) fn color_of(
+        &self,
+        space: &Space,
+        op: &str,
+        values: &[Fixed],
+    ) -> Result<Option<Paint>> {
+        let Some(output) = &self.separation else {
+            return space.color(op, values, self.state.rendering);
+        };
+        let Space::Color(space) = space else {
+            return Err(unsupported("pattern paint"));
+        };
+        if op.eq_ignore_ascii_case("sc")
+            && matches!(space, ColorSpace::Separation(_) | ColorSpace::DeviceN(_))
+        {
+            return Err(Error::new(format!(
+                "unsupported {op} with a tint color space"
+            )));
+        }
+        if values.len() != space.components() {
+            return Err(Error::new(format!(
+                "{op} with {} components for a color space of {}",
+                values.len(),
+                space.components()
+            )));
+        }
+        let ink = match space {
+            ColorSpace::Device(Device::Cmyk) => {
+                Ink::process([0, 1, 2, 3].map(|i| alpha::from_fixed(values[i])), true)
+            }
+            ColorSpace::Device(Device::Gray) => {
+                let k = u16::MAX - alpha::from_fixed(values[0]);
+                Ink::process([0, 0, 0, k], false)
+            }
+            ColorSpace::Separation(tint) | ColorSpace::DeviceN(tint) => {
+                let device_n = matches!(space, ColorSpace::DeviceN(_));
+                if !device_n && tint.names()[0] == b"All" {
+                    return Ok(Some(Paint::Ink(Arc::new(Ink::All(alpha::from_fixed(
+                        values[0],
+                    ))))));
+                }
+                let mut reserved = BTreeMap::new();
+                if device_n
+                    && let Some(attributes) = tint.attributes()
+                    && let Some(process) = self.doc.get_dict(attributes, "Process")?
+                {
+                    if self
+                        .doc
+                        .get(&process, "ColorSpace")?
+                        .as_ref()
+                        .and_then(Object::as_name)
+                        != Some(b"DeviceCMYK")
+                    {
+                        return Err(unsupported(
+                            "a DeviceN Process color space other than DeviceCMYK",
+                        ));
+                    }
+                    let Some(Object::Array(names)) = self.doc.get(&process, "Components")? else {
+                        return Err(Error::new("missing DeviceN Process Components"));
+                    };
+                    if names.len() != 4 {
+                        return Err(Error::new("DeviceN Process needs four Components"));
+                    }
+                    for (i, name) in names.iter().enumerate() {
+                        let Object::Name(name) = self.doc.resolve(name)? else {
+                            return Err(Error::new("a DeviceN Process component is not a name"));
+                        };
+                        if reserved.insert(name, i as u8).is_some() {
+                            return Err(Error::new("duplicate DeviceN Process component"));
+                        }
+                    }
+                }
+                let colorants = tint
+                    .attributes()
+                    .map(|dict| self.doc.get_dict(dict, "Colorants"))
+                    .transpose()?
+                    .flatten();
+                let mut channels = Vec::new();
+                let mut alternates = Vec::new();
+                for (component, (name, value)) in tint.names().iter().zip(values).enumerate() {
+                    if name == b"None" {
+                        continue;
+                    }
+                    let process = reserved
+                        .get(name)
+                        .copied()
+                        .or_else(|| PROCESS.iter().position(|&key| key == name).map(|i| i as u8));
+                    let plate = if let Some(i) = process {
+                        Plate::Process(i)
+                    } else {
+                        let entry = colorants.as_ref().and_then(|entries| entries.get(name));
+                        let alternate = if let Some(entry) = entry {
+                            match ColorSpace::load_for_proof(
+                                self.doc,
+                                entry,
+                                &mut Default::default(),
+                            )? {
+                                ColorSpace::Separation(tint) if tint.names()[0] == *name => {
+                                    SpotAlternate { tint, component: 0 }
+                                }
+                                _ => {
+                                    return Err(Error::new(
+                                        "a DeviceN Colorants entry must be the spot's Separation",
+                                    ));
+                                }
+                            }
+                        } else {
+                            SpotAlternate {
+                                tint: Arc::clone(tint),
+                                component,
+                            }
+                        };
+                        alternates.push((name.clone(), alternate));
+                        Plate::Spot(name.clone())
+                    };
+                    channels.push((plate, alpha::from_fixed(*value)));
+                }
+                if channels.is_empty() {
+                    return Ok(None);
+                }
+                Ink::Channels {
+                    values: channels,
+                    alternates,
+                    direct_cmyk: false,
+                }
+            }
+            _ => {
+                let xyz = space.proof_xyz(values, &output.profile)?;
+                Ink::process(output.profile.xyz_to_cmyk(xyz)?, false)
+            }
+        };
+        Ok(Some(Paint::Ink(Arc::new(ink))))
+    }
+
+    pub(super) fn sampled_image(&mut self, stream: &Stream) -> Result<()> {
+        let visible = stream
+            .dict
+            .get(b"OC".as_slice())
+            .map(|oc| self.optional_visible(oc))
+            .transpose()?
+            .unwrap_or(true);
+        if !self.paints() || !visible {
+            let picture = picture::load_with(self.doc, stream, self.state.rendering)?;
+            return self.within_optional(visible, |renderer| renderer.place(&picture));
+        }
+        let unit = [Fixed::ZERO, Fixed::ZERO, Fixed::ONE, Fixed::ONE];
+        let corners = self.quad_of(unit)?;
+        if crate::raster::signed_area(&corners) == 0 {
+            return Ok(());
+        }
+        let source = self
+            .doc
+            .get(&stream.dict, "ColorSpace")?
+            .ok_or_else(|| Error::new("an image without ColorSpace"))?;
+        let space = if let Some(device) = source.as_name().and_then(Device::from_name) {
+            self.device_color_space(device)?
+        } else {
+            ColorSpace::load_for_proof(self.doc, &source, &mut self.functions)?
+        };
+        let output = self.separation.as_ref().expect("the planar target");
+        let image = ContoneImage::load(self.doc, stream, space, &output.profile)?;
+        let Some(mapping) = image.mapping(&self.state.ctm)? else {
+            return Ok(());
+        };
+        let quad = std::mem::take(&mut self.quad);
+        let result = self.painting(false, |renderer| {
+            let clip = renderer.state.clip.map(|i| renderer.clips.get(i));
+            let output = renderer.separation.as_mut().expect("the planar target");
+            let (width, height) = (output.width, output.height);
+            // An image selects all four process components, even under OPM 1.
+            let ink = Ink::process([0; 4], false);
+            let mut targets = output.targets(&ink, renderer.state.overprint.fill, false);
+            visit_coverage(
+                &quad,
+                FillRule::NonZero,
+                width,
+                height,
+                &mut renderer.scratch,
+                |x, y, a| {
+                    let c =
+                        clip.map_or(255, |clip| clip.span(y, x, x + 1).map_or(0, |(_, a)| a[0]));
+                    if c == 0 {
+                        return;
+                    }
+                    let (sample, mask) = image.sample(&mapping, x, y);
+                    let a = i128::from(a)
+                        * i128::from(c)
+                        * i128::from(mask)
+                        * i128::from(renderer.state.fill_alpha);
+                    let total = 255 * 255 * 255 * 65535;
+                    let i = y * width + x;
+                    for (k, (samples, _)) in targets.iter_mut().enumerate() {
+                        let target = sample.get(k).copied().unwrap_or(0);
+                        blend(&mut samples[i], target, a, total);
+                    }
+                },
+            );
+            Ok(())
+        });
+        self.quad = quad;
+        result
+    }
+
+    pub(super) fn fill_ink(&mut self, path: &Path, rule: FillRule, ink: &Ink) -> Result<()> {
+        if !self.paints() {
+            return Ok(());
+        }
+        let clip = self.state.clip.map(|i| self.clips.get(i));
+        let output = self
+            .separation
+            .as_mut()
+            .expect("an ink paint has a planar target");
+        output.add_spots(ink)?;
+        let (op, opacity) = if output.stroke {
+            (self.state.overprint.stroke, self.state.stroke_alpha)
+        } else {
+            (self.state.overprint.fill, self.state.fill_alpha)
+        };
+        let width = output.width;
+        let height = output.height;
+        let mut targets = output.targets(ink, op, self.state.overprint.nonzero);
+        visit_coverage(path, rule, width, height, &mut self.scratch, |x, y, a| {
+            let clip_alpha = match clip {
+                Some(clip) => clip.span(y, x, x + 1).map_or(0, |(_, a)| a[0]),
+                None => 255,
+            };
+            if clip_alpha == 0 || opacity == 0 {
+                return;
+            }
+            let a = i128::from(a) * i128::from(clip_alpha) * i128::from(opacity);
+            let total = 255 * 255 * 65535;
+            let i = y * width + x;
+            for (samples, target) in &mut targets {
+                blend(&mut samples[i], *target, a, total);
+            }
+        });
+        Ok(())
+    }
+}
+
+fn blend(sample: &mut u16, target: u16, a: i128, total: i128) {
+    let next = a * i128::from(target) + (total - a) * i128::from(*sample);
+    *sample = div_round(next, total) as u16;
+}
+
+#[cfg(test)]
+mod tests;

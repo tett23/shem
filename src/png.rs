@@ -840,6 +840,8 @@ pub fn write_ppm(canvas: &Canvas, out: &mut impl std::io::Write) -> std::io::Res
 #[cfg(test)]
 mod tests;
 
+mod proof;
+
 #[cfg(test)]
 mod reference;
 

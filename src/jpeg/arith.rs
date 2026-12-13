@@ -14,7 +14,7 @@ use crate::error::Result;
 /// T.81 Table D.2 as `jaricom.c` packs it: `Qe << 16 | Next_Index_MPS
 /// << 8 | Switch_MPS << 7 | Next_Index_LPS`, and an entry 113 of the fixed
 /// probability 0.5 (ITU-T T.851).
-const TABLE: [u32; 114] = {
+pub(super) const TABLE: [u32; 114] = {
     const fn v(qe: u32, lps: u32, mps: u32, switch: u32) -> u32 {
         qe << 16 | mps << 8 | switch << 7 | lps
     }
@@ -564,6 +564,133 @@ pub(super) fn decode_scan(
             Kind::Lossless => unreachable!("a lossless scan has no blocks"),
         }
     })?;
+    let (_, after) = dec.next_marker()?;
+    Ok(after - 2)
+}
+
+/// The SOF11 model for one DC conditioning table. The 25 sign and
+/// zero contexts each have four bins. Each magnitude context has 15
+/// bins for the category and 15 for the remaining bits.
+#[derive(Clone, Copy, Default)]
+struct LosslessStatistics {
+    sign_zero: [[u8; 4]; 25],
+    magnitude: [[u8; 30]; 2],
+}
+
+fn lossless_class(difference: i32, l: u8, u: u8) -> usize {
+    let magnitude = difference.abs();
+    let category = if magnitude <= (1 << l) >> 1 {
+        0
+    } else if magnitude <= 1 << u {
+        1
+    } else {
+        2
+    };
+    (2 + difference.signum() * category) as usize
+}
+
+fn lossless_magnitude(dec: &mut Decoder, bins: &mut [u8; 30]) -> Result<i32> {
+    let (categories, remaining) = bins.split_at_mut(15);
+    for (category, bin) in categories.iter_mut().enumerate() {
+        if dec.decode(bin) == 0 {
+            let mut value = 1;
+            for _ in 0..category {
+                value = (value << 1) | dec.decode(&mut remaining[category]) as i32;
+            }
+            return Ok(value + 1);
+        }
+    }
+    Err(magnitude_overflow())
+}
+
+impl LosslessStatistics {
+    fn difference(
+        &mut self,
+        dec: &mut Decoder,
+        left: i32,
+        above: i32,
+        (l, u): (u8, u8),
+    ) -> Result<i32> {
+        let sign_context = lossless_class(left, l, u) * 5 + lossless_class(above, l, u);
+        let [nonzero, sign, positive, negative] = &mut self.sign_zero[sign_context];
+        if dec.decode(nonzero) == 0 {
+            return Ok(0);
+        }
+        let negative_difference = dec.decode(sign) == 1;
+        let above_one = if negative_difference {
+            negative
+        } else {
+            positive
+        };
+        let magnitude = if dec.decode(above_one) == 0 {
+            1
+        } else {
+            let group = usize::from(above.abs() > 1 << u);
+            lossless_magnitude(dec, &mut self.magnitude[group])?
+        };
+        Ok(if negative_difference {
+            -magnitude
+        } else {
+            magnitude
+        })
+    }
+}
+
+/// Decodes a lossless arithmetic scan into the same sample planes as SOF3.
+pub(super) fn decode_lossless_scan(
+    data: &[u8],
+    pos: usize,
+    frame: &mut Frame,
+    conditioning: &Conditioning,
+    scan: &Scan,
+    restart_interval: usize,
+) -> Result<usize> {
+    use super::lossless;
+
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    lossless::check_restart_interval(restart_interval, width)?;
+    let initial = lossless::initial_prediction(frame.precision, scan.al);
+    let mut dec = Decoder::new(data, pos);
+    let mut statistics = [LosslessStatistics::default(); 4];
+    let mut above = vec![vec![0; width]; scan.components.len()];
+    let mut first_row = 0;
+
+    for y in 0..height {
+        let row_start = y * width;
+        if restart_interval > 0 && y > 0 && row_start.is_multiple_of(restart_interval) {
+            let expected = 0xd0 + ((row_start / restart_interval - 1) % 8) as u8;
+            let (marker, after) = dec.next_marker()?;
+            if marker != expected {
+                return Err(super::unexpected_marker(marker, expected));
+            }
+            dec = Decoder::new(data, after);
+            statistics.fill(LosslessStatistics::default());
+            for row in &mut above {
+                row.fill(0);
+            }
+            first_row = y;
+        }
+
+        let mut left = [0; 4];
+        for x in 0..width {
+            for (c, &(index, td, _)) in scan.components.iter().enumerate() {
+                let td = td.unwrap_or(0);
+                let above = &mut above[c][x];
+                let difference =
+                    statistics[td].difference(&mut dec, left[c], *above, conditioning.dc[td])?;
+                lossless::reconstruct_sample(
+                    &mut frame.components[index].plane,
+                    width,
+                    (x, y),
+                    (scan.ss, first_row, initial),
+                    difference,
+                );
+                left[c] = difference;
+                *above = difference;
+            }
+        }
+    }
+    lossless::complete_scan(frame, scan);
     let (_, after) = dec.next_marker()?;
     Ok(after - 2)
 }
