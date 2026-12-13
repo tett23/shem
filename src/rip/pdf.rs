@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use crate::error::{Error, Result};
 use crate::pdf::{Document, Page, PageBox};
-use crate::render::{PageGeometry, Planar, Session};
+use crate::render::{PageGeometry, Planar, Session, catalog_output_profile};
 use crate::rip_input::{digest, pdfx4};
 
 use super::{PageTiffs, PdfX4Screening, Plane, PlateFile, PlateRole, TiffJob, Tile};
@@ -116,6 +116,18 @@ impl TiffJob {
             }
             false
         };
+        let specified_output = (options.mode == RipMode::PdfX4)
+            .then(|| catalog_output_profile(doc))
+            .transpose()?;
+        if let (Some(catalog), Some(explicit)) = (specified_output.as_deref(), options.profile)
+            && catalog != explicit
+        {
+            return Err(Error::new(
+                "PDF/X-4 RIP cannot replace the Catalog output profile with an explicit profile",
+            )
+            .into());
+        }
+        let output_profile = specified_output.as_deref().or(options.profile);
         let settings = PdfX4Screening {
             embedded_halftone: input.embedded_halftone,
             ..PdfX4Screening::default()
@@ -124,7 +136,7 @@ impl TiffJob {
         (0..session.page_count())
             .map(|page| {
                 let (planar, geometry, profile) =
-                    session.render_rip_page(page, options.profile, &input.spots, has_finishes)?;
+                    session.render_rip_page(page, output_profile, &input.spots, has_finishes)?;
                 observe(&planar, &geometry, profile)?;
                 let width = u32::try_from(geometry.width).map_err(|_| Error::overflow())?;
                 let height = u32::try_from(geometry.height).map_err(|_| Error::overflow())?;

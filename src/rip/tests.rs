@@ -401,6 +401,10 @@ mod pdf_production {
     }
 
     fn page_pdf_x4(resources: &str, ops: &str) -> Vec<u8> {
+        page_pdf_x4_with_page_intent(resources, ops, "")
+    }
+
+    fn page_pdf_x4_with_page_intent(resources: &str, ops: &str, page_intent: &str) -> Vec<u8> {
         let profile = fixture_proof_profile();
         let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
         stream.extend(profile);
@@ -410,7 +414,7 @@ mod pdf_production {
             &[
                 b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
                 b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << {resources} >> /Contents 4 0 R >>").into_bytes(),
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << {resources} >> /Contents 4 0 R {page_intent} >>").into_bytes(),
                 contents.into_bytes(),
                 b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 6 0 R >>".to_vec(),
                 stream,
@@ -535,6 +539,37 @@ mod pdf_production {
         let pages = job.render_pdf(&pdf, None, options).unwrap();
         assert!(pages[0].ignored_embedded_halftone);
         assert_eq!(pages[0].plates.len(), 4);
+    }
+
+    #[test]
+    fn adr0101_i3_pdf_x4_rip_uses_the_catalog_profile() {
+        let job = tiff_job(&[]);
+        let pdf =
+            page_pdf_x4_with_page_intent("", "0 0 1 1 re f", "/OutputIntents [<< /S /GTS_PDFX >>]");
+        let strict = PdfRipOptions {
+            mode: RipMode::PdfX4,
+            ..Default::default()
+        };
+        assert!(job.render_pdf(&pdf, None, strict).is_ok());
+        assert!(
+            job.render_pdf(&pdf, None, PdfRipOptions::default())
+                .unwrap_err()
+                .message()
+                .contains("DestOutputProfile")
+        );
+
+        let mut other = fixture_proof_profile();
+        other[80] ^= 1;
+        let explicit = PdfRipOptions {
+            profile: Some(&other),
+            ..strict
+        };
+        assert!(
+            job.render_pdf(&pdf, None, explicit)
+                .unwrap_err()
+                .message()
+                .contains("cannot replace the Catalog output profile")
+        );
     }
 
     #[test]

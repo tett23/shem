@@ -197,6 +197,7 @@ PDF の SHA-256、復号した特色名のバイト列の集合、各色材の D
 
 PDF/X-4 モードでは、製版前に `shem::rip_input::pdfx4::inspect` と同じ入力規則を検査する（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 版指示、発注条件と分版能力の検査は入力規格の判定とは別に扱う。
+PDF/X-4 製版では Catalog の PDF/X 出力インテントを使う。異なるプロファイルを明示した製版は RIP 未対応となる。
 許容した埋め込み網点を無視したことを、TIFF と一緒に返す。
 
 ### 分版済みデータの TIFF 出力
