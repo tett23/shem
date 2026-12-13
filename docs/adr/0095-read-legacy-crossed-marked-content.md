@@ -1,6 +1,6 @@
 # ADR 0095: PDF 1.6 と 1.7 でグラフィックス状態とマーク付き内容の区間の交差を読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

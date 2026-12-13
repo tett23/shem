@@ -1,6 +1,6 @@
 # ADR 0098: 入稿の必須検査に区分と対象版を記録する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

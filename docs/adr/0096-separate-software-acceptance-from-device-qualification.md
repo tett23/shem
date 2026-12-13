@@ -1,6 +1,6 @@
 # ADR 0096: 校正と製版のソフトウェア受けいれを実機照合から分ける
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
