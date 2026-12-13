@@ -1721,42 +1721,6 @@ impl Renderer<'_> {
         result
     }
 
-    /// The normal appearance of an annotation (`N` of its `AP`), with the
-    /// number of its object: the stream of `N`, or the one that `AS` names
-    /// in the state dictionary of `N`; none if there is no such stream
-    /// (docs/adr/0076).
-    fn normal_appearance(&self, annotation: &Dict) -> Result<Option<(Stream, Option<u32>)>> {
-        let Some(Object::Dict(ap)) = self.doc.get(annotation, "AP")? else {
-            return Ok(None);
-        };
-        let Some(normal) = ap.get(b"N".as_slice()) else {
-            return Ok(None);
-        };
-        let entry = match self.doc.resolve(normal)? {
-            Object::Stream(_) => normal.clone(),
-            Object::Dict(states) => {
-                let state = self.doc.get(annotation, "AS")?;
-                match state
-                    .as_ref()
-                    .and_then(Object::as_name)
-                    .and_then(|name| states.get(name))
-                {
-                    Some(entry) => entry.clone(),
-                    None => return Ok(None),
-                }
-            }
-            _ => return Ok(None),
-        };
-        let number = match &entry {
-            Object::Ref(r) => Some(r.num),
-            _ => None,
-        };
-        Ok(match self.doc.resolve(&entry)? {
-            Object::Stream(stream) => Some((stream, number)),
-            _ => None,
-        })
-    }
-
     /// Draws the normal appearance of an annotation: its form under the
     /// matrix that fits the box of its `BBox` under its `Matrix` to the
     /// `Rect`, on the initial CTM of the page, from the initial graphics
@@ -1775,7 +1739,7 @@ impl Renderer<'_> {
         {
             return Ok(());
         }
-        let Some((stream, number)) = self.normal_appearance(annotation)? else {
+        let Some((stream, number)) = self.doc.normal_appearance(annotation)? else {
             return Ok(());
         };
         let (bbox, matrix) = self.form_geometry(&stream.dict)?;
@@ -3126,12 +3090,40 @@ impl<'a> Session<'a> {
         page: usize,
         profile: Option<&[u8]>,
     ) -> Result<(ProofPage, PageGeometry)> {
+        self.render_proof_page_with(page, profile, None)
+    }
+
+    pub(crate) fn render_rip_page(
+        &self,
+        page: usize,
+        profile: Option<&[u8]>,
+        spots: &BTreeMap<Vec<u8>, Arc<crate::color::Tint>>,
+        has_finishes: bool,
+    ) -> Result<(Planar, PageGeometry)> {
+        let production = separation::RipPolicy {
+            spots,
+            has_finishes,
+        };
+        self.render_proof_page_with(page, profile, Some(production))
+            .map(|(proof, geometry)| (proof.into_planar(), geometry))
+    }
+
+    fn render_proof_page_with(
+        &self,
+        page: usize,
+        profile: Option<&[u8]>,
+        production: Option<separation::RipPolicy<'_>>,
+    ) -> Result<(ProofPage, PageGeometry)> {
         let source = self.page(page)?;
         let at_page = |e: Error| e.at_page(source.index + 1);
         let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;
         let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
+        let mut separation = Separation::new(&layout, profile).map_err(at_page)?;
+        if let Some(production) = production {
+            separation.configure_rip(production).map_err(at_page)?;
+        }
         let mut ws = Workspace {
-            separation: Some(Separation::new(&layout, profile).map_err(at_page)?),
+            separation: Some(separation),
             ..Workspace::default()
         };
         let layout = self.render_to_workspace(&mut ws, page)?;

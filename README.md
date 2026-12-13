@@ -144,6 +144,8 @@ The Rust library also provides `rip::TiffJob` for screening and encoding already
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
 
+For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+
 ### System fonts
 
 

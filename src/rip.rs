@@ -5,9 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 
+mod pdf;
+mod plates;
 mod screen;
 mod tiff;
 
+pub use pdf::{PdfRipOptions, RipMode};
+pub use plates::{PlateFile, PlateInstruction, PlateRole};
 pub use screen::{Screen, ScreenCell};
 
 /// The requested output for one plate.
