@@ -130,6 +130,8 @@ The library of the crate (`shem::render::Session`, `shem::parallel::run`) may ch
 With the Rust library, use `Session::render_geometry_v1` to get a page image and its placement in the same call.
 The result includes the initial transformation matrix and lets you map image positions back to PDF coordinates with `PageGeometry::pixel_to_pdf`.
 
+The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
