@@ -7,6 +7,8 @@ const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE -
   --job FILE     出力領域、解像度と版ごとの出力条件を持つ JSON
   --output DIR   ページ別の TIFF を書き出すディレクトリ
   -h, --help  このヘルプを表示する
+
+shem rip verifies the supported PDF/X-4 input rules before publishing TIFFs.
 ";
 
 fn shem(args: &[&str]) -> (i32, String, String) {
@@ -111,7 +113,7 @@ fn production_pdf(second_page: &[u8]) -> Vec<u8> {
         b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
         stream("", b"1 0 0 0 k 1 0 1 1 re f /Finish cs 1 scn 2 0 2 1 re f"),
         stream("", second_page),
-        b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 8 0 R >>".to_vec(),
+        b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 8 0 R >>".to_vec(),
         stream("/N 4", &icc_profile::fixture_profile()),
     ];
     let mut pdf = b"%PDF-1.6\n".to_vec();
