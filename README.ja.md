@@ -160,7 +160,7 @@ shem text book.pdf --format json
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
 オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
-PDF/X-4 の入力検査で使う転送関数と網点の辞書も調べられる。
+出力インテント、色材、グラフィックス状態、網点を含む対応範囲の PDF/X-4 入力規則も調べる。
 
 `rip::TiffJob::render_pdf` は、PDF を分版して網点や加工用の TIFF に変換し、文書全体の TIFF を返す。特色があれば、対応する Golem の `plates.json` を渡す。
 
@@ -171,6 +171,8 @@ Rust の `shem::delivery_evidence` は、渡された実機記録と受領書を
 報告には案件、証跡と必須検査の結果を記す。
 
 `shem rip-check` は対応する製版ジョブを再計算し、既存の版 TIFF を読み取り専用で検査する。
+PDF/X-4 の計画では、規格検査、RIP の処理可否と入稿条件を JSON の別項目で報告する。
+検査範囲は [ADR 0101](docs/adr/0101-align-pdf-x4-decisions-with-golem.md) に記す。
 
 ```sh
 shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates > report.json

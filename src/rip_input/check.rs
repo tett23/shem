@@ -672,6 +672,8 @@ pub struct Report<'a> {
     inputs: BTreeMap<String, Digest>,
     findings: Vec<Finding>,
     offset: Option<Json>,
+    conformance: Option<super::pdfx4::InputReport>,
+    rip_capability: Option<Status>,
 }
 
 /// Resolve planned checks against independent observations. Absence of an
@@ -724,6 +726,8 @@ pub fn assemble<'a>(
         inputs,
         findings,
         offset,
+        conformance: None,
+        rip_capability: None,
     })
 }
 
@@ -759,7 +763,13 @@ impl Report<'_> {
     }
 
     pub fn exit_code(&self) -> i32 {
-        i32::from(self.findings.iter().any(|item| item.status != Status::Pass))
+        i32::from(
+            self.findings.iter().any(|item| item.status != Status::Pass)
+                || self
+                    .conformance
+                    .as_ref()
+                    .is_some_and(|report| report.rejection().is_some()),
+        )
     }
 
     pub fn to_json(&self) -> String {
@@ -810,6 +820,31 @@ impl Report<'_> {
         if let Some(offset) = &self.offset {
             out.push_str(",\"offsetResult\":");
             json::write(&mut out, offset);
+        }
+        if let Some(conformance) = &self.conformance {
+            out.push_str(",\"inputConformance\":");
+            json::write(&mut out, &conformance.json());
+        }
+        if let Some(capability) = self.rip_capability {
+            out.push_str(",\"production\":{\"ripCapability\":");
+            json::quote(&mut out, status_name(capability));
+            out.push_str(",\"deliveryChecks\":[");
+            for (index, finding) in self
+                .findings
+                .iter()
+                .filter(|finding| finding.stage == Stage::Press)
+                .enumerate()
+            {
+                if index != 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"id\":");
+                json::quote(&mut out, &finding.id);
+                out.push_str(",\"status\":");
+                json::quote(&mut out, status_name(finding.status));
+                out.push('}');
+            }
+            out.push_str("]}");
         }
         out.push_str("}\n");
         out
