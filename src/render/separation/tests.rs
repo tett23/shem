@@ -43,9 +43,20 @@ fn adr0086_a1_knockout_overprint_and_reserved_colorants() {
 
 #[test]
 fn adr0088_a1_geometry() {
-    let data = page_pdf("-1 -2 4 3", "", "1 0 0 0 k 0 0 2 2 re f", &[]);
+    let data = crate::pdf::tests::build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [-5 -5 5 5] /CropBox [-1 -2 4 3] /Rotate 90 /UserUnit 1.25 /Contents 4 0 R >>",
+            "<< /Length 22 >>\nstream\n1 0 0 0 k 0 0 2 2 re f\nendstream",
+        ],
+        "",
+    );
     let doc = Document::parse(&data).unwrap();
-    let session = Session::new(&doc, 100).unwrap();
+    let pages = doc
+        .pages_with_box(std::num::NonZeroUsize::MIN, crate::pdf::PageBox::Crop)
+        .unwrap();
+    let session = Session::from_pages(&doc, &pages, 100);
     let (_, regular) = session.render_geometry_v1(0).unwrap();
     let (planar, separated) = session
         .render_separations(0, Some(&fixture_proof_profile()))
@@ -53,6 +64,12 @@ fn adr0088_a1_geometry() {
     assert_eq!(
         (planar.width, planar.height),
         (regular.width, regular.height)
+    );
+    assert_eq!(regular.rotate, 90);
+    assert_eq!(regular.dpi, 100);
+    assert_eq!(
+        regular.bounds,
+        [-1, -2, 4, 3].map(|v| crate::fixed::Fixed::from_int(v).unwrap())
     );
     assert_eq!(regular, separated);
 }
@@ -299,4 +316,67 @@ fn adr0086_a1_contone_keeps_sixteen_bit_samples_and_composites_an_image_mask() {
         .unwrap();
     assert_eq!(page.planes[0].samples, [0, 0]);
     assert_eq!(page.planes[3].samples, [16385, 8225]);
+}
+
+#[test]
+fn adr0086_i6_output_profiles_are_selected_before_validation() {
+    let doc_profile = fixture_proof_profile();
+    let mut page_profile = doc_profile.clone();
+    page_profile[80..84].copy_from_slice(b"test");
+    let as_stream = |payload: &[u8]| {
+        let mut data = format!("<< /N 4 /Length {} >>\nstream\n", payload.len()).into_bytes();
+        data.extend(payload);
+        data.extend(b"\nendstream");
+        data
+    };
+    let pdf = |page_intents: &str| {
+        crate::pdf::tests::build_pdf_bytes(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /S /GTS_PDFX /DestOutputProfile 4 0 R >>] >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2 1] {page_intents} >>").into_bytes(),
+                as_stream(&doc_profile),
+                as_stream(&page_profile),
+                as_stream(b"unreadable ICC profile"),
+            ],
+            "",
+        )
+    };
+    let selected = |data: &[u8], explicit: Option<&[u8]>| {
+        let doc = Document::parse(data).unwrap();
+        let session = Session::new(&doc, 72).unwrap();
+        session
+            .render_proof_page(0, explicit)
+            .map(|(proof, _)| proof.profile_sha256())
+    };
+    let page = pdf("/OutputIntents [<< /S /GTS_PDFX /DestOutputProfile 5 0 R >>]");
+    assert_eq!(
+        selected(&page, None).unwrap(),
+        crate::crypto::sha256(&page_profile)
+    );
+    assert_eq!(
+        selected(&page, Some(&doc_profile)).unwrap(),
+        crate::crypto::sha256(&doc_profile)
+    );
+    assert_eq!(
+        selected(&pdf(""), None).unwrap(),
+        crate::crypto::sha256(&doc_profile)
+    );
+    let unreadable = pdf("/OutputIntents [<< /S /GTS_PDFX /DestOutputProfile 6 0 R >>]");
+    assert!(
+        selected(&unreadable, None)
+            .unwrap_err()
+            .message()
+            .contains("ICC profile")
+    );
+    assert!(selected(&unreadable, Some(&page_profile)).is_ok());
+    let duplicate = pdf(
+        "/OutputIntents [<< /S /GTS_PDFX /DestOutputProfile 4 0 R >> << /S /GTS_PDFX /DestOutputProfile 5 0 R >>]",
+    );
+    assert!(
+        selected(&duplicate, None)
+            .unwrap_err()
+            .message()
+            .contains("more than one PDF/X")
+    );
 }
