@@ -6,7 +6,7 @@ export CARGO_PROFILE_TEST_DEBUG=0
 unset CARGO_TARGET_DIR
 
 usage() {
-    echo 'usage: macos-ci-experiment.sh {build|verify|run|doc|compare} PATH [all|lib|other|REPORT ...]' >&2
+    echo 'usage: macos-ci-experiment.sh {build|verify|run|doc|compare|warm-save|warm-restore} PATH [all|lib|other|REPORT ...]' >&2
     exit 64
 }
 
@@ -64,6 +64,24 @@ identity() {
         --arg rust "$(rustc -vV)" --arg arch "$(uname -m)" \
         --arg image "${ImageVersion:-local}" --arg os "$(sw_vers -buildVersion 2>/dev/null || uname -sr)" \
         '{root:$root,commit:$commit,attempt:$attempt,rust:$rust,arch:$arch,image:$image,os:$os}'
+}
+
+# The seed is shared by every repeat, but stays bound to one run attempt.
+warm_identity() (
+    SHEM_EXPERIMENT_REPEAT=shared identity
+)
+
+warm_save() {
+    mkdir -p "$directory"
+    warm_identity > "$directory/identity.json"
+    time tar -czf "$directory/target.tar.gz" target
+}
+
+warm_restore() {
+    [ -s "$directory/target.tar.gz" ] || fail 'missing warm Cargo archive'
+    warm_identity | cmp -s - "$directory/identity.json" || fail 'warm archive commit, ABI, or checkout path differs'
+    [ ! -e target ] && [ ! -L target ] || fail 'warm restore requires an empty target location'
+    time tar -xzf "$directory/target.tar.gz"
 }
 
 fingerprint_fixtures() {
@@ -191,6 +209,8 @@ case "$mode" in
     verify) [ "$#" -eq 0 ] || usage; verify ;;
     run) [ "$#" -eq 2 ] || usage; run_targets "$1" "$2" ;;
     doc) [ "$#" -eq 0 ] || usage; run_doctests ;;
+    warm-save) [ "$#" -eq 0 ] || usage; warm_save ;;
+    warm-restore) [ "$#" -eq 0 ] || usage; warm_restore ;;
     compare) compare "$@" ;;
     *) usage ;;
 esac
