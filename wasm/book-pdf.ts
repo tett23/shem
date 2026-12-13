@@ -85,24 +85,33 @@ export function openBookPreviewPdf(
     if (closed) throw new Error("The preview document is closed.");
     if (renderProof) {
       const proofCanvas = document.createElement("canvas");
-      let view: { close(): void } | undefined;
-      try {
-        view = renderProof(proofCanvas, doc, page, stock);
-        const copy = document.createElement("canvas");
-        copy.width = proofCanvas.width;
-        copy.height = proofCanvas.height;
-        const context = copy.getContext("2d");
-        if (!context) throw new Error("Canvas is unavailable.");
-        context.drawImage(proofCanvas, 0, 0);
-        return copy;
-      } catch {
-        // Some PDFs cannot be separated or have no usable output profile.
-        // The same trim-box handle still supplies their ordinary page preview.
-      } finally {
-        if (view) {
-          view.close();
-          proofCanvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")
-            ?.loseContext();
+      // Acquire the context with the proof adapter's attributes so it can be
+      // released even when preparation fails before returning a view.
+      const proofGl = proofCanvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        preserveDrawingBuffer: true,
+      });
+      if (proofGl) {
+        let view: { close(): void } | undefined;
+        try {
+          view = renderProof(proofCanvas, doc, page, stock);
+          const copy = document.createElement("canvas");
+          copy.width = proofCanvas.width;
+          copy.height = proofCanvas.height;
+          const context = copy.getContext("2d");
+          if (!context) throw new Error("Canvas is unavailable.");
+          context.drawImage(proofCanvas, 0, 0);
+          return copy;
+        } catch {
+          // Some PDFs cannot be separated or have no usable output profile.
+          // The same trim-box handle still supplies their ordinary preview.
+        } finally {
+          try {
+            view?.close();
+          } finally {
+            proofGl.getExtension("WEBGL_lose_context")?.loseContext();
+          }
         }
       }
     }

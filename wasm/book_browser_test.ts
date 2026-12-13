@@ -64,6 +64,30 @@ async function waitFor<T>(read: () => T | undefined): Promise<T> {
 export async function runBookBrowserTest(module: WebAssembly.Module) {
   const wasm = (await WebAssembly.instantiate(module, {}))
     .exports as unknown as BookPdfExports;
+  let rejectedContext: WebGL2RenderingContext | null = null;
+  const unavailableProof = openBookPreviewPdf(
+    wasm,
+    fixture(false),
+    113,
+    (canvas) => {
+      rejectedContext = canvas.getContext("webgl2");
+      throw new Error("No output profile.");
+    },
+  );
+  try {
+    const ordinary = await unavailableProof.pages[0].image();
+    check(
+      ordinary instanceof HTMLCanvasElement && ordinary.width > 0,
+      "trim render fallback",
+    );
+    if (rejectedContext) {
+      await waitFor(
+        () => (rejectedContext?.isContextLost() ? true : undefined),
+      );
+    }
+  } finally {
+    unavailableProof.close();
+  }
   const body = openBookPreviewPdf(wasm, fixture(false), 113);
   const cover = openBookPreviewPdf(wasm, fixture(true), 113);
   const host = document.createElement("main");
