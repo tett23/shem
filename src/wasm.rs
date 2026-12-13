@@ -13,6 +13,7 @@ use crate::pdf::{Document, Page};
 use crate::render::render_page_with;
 use std::collections::BTreeMap;
 
+mod book;
 mod proof;
 
 /// The resolution, as `shem render --dpi` takes it (docs/adr/0007).
@@ -26,6 +27,7 @@ struct Opened {
     dpi: u32,
     fonts: FontCache,
     image: Vec<u8>,
+    book: Option<book::Opened>,
     width: u32,
     height: u32,
     proof: Option<proof::Prepared>,
@@ -105,6 +107,17 @@ impl Module {
     }
 
     fn open_password(&mut self, ptr: usize, len: usize, dpi: u32, password: &str) -> u32 {
+        self.open_page_boxes(ptr, len, dpi, password, false)
+    }
+
+    fn open_page_boxes(
+        &mut self,
+        ptr: usize,
+        len: usize,
+        dpi: u32,
+        password: &str,
+        for_book: bool,
+    ) -> u32 {
         if !DPI.contains(&dpi) {
             return self.fail(format!("dpi must be an integer from 1 to 1200: {dpi}"));
         }
@@ -113,13 +126,22 @@ impl Module {
             Err(message) => return self.fail(message),
         };
         let opened = Document::parse_with_password(data, password).and_then(|doc| {
-            let pages = doc.pages()?;
+            let (pages, book) = if for_book {
+                let (pages, sources) = doc
+                    .pages_with_box_sources(std::num::NonZeroUsize::MIN, crate::pdf::PageBox::Trim)?
+                    .into_iter()
+                    .unzip();
+                (pages, Some(book::Opened::new(sources)))
+            } else {
+                (doc.pages()?, None)
+            };
             Ok(Opened {
                 doc,
                 pages,
                 dpi,
                 fonts: FontCache::new(),
                 image: Vec::new(),
+                book,
                 width: 0,
                 height: 0,
                 proof: None,
@@ -257,6 +279,34 @@ mod exports {
                 password_ptr as usize,
                 password_len as usize,
             )
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_open_book(ptr: u32, len: u32, dpi: u32) -> u32 {
+        with(|module| module.open_book(ptr as usize, len as usize, dpi))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_book_page_geometry(doc: u32, page: u32) -> u32 {
+        with(|module| module.book_page_geometry(doc, page))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_book_geometry_ptr(doc: u32) -> u32 {
+        with(|module| {
+            module
+                .book_geometry(doc)
+                .map_or(0, |json| json.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_book_geometry_len(doc: u32) -> u32 {
+        with(|module| {
+            module
+                .book_geometry(doc)
+                .map_or(0, |json| json.len() as u32)
         })
     }
 

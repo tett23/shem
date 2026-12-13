@@ -245,6 +245,11 @@ Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an ex
 The status callback reports the height multiplier and WebGL2 availability.
 
 
+### Preview a bound book
+
+Use [the trim-box PDF adapter](wasm/book-pdf.ts) to open the body PDF and, optionally, a separate wraparound cover. Pass their pages to [the browser book preview](wasm/book-view.ts) with the binding direction and paper settings.
+Rotate the closed book to inspect the spine, or move between the open book and a flat spread to see the gutter guides. The preview shows the source of the paper thickness and the difference between the supplied cover size and the expected size.
+
 ## Development
 
 Install [adr-guard](https://github.com/tett23/adr-guard) v0.14.0 or later, and enable the git hooks in each clone.

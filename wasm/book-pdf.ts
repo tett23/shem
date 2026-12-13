@@ -1,0 +1,132 @@
+/// <reference lib="dom" />
+import type { BookPageGeometry } from "./book.ts";
+import type { PaperStock } from "./paper.ts";
+
+export type BookPdfExports = {
+  memory: WebAssembly.Memory;
+  shem_alloc(len: number): number;
+  shem_free(ptr: number): void;
+  shem_open_book(ptr: number, len: number, dpi: number): number;
+  shem_page_count(doc: number): number;
+  shem_book_page_geometry(doc: number, page: number): number;
+  shem_book_geometry_ptr(doc: number): number;
+  shem_book_geometry_len(doc: number): number;
+  shem_render(doc: number, page: number): number;
+  shem_image_ptr(doc: number): number;
+  shem_image_width(doc: number): number;
+  shem_image_height(doc: number): number;
+  shem_error_ptr(): number;
+  shem_error_len(): number;
+  shem_close(doc: number): void;
+};
+
+/** The existing proof adapter can be supplied here; its first frame is copied. */
+export type BookPaperProof = (
+  canvas: HTMLCanvasElement,
+  doc: number,
+  page: number,
+  stock?: PaperStock,
+) => { close(): void };
+
+export type PreviewPage = Readonly<{
+  geometry: BookPageGeometry;
+  image(stock?: PaperStock): CanvasImageSource | Promise<CanvasImageSource>;
+}>;
+
+function decoded(wasm: BookPdfExports, ptr: number, len: number): string {
+  return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+}
+
+function failure(wasm: BookPdfExports): Error {
+  return new Error(
+    decoded(wasm, wasm.shem_error_ptr(), wasm.shem_error_len()) ||
+      "Book PDF preview failed.",
+  );
+}
+
+/** Open a separate trim-box handle for the preview. Page indices here are zero-based. */
+export function openBookPreviewPdf(
+  wasm: BookPdfExports,
+  pdf: Uint8Array,
+  dpi: number,
+  proof?: BookPaperProof,
+): { pages: readonly PreviewPage[]; close(): void } {
+  if (!Number.isSafeInteger(dpi) || dpi < 1 || dpi > 1200) {
+    throw new RangeError("DPI must be an integer from 1 to 1200.");
+  }
+  const ptr = wasm.shem_alloc(pdf.length);
+  if (!ptr) throw failure(wasm);
+  let doc: number;
+  try {
+    new Uint8Array(wasm.memory.buffer, ptr, pdf.length).set(pdf);
+    doc = wasm.shem_open_book(ptr, pdf.length, dpi);
+  } finally {
+    wasm.shem_free(ptr);
+  }
+  if (!doc) throw failure(wasm);
+  let closed = false;
+
+  function image(page: number, stock?: PaperStock): HTMLCanvasElement {
+    if (closed) throw new Error("The preview document is closed.");
+    if (proof) {
+      const proofCanvas = document.createElement("canvas");
+      let view: { close(): void } | undefined;
+      try {
+        view = proof(proofCanvas, doc, page, stock);
+        const copy = document.createElement("canvas");
+        copy.width = proofCanvas.width;
+        copy.height = proofCanvas.height;
+        const context = copy.getContext("2d");
+        if (!context) throw new Error("Canvas is unavailable.");
+        context.drawImage(proofCanvas, 0, 0);
+        return copy;
+      } catch {
+        // Some PDFs cannot be separated or have no usable output profile.
+        // The same trim-box handle still supplies their ordinary page preview.
+      } finally {
+        view?.close();
+        proofCanvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")
+          ?.loseContext();
+      }
+    }
+    if (!wasm.shem_render(doc, page)) throw failure(wasm);
+    const width = wasm.shem_image_width(doc);
+    const height = wasm.shem_image_height(doc);
+    const rgba = new Uint8ClampedArray(
+      wasm.memory.buffer,
+      wasm.shem_image_ptr(doc),
+      width * height * 4,
+    ).slice();
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas is unavailable.");
+    context.putImageData(new ImageData(rgba, width, height), 0, 0);
+    return canvas;
+  }
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    wasm.shem_close(doc);
+  }
+  try {
+    const pages = Array.from(
+      { length: wasm.shem_page_count(doc) },
+      (_, page) => {
+        if (!wasm.shem_book_page_geometry(doc, page)) throw failure(wasm);
+        const geometry = JSON.parse(decoded(
+          wasm,
+          wasm.shem_book_geometry_ptr(doc),
+          wasm.shem_book_geometry_len(doc),
+        )) as BookPageGeometry;
+        return { geometry, image: (stock?: PaperStock) => image(page, stock) };
+      },
+    );
+    return { pages, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
