@@ -127,6 +127,11 @@ The exit status is 0 if nothing differs, 1 if something does, and 2 on an error.
 
 The library of the crate (`shem::render::Session`, `shem::parallel::run`) may change without a new version while shem is at v0.x.
 
+### Inspect RIP inputs
+
+The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
+The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.

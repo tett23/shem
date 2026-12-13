@@ -88,6 +88,25 @@ shem --help
 - `FontCache::with_system_font_dirs(dirs)` と `Session::with_system_font_dirs(dirs)` は、同梱した代替で描けないフォントを、`dirs` のシステムフォントで描く。`FontCache::new()` と、これを呼ばない `Session` は、システムフォントを使わない。`shem::font::system_font_dirs()` は CLI が渡す一覧（`SHEM_SYSTEM_FONT_DIRS` か既定の場所）を、`shem::font::default_system_font_dirs()` は既定の場所を返す（[システムフォントによる代替](#システムフォントによる代替)、[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
+### RIP の入力を調べる API
+
+`shem::rip_input::observe(pdf, dpi)` は、PDF を読み、ページを復号し、事前検査してから通常の RGB 描画を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
+すべてのページを描ければページ数を返す。
+止まった場合は最初に止まった工程と元の診断を返す。
+DPI は呼び出し側が指定し、フォントは同梱のものを使う。
+
+`shem::rip_input::classify_gwg` には、配布 ZIP の SHA-256、手引きの版、試料の相対パスと PDF の SHA-256 を渡す。
+ZIP のハッシュが一致した配布物について、呼び出し側からローカルの PDF を受け取り、指定のハッシュと照合する。
+報告は ZIP のハッシュと相対パスの順に並び、個別パッチと組み合わせページを区別する。
+欠けたファイルや目視での照合待ちは未確認、ハッシュのずれや想定した拒否と違う結果は不一致、描画を求めた場合の描画停止は未対応とする。
+拒否を求めた場合は、工程、理由と診断に含まれる位置が一致したときに合格とする。
+
+`shem::rip_input::pdfx4::halftones` は、PDF/X-4 の入力検査に使う転送関数と網点の辞書を調べる。
+ページのリソースから、Form、パターン、Type3 フォント、ソフトマスクのグループへ進む。
+`TR`、`HTP`、`Default` 以外の `TR2`、`HalftoneName`、Type 1 と 5 以外の網点を報告する。
+Type 5 では子の網点も調べる。
+この検査の結果は、対象の辞書についての判定を表す。
+
 ## wasm のモジュール
 
 ブラウザ（Web Worker）と Deno で動かすために、ライブラリを `wasm32-unknown-unknown` で `shem.wasm` にビルドする（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。

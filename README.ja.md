@@ -128,6 +128,12 @@ shem diff before after diffs
 
 クレートのライブラリ（`shem::render::Session`、`shem::parallel::run`）は、shem が v0.x の間、版を上げずに変わりうる。
 
+### RIP の入力検査
+
+Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
+オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
+PDF/X-4 の入力検査で使う転送関数と網点の辞書も調べられる。
+
 ### システムフォント
 
 CLI は、同梱の代替で描けないものを、機械に入っているフォント（システムフォント）で描く。埋め込まない `Symbol`、`ZapfDingbats` とそのほかの記号のフォント、Tamil や Thai などの同梱のフォントに無い文字である。
