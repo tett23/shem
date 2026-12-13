@@ -22,6 +22,7 @@ pub mod image;
 pub mod jbig2;
 pub mod jpeg;
 pub mod jpx;
+pub(crate) mod json;
 pub mod mq;
 pub mod offset;
 pub mod optional;
