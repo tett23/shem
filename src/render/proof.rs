@@ -72,15 +72,17 @@ impl ProofPage {
 
     /// Q32.32 preview payload, little-endian. First the black and paper
     /// points, D50 and the row-major display matrices. Then the forward
-    /// CLUT and 257 attenuation triplets per spot in plate order.
+    /// CLUT, the little-endian u16 reverse CLUT and 257 Q32.32
+    /// attenuation triplets per spot in plate order.
     pub(crate) fn preview_data(&self) -> Result<Vec<u8>> {
         let black = self.profile.black_point()?;
         let paper = self.profile.media_white.unwrap_or([Fixed::ZERO; 3]);
         let srgb = DisplayTransform::new(DisplaySpace::Srgb)?;
         let p3 = DisplayTransform::new(DisplaySpace::DisplayP3)?;
         let clut = self.lookup_table(ProofDirection::CmykToXyz)?;
+        let reverse = self.lookup_table(ProofDirection::XyzToCmyk)?;
         let mut output = Vec::new();
-        let header = 27 * 8 + clut.bytes.len();
+        let header = 27 * 8 + clut.bytes.len() + reverse.bytes.len();
         let size = self
             .spots
             .len()
@@ -100,6 +102,7 @@ impl ProofPage {
             output.extend(value.raw().to_le_bytes());
         }
         output.extend(clut.bytes);
+        output.extend(reverse.bytes);
         for plane in &self.planar.planes[4..] {
             let alternate = self
                 .spots

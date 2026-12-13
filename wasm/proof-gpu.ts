@@ -3,6 +3,8 @@ import type { ProofExports, ProofSettings } from "./proof.ts";
 
 const GRID = 17;
 const CUBE = GRID ** 3;
+const REVERSE_GRID = 33;
+const REVERSE_VALUES = 4 * REVERSE_GRID ** 3;
 const SPOT_STEPS = 257;
 const Q32_SCALE = 2 ** 32;
 
@@ -125,7 +127,9 @@ export function prepareApproximation(
   const ptr = wasm.shem_proof_approx_ptr(doc);
   const len = wasm.shem_proof_approx_len(doc);
   const data = new DataView(wasm.memory.buffer, ptr, len);
-  if (len !== (27 + 3 * CUBE * GRID + 3 * SPOT_STEPS * (count - 4)) * 8) {
+  const reverseAt = (27 + 3 * CUBE * GRID) * 8;
+  const factorsAt = reverseAt + 2 * REVERSE_VALUES;
+  if (len !== factorsAt + 3 * SPOT_STEPS * (count - 4) * 8) {
     throw new Error("Unexpected proof LUT or calibration size.");
   }
   const real = (offset: number) => {
@@ -162,6 +166,7 @@ export function prepareApproximation(
   let ink: WebGLTexture;
   let shown: WebGLTexture;
   let attenuation: WebGLTexture;
+  let xyzToCmyk: WebGLTexture;
   try {
     gl.activeTexture(gl.TEXTURE0);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -188,7 +193,6 @@ export function prepareApproximation(
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8UI, count, 1);
     attenuation = texture(gl.TEXTURE_2D);
     const factors = new Float32Array(3 * SPOT_STEPS * Math.max(1, count - 4));
-    const factorsAt = (27 + CUBE * GRID * 3) * 8;
     if (count > 4) {
       for (let i = 0; i < factors.length; i++) {
         factors[i] = real(factorsAt + i * 8);
@@ -243,6 +247,24 @@ export function prepareApproximation(
       );
       slices.push({ hi: hiTexture, lo: loTexture });
     }
+    const reverse = Uint16Array.from(
+      { length: REVERSE_VALUES },
+      (_, i) => data.getUint16(reverseAt + i * 2, true),
+    );
+    xyzToCmyk = texture(gl.TEXTURE_3D);
+    // Texture x, y and z correspond to PCS Z, Y and X respectively.
+    gl.texImage3D(
+      gl.TEXTURE_3D,
+      0,
+      gl.RGBA16UI,
+      REVERSE_GRID,
+      REVERSE_GRID,
+      REVERSE_GRID,
+      0,
+      gl.RGBA_INTEGER,
+      gl.UNSIGNED_SHORT,
+      reverse,
+    );
     if (gl.getError() !== gl.NO_ERROR) {
       throw new Error("WebGL2 rejected the preview textures.");
     }
@@ -317,5 +339,5 @@ export function prepareApproximation(
       throw new Error("WebGL2 could not draw the approximate proof.");
     }
   }
-  return { preview, close };
+  return { preview, close, xyzToCmyk };
 }

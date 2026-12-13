@@ -274,8 +274,18 @@ Deno.test("ADR 0086 I5, I7: Wasm returns fixed RGBA and a generation-matched PNG
   ex.shem_free(p);
   assert(ex.shem_proof_approx_prepare(doc) === 1, error(ex));
   assert(
-    ex.shem_proof_approx_len(doc) === (27 + 17 ** 4 * 3) * 8,
-    "forward LUT size differs",
+    ex.shem_proof_approx_len(doc) === (27 + 17 ** 4 * 3) * 8 + 33 ** 3 * 4 * 2,
+    "forward or reverse LUT size differs",
+  );
+  const reverseAt = ex.shem_proof_approx_ptr(doc) + (27 + 17 ** 4 * 3) * 8;
+  const reverse = new DataView(ex.memory.buffer, reverseAt, 33 ** 3 * 4 * 2);
+  assert(
+    reverse.getUint16(0, true) === 8192,
+    "the reverse black vertex differs",
+  );
+  assert(
+    reverse.getUint16(reverse.byteLength - 2, true) === 65535,
+    "the reverse upper vertex differs",
   );
   for (let i = 0; i < 4; i++) {
     const ptr = ex.shem_proof_plane_ptr(doc, i);
