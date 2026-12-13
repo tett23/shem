@@ -172,6 +172,21 @@ Separation の `All` は全版に適用し、`None` は描かない。
 確定画素には表を使わず、プロファイルの元の格子を使う。
 PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
 
+### PDF からの製版
+
+`rip::TiffJob::render_pdf` は、PDF、必要な場合は Golem の `plates.json`、ページボックス、検査モードと CMYK 出力プロファイルの指定を受け取り、各ページの TIFF を返す（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
+プロファイルを省略した場合は、分版経路の規則で PDF/X 出力インテントを選ぶ。
+一つでもエラーがあれば、文書の TIFF を返さない。
+
+特色のある PDF では、版 1 の `plates.json` を必須とする。
+PDF の SHA-256、復号した特色名のバイト列の集合、各色材の DeviceCMYK 代替色を照合する。
+同名の Separation は同じ代替空間と濃度変換を持たなくてはならず、DeviceN では各特色の `Colorants` にその Separation が要る。
+版の用途は `plates.json` の指定を使い、高さ版では正の整数の `maxUm` を求める。
+加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
+
+PDF/X-4 モードでは、製版前に共通の転送関数と網点辞書の検査を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
+許容した埋め込み網点を無視したことを、TIFF と一緒に返す。
+
 ### 分版済みデータの TIFF 出力
 
 `rip::TiffJob::encode_page` は、分版済みの連続階調から一ページ分の Classic TIFF を作る（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。

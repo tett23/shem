@@ -215,6 +215,32 @@ impl Tint {
     pub(crate) fn attributes(&self) -> Option<&Dict> {
         self.attributes.as_ref()
     }
+    /// The full-tint alternate from a Golem plate declaration.
+    pub(crate) fn plate_alternate(&self) -> Result<[u16; 4]> {
+        if self.names.len() != 1 || self.alternate != ColorSpace::Device(Device::Cmyk) {
+            return Err(Error::new(
+                "a production plate requires a DeviceCMYK Separation alternate",
+            ));
+        }
+        let samples = self.function.eval(&[Fixed::ONE])?;
+        if samples
+            .iter()
+            .any(|sample| !(Fixed::ZERO..=Fixed::ONE).contains(sample))
+        {
+            return Err(Error::new(
+                "a production plate alternate is outside the CMYK range",
+            ));
+        }
+        let samples: [Fixed; 4] = samples
+            .try_into()
+            .map_err(|_| Error::new("a plate alternate needs four CMYK components"))?;
+        Ok(samples.map(crate::transparency::from_fixed))
+    }
+
+    pub(crate) fn same_plate_definition(&self, other: &Self) -> bool {
+        self.alternate == other.alternate && self.function == other.function
+    }
+
     pub(crate) fn proof_component(
         &self,
         component: usize,

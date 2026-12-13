@@ -365,3 +365,283 @@ fn adr0087_i1_screen_measurements_are_fixed() {
     let (angle, _) = screen.measurements(1200).unwrap();
     assert!(angle.raw().abs_diff(Fixed::from_int(-45).unwrap().raw()) <= 16);
 }
+
+mod pdf_production {
+    use super::*;
+    use crate::color::fixture_proof_profile;
+    use crate::render::tests::page_pdf;
+
+    const MAGENTA: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>";
+
+    fn tiff_job(names: &[&[u8]]) -> TiffJob {
+        let names = [b"C".as_slice(), b"M", b"Y", b"K"]
+            .into_iter()
+            .chain(names.iter().copied());
+        let plates: BTreeMap<_, _> = names
+            .map(|name| (name.to_vec(), Output::Gray(GrayDepth::Eight)))
+            .collect();
+        let delivery = plates
+            .keys()
+            .map(|name| {
+                (
+                    name.clone(),
+                    Delivery {
+                        embedded_screen_required: false,
+                        compression: Compression::None,
+                        accepted_bits: vec![8],
+                    },
+                )
+            })
+            .collect();
+        TiffJob {
+            dpi: 72,
+            plates,
+            delivery,
+        }
+    }
+
+    fn platefile(pdf: &[u8], entries: &str) -> String {
+        let hash: String = crate::rip_input::digest(pdf)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!(r#"{{"version":1,"pdfSha256":"{hash}","plates":[{entries}]}}"#)
+    }
+
+    fn output_pixels(tiff: &[u8]) -> &[u8] {
+        let tags = u16::from_le_bytes(tiff[8..10].try_into().unwrap()) as usize;
+        let value = |key| {
+            (0..tags)
+                .find_map(|i| {
+                    let at = 10 + i * 12;
+                    (u16::from_le_bytes(tiff[at..at + 2].try_into().unwrap()) == key).then(|| {
+                        u32::from_le_bytes(tiff[at + 8..at + 12].try_into().unwrap()) as usize
+                    })
+                })
+                .unwrap()
+        };
+        &tiff[value(273)..value(273) + value(279)]
+    }
+
+    #[test]
+    fn adr0087_i2_pdf_separates_finish_roles_and_decodes_names() {
+        let pdf = page_pdf(
+            "0 0 4 1",
+            &format!(
+                "/ColorSpace << /OP [/Separation /OP#20Varnish /DeviceCMYK {MAGENTA}] /PE [/Separation /Pseudo#20#C3#A9 /DeviceCMYK {MAGENTA}] >>"
+            ),
+            "/OP cs 1 scn 0 0 2 1 re f /PE cs .5 scn 2 0 2 1 re f",
+            &[],
+        );
+        let entries = concat!(
+            r#"{"name":"OP Varnish","role":"op-varnish","cmyk":[0,65535,0,0],"maxUm":null},"#,
+            r#"{"name":"Pseudo \u00e9","role":"pseudo-emboss","cmyk":[0,65535,0,0],"maxUm":null}"#
+        );
+        let manifest = platefile(&pdf, entries);
+        let job = tiff_job(&[b"OP Varnish", "Pseudo é".as_bytes()]);
+        let profile = fixture_proof_profile();
+        let options = PdfRipOptions {
+            profile: Some(&profile),
+            ..Default::default()
+        };
+        let pages = job
+            .render_pdf(&pdf, Some(manifest.as_bytes()), options)
+            .unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].plates.len(), 6);
+        assert_eq!(pages[0].plates[4].path, "1/4f50205661726e697368.tiff");
+        assert_eq!(pages[0].plates[5].path, "1/50736575646f20c3a9.tiff");
+        assert_eq!(output_pixels(&pages[0].plates[4].tiff), &[255, 255, 0, 0]);
+        assert_eq!(output_pixels(&pages[0].plates[5].tiff), &[0, 0, 128, 128]);
+        let wrong = platefile(&pdf, &entries.replace("OP Varnish", "OP varnish"));
+        assert!(
+            job.render_pdf(&pdf, Some(wrong.as_bytes()), options)
+                .is_err()
+        );
+        let wrong = platefile(&pdf, &entries.replace("65535", "65534"));
+        assert!(
+            job.render_pdf(&pdf, Some(wrong.as_bytes()), options)
+                .is_err()
+        );
+        assert!(job.render_pdf(&pdf, None, options).is_err());
+    }
+
+    #[test]
+    fn adr0087_i2_illustrator_fixtures_produce_independent_tiffs() {
+        let pdf = include_bytes!("../../docs/research/fixtures/2026-12-13-books.pdf");
+        let names = ["DIC 1", "PANTONE 185 C", "PANTONE 185 U", "PANTONE 185 c"];
+        let entries = names
+            .map(|name| {
+                format!(r#"{{"name":"{name}","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}}"#)
+            })
+            .join(",");
+        let manifest = platefile(pdf, &entries);
+        let profile = fixture_proof_profile();
+        let pages = tiff_job(&names.map(str::as_bytes))
+            .render_pdf(
+                pdf,
+                Some(manifest.as_bytes()),
+                PdfRipOptions {
+                    profile: Some(&profile),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(pages[0].plates.len(), 8);
+        for (column, x) in [100, 270, 440, 610].into_iter().enumerate() {
+            let tiff = &pages[0].plates[4 + column].tiff;
+            assert_eq!(output_pixels(tiff)[65 * 710 + x], 255);
+            assert_eq!(output_pixels(tiff)[295 * 710 + x], 128);
+        }
+    }
+
+    #[test]
+    fn adr0087_i3_pdf_x4_rejects_production_input_before_returning_tiffs() {
+        let profile = fixture_proof_profile();
+        let options = PdfRipOptions {
+            profile: Some(&profile),
+            mode: RipMode::PdfX4,
+            ..Default::default()
+        };
+        let job = tiff_job(&[]);
+        let pdf = page_pdf(
+            "0 0 1 1",
+            "/ExtGState << /Bad << /HT << /HalftoneType 6 >> >> >>",
+            "0 0 1 1 re f",
+            &[],
+        );
+        let error = job.render_pdf(&pdf, None, options).unwrap_err();
+        assert!(error.message().contains("HalftoneType"));
+        let pdf = page_pdf(
+            "0 0 1 1",
+            "/ExtGState << /HT1 << /HT << /HalftoneType 1 >> >> >>",
+            "0 0 1 1 re f",
+            &[],
+        );
+        let pages = job.render_pdf(&pdf, None, options).unwrap();
+        assert!(pages[0].ignored_embedded_halftone);
+        assert_eq!(pages[0].plates.len(), 4);
+    }
+
+    #[test]
+    fn adr0087_i3_a_late_pdf_page_error_returns_no_tiff_set() {
+        let streams = [b"0 0 1 1 re f".as_slice(), b"/Missing sh"].map(|ops| {
+            let mut buffer = format!("<< /Length {} >>\nstream\n", ops.len()).into_bytes();
+            buffer.extend(ops);
+            buffer.extend_from_slice(b"\nendstream");
+            buffer
+        });
+        let pdf = crate::pdf::tests::build_pdf_bytes(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 1 1] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+                streams[0].clone(),
+                streams[1].clone(),
+            ],
+            "",
+        );
+        let profile = fixture_proof_profile();
+        let job = tiff_job(&[]);
+        let opts = PdfRipOptions {
+            profile: Some(&profile),
+            ..Default::default()
+        };
+        let error = job.render_pdf(&pdf, None, opts).unwrap_err();
+        assert_eq!(error.page(), Some(2));
+        assert!(error.message().contains("shading") || error.message().contains("Shading"));
+    }
+
+    #[test]
+    fn adr0087_i3_conflicting_definitions_and_missing_colorants_are_rejected() {
+        let profile = fixture_proof_profile();
+        let opts = PdfRipOptions {
+            profile: Some(&profile),
+            mode: RipMode::PdfX4,
+            ..Default::default()
+        };
+        let job = tiff_job(&[b"Spot"]);
+        let resources = format!(
+            "/ColorSpace << /First [/Separation /Spot /DeviceCMYK {MAGENTA}] /Second [/Separation /Spot /DeviceCMYK {}] >>",
+            MAGENTA.replace("/N 1", "/N 2")
+        );
+        let duplicate = page_pdf("0 0 1 1", &resources, "/First cs 1 scn 0 0 1 1 re f", &[]);
+        let manifest = platefile(
+            &duplicate,
+            r#"{"name":"Spot","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}"#,
+        );
+        let err = job
+            .render_pdf(&duplicate, Some(manifest.as_bytes()), opts)
+            .unwrap_err();
+        assert!(err.message().contains("conflicting Separation definitions"));
+
+        let resources = format!("/ColorSpace << /N [/DeviceN [/Spot] /DeviceCMYK {MAGENTA}] >>");
+        let missing = page_pdf("0 0 1 1", &resources, "/N cs 1 scn 0 0 1 1 re f", &[]);
+        let manifest = platefile(
+            &missing,
+            r#"{"name":"Spot","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}"#,
+        );
+        let err = job
+            .render_pdf(&missing, Some(manifest.as_bytes()), opts)
+            .unwrap_err();
+        assert!(err.message().contains("DeviceN Colorants is missing Spot"));
+    }
+
+    #[test]
+    fn adr0087_i3_all_in_the_finishing_output_box_is_rejected() {
+        let profile = fixture_proof_profile();
+        let job = tiff_job(&[b"Finish"]);
+        let resources = format!(
+            "/ColorSpace << /All [/Separation /All /DeviceCMYK {MAGENTA}] /Finish [/Separation /Finish /DeviceCMYK {MAGENTA}] >>",
+        );
+        let pdf = page_pdf(
+            "0 0 4 1] /CropBox [1 0 4 1",
+            &resources,
+            "/All cs 1 scn 0 0 1 1 re f /Finish cs 1 scn 1 0 1 1 re f",
+            &[],
+        );
+        let manifest = platefile(
+            &pdf,
+            r#"{"name":"Finish","role":"varnish","cmyk":[0,65535,0,0],"maxUm":null}"#,
+        );
+        let opts = PdfRipOptions {
+            profile: Some(&profile),
+            ..Default::default()
+        };
+        let err = job
+            .render_pdf(&pdf, Some(manifest.as_bytes()), opts)
+            .unwrap_err();
+        assert!(err.message().contains("Separation All"));
+        let cropped = PdfRipOptions {
+            page_box: crate::pdf::PageBox::Crop,
+            ..opts
+        };
+        let pages = job
+            .render_pdf(&pdf, Some(manifest.as_bytes()), cropped)
+            .unwrap();
+        assert_eq!(output_pixels(&pages[0].plates[4].tiff), &[255, 0, 0]);
+    }
+
+    #[test]
+    fn adr0087_i3_plate_file_rejects_bad_height_and_duplicate_fields() {
+        let pdf = b"test digest";
+        let valid = platefile(
+            pdf,
+            r#"{"name":"Height","role":"height","cmyk":[0,0,0,65535],"maxUm":500}"#,
+        );
+        assert_eq!(
+            PlateFile::parse(valid.as_bytes()).unwrap().plates[b"Height".as_slice()].max_um,
+            Some(500)
+        );
+        assert!(PlateFile::parse(valid.replace("500", "0").as_bytes()).is_err());
+        assert!(
+            PlateFile::parse(
+                valid
+                    .replace(r#""maxUm":500"#, r#""maxUm":500,"maxUm":20"#)
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
+}

@@ -365,6 +365,45 @@ impl Document {
             .get_or_init(|| crate::crypto::sha256(&self.data))
     }
 
+    /// The normal appearance of an annotation (`N` of its `AP`), with the
+    /// number of its object: the stream of `N`, or the one that `AS` names
+    /// in the state dictionary of `N`; none if there is no such stream
+    /// (docs/adr/0076).
+    pub(crate) fn normal_appearance(
+        &self,
+        annotation: &Dict,
+    ) -> Result<Option<(Stream, Option<u32>)>> {
+        let Some(Object::Dict(ap)) = self.get(annotation, "AP")? else {
+            return Ok(None);
+        };
+        let Some(normal) = ap.get(b"N".as_slice()) else {
+            return Ok(None);
+        };
+        let entry = match self.resolve(normal)? {
+            Object::Stream(_) => normal.clone(),
+            Object::Dict(states) => {
+                let state = self.get(annotation, "AS")?;
+                match state
+                    .as_ref()
+                    .and_then(Object::as_name)
+                    .and_then(|name| states.get(name))
+                {
+                    Some(entry) => entry.clone(),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let number = match &entry {
+            Object::Ref(r) => Some(r.num),
+            _ => None,
+        };
+        Ok(match self.resolve(&entry)? {
+            Object::Stream(stream) => Some((stream, number)),
+            _ => None,
+        })
+    }
+
     /// The effective PDF version (major, minor) from the header and catalog.
     pub fn version(&self) -> (u16, u16) {
         self.version
