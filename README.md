@@ -253,6 +253,9 @@ git config core.hooksPath .githooks
 ```
 
 Run the tests with `cargo test`.
+
+The macOS CI test build omits debug information and keeps debug assertions and integer overflow checks.
+See [ADR 0100](docs/adr/0100-reduce-macos-ci-test-build-time.md).
 Documentation-only pull requests use the document checks workflow and start no builds or tests. The [CI time budget](docs/budgets.md) includes time spent waiting for runners.
 
 To test `shem.wasm`, build it with the Rust of `rust-toolchain.toml` and run the tests of Deno:
