@@ -62,7 +62,7 @@ fn adr0101_a1_catalog_output_intent_and_profile() {
         );
         let bytes = pdf(&catalog, original, b"null".to_vec());
         assert_eq!(
-            profile_model(&Document::parse(&bytes).unwrap()),
+            ProfileAudit::new(&Document::parse(&bytes).unwrap()).model(),
             Some(*model)
         );
     }

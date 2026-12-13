@@ -161,11 +161,6 @@ pub(super) fn inspect(doc: &Document, _pages: &[Page]) -> Vec<PdfRuleResult> {
     ]
 }
 
-/// A model for PDF/X-4 color rules, derived only from the Catalog intent.
-pub(super) fn profile_model(doc: &Document) -> Option<[u8; 4]> {
-    ProfileAudit::new(doc).model()
-}
-
 struct Profile {
     reference: Option<Ref>,
     model: [u8; 4],
@@ -312,6 +307,7 @@ impl<'a> ProfileAudit<'a> {
         }
     }
 
+    /// A model for PDF/X-4 color rules, derived only from the Catalog intent.
     pub(super) fn model(&self) -> Option<[u8; 4]> {
         self.output.as_ref().map(|profile| profile.model)
     }
