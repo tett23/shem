@@ -8,11 +8,11 @@
 ## 開発環境
 
 `rust-toolchain.toml` の版の Rust のツールチェーンを使う。リポジトリの中では rustup がその版を選び、`rustup toolchain install` でインストールできる。
-[adr-guard](https://github.com/tett23/adr-guard) の v0.13.1 以降をインストールし、クローンしたら git の hook を有効にする。
+[adr-guard](https://github.com/tett23/adr-guard) の v0.14.0 以降をインストールし、クローンしたら git の hook を有効にする。
 この設定はリポジトリに保存されないため、クローンのたびに実行する。
 
 ```sh
-cargo install --git https://github.com/tett23/adr-guard --tag v0.13.1
+cargo install --git https://github.com/tett23/adr-guard --tag v0.14.0
 git config core.hooksPath .githooks
 ```
 

@@ -8,11 +8,11 @@ CONTRIBUTING.ja.md is a machine translation of it.
 ## Development environment
 
 Use the Rust toolchain of `rust-toolchain.toml`; rustup picks it in the repository, and `rustup toolchain install` installs it.
-Install [adr-guard](https://github.com/tett23/adr-guard) v0.13.1 or later, and enable the git hooks after cloning.
+Install [adr-guard](https://github.com/tett23/adr-guard) v0.14.0 or later, and enable the git hooks after cloning.
 The setting is not stored in the repository, so run it in every clone.
 
 ```sh
-cargo install --git https://github.com/tett23/adr-guard --tag v0.13.1
+cargo install --git https://github.com/tett23/adr-guard --tag v0.14.0
 git config core.hooksPath .githooks
 ```
 
