@@ -341,7 +341,11 @@ impl Renderer<'_> {
                     } else {
                         let entry = colorants.as_ref().and_then(|entries| entries.get(name));
                         let alternate = if let Some(entry) = entry {
-                            match ColorSpace::load(self.doc, entry)? {
+                            match ColorSpace::load_for_proof(
+                                self.doc,
+                                entry,
+                                &mut Default::default(),
+                            )? {
                                 ColorSpace::Separation(tint) if tint.names()[0] == *name => {
                                     SpotAlternate { tint, component: 0 }
                                 }

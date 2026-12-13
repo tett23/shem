@@ -673,6 +673,17 @@ impl<'a> Tags<'a> {
 }
 
 impl Icc {
+    pub(super) fn parse_for_proof(d: &[u8], n: usize) -> Option<Self> {
+        if d.len() > MAX_PROFILE_BYTES
+            || u32_at(d, 0)? as usize != d.len()
+            || !matches!(d.get(8)?, 2 | 4)
+        {
+            return None;
+        }
+        proof::strict_tags(d)?;
+        Self::parse(d, n)
+    }
+
     /// Reads a profile of `n` components; none if it cannot be read
     /// (docs/adr/0066).
     pub fn parse(d: &[u8], n: usize) -> Option<Icc> {

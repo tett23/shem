@@ -274,7 +274,16 @@ impl ColorSpace {
         obj: &Object,
         cache: &mut function::Cache,
     ) -> Result<ColorSpace> {
-        load(doc, obj, cache, Place::Any)
+        load(doc, obj, cache, Place::Any, false)
+    }
+
+    /// Loads a proofing color space without silently replacing ICC profiles.
+    pub(crate) fn load_for_proof(
+        doc: &Document,
+        obj: &Object,
+        cache: &mut function::Cache,
+    ) -> Result<ColorSpace> {
+        load(doc, obj, cache, Place::Any, true)
     }
 
     /// The number of components of a color.
@@ -443,6 +452,7 @@ fn load(
     obj: &Object,
     cache: &mut function::Cache,
     place: Place,
+    proof: bool,
 ) -> Result<ColorSpace> {
     let space = doc.resolve(obj)?;
     let unsupported = |what: &str| {
@@ -472,7 +482,7 @@ fn load(
             let [_, stream] = items else {
                 return Err(malformed("ICCBased"));
             };
-            icc_based(doc, stream, cache)
+            icc_based(doc, stream, cache, proof)
         }
         b"CalGray" | b"CalRGB" | b"Lab" => {
             let [_, params] = items else {
@@ -484,9 +494,9 @@ fn load(
             let [_, base, hival, lookup] = items else {
                 return Err(malformed("Indexed"));
             };
-            indexed(doc, base, hival, lookup, cache)
+            indexed(doc, base, hival, lookup, cache, proof)
         }
-        b"Separation" | b"DeviceN" if place != Place::Alternate => tint(doc, items, cache),
+        b"Separation" | b"DeviceN" if place != Place::Alternate => tint(doc, items, cache, proof),
         _ => Err(unsupported(&family_name)),
     }
 }
@@ -494,7 +504,12 @@ fn load(
 /// Reads `[/ICCBased stream]`: the profile of the stream, read once for
 /// each reference, or its `Alternate`, or the device space of its `N` when
 /// the profile cannot be read (docs/adr/0066).
-fn icc_based(doc: &Document, stream: &Object, cache: &mut function::Cache) -> Result<ColorSpace> {
+fn icc_based(
+    doc: &Document,
+    stream: &Object,
+    cache: &mut function::Cache,
+    proof: bool,
+) -> Result<ColorSpace> {
     let stream_object = match doc.resolve(stream)? {
         Object::Stream(s) => s,
         _ => return Err(malformed("ICCBased")),
@@ -507,6 +522,12 @@ fn icc_based(doc: &Document, stream: &Object, cache: &mut function::Cache) -> Re
         .as_int()
         .and_then(Device::of_icc)
         .ok_or_else(|| Error::new(format!("unsupported ICCBased with N {}", n.describe())))?;
+    if proof {
+        let bytes = doc.stream_data_with_limit(&stream_object, MAX_PROFILE_BYTES)?;
+        return Icc::parse_for_proof(&bytes, device.components())
+            .map(|profile| ColorSpace::Icc(Arc::new(profile)))
+            .ok_or_else(|| Error::new("the ICCBased profile cannot be used for proofing"));
+    }
     let number = match stream {
         Object::Ref(r) => Some(r.num),
         _ => None,
@@ -523,7 +544,7 @@ fn icc_based(doc: &Document, stream: &Object, cache: &mut function::Cache) -> Re
         .get(dict, "Alternate")
         .ok()
         .flatten()
-        .and_then(|a| load(doc, &a, cache, Place::Alternate).ok())
+        .and_then(|a| load(doc, &a, cache, Place::Alternate, false).ok())
         .filter(|a| a.components() == device.components());
     Ok(alternate.unwrap_or(ColorSpace::Device(device)))
 }
@@ -534,8 +555,9 @@ fn indexed(
     hival: &Object,
     lookup: &Object,
     cache: &mut function::Cache,
+    proof: bool,
 ) -> Result<ColorSpace> {
-    let base = load(doc, base, cache, Place::Base)?;
+    let base = load(doc, base, cache, Place::Base, proof)?;
     let hival = doc
         .resolve(hival)?
         .as_int()
@@ -581,7 +603,12 @@ fn indexed(
 
 /// Reads `[/Separation name alternate tintTransform]` or
 /// `[/DeviceN names alternate tintTransform attributes?]`.
-fn tint(doc: &Document, items: &[Object], cache: &mut function::Cache) -> Result<ColorSpace> {
+fn tint(
+    doc: &Document,
+    items: &[Object],
+    cache: &mut function::Cache,
+    proof: bool,
+) -> Result<ColorSpace> {
     let device_n = items[0].as_name() == Some(b"DeviceN");
     let family = if device_n { "DeviceN" } else { "Separation" };
     let (names, alternate, function, attributes) = match items {
@@ -622,7 +649,7 @@ fn tint(doc: &Document, items: &[Object], cache: &mut function::Cache) -> Result
     } else {
         Colorants::Named
     };
-    let alternate = load(doc, alternate, cache, Place::Alternate)?;
+    let alternate = load(doc, alternate, cache, Place::Alternate, proof)?;
     let function = Function::load_cached(doc, function, cache)?;
     if function.inputs() != names.len() {
         return Err(Error::new(format!(

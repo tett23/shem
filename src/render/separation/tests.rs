@@ -189,3 +189,26 @@ fn adr0086_i2_i3_hidden_spots_leave_the_planes_and_the_paper_alone() {
     assert_eq!(page.planar().planes[4].samples, [65535, 0]);
     assert_eq!(page.planar().planes[5].samples, [65535, 0]);
 }
+
+#[test]
+fn adr0086_i6_an_unreadable_input_profile_is_not_substituted_in_a_proof() {
+    let bytes = page_pdf(
+        "0 0 2 1",
+        "/ColorSpace << /Input [/ICCBased 5 0 R] >>",
+        "/Input cs .3 .4 .5 sc 0 0 2 1 re f",
+        &["<< /N 3 /Alternate /DeviceRGB /Length 4 >>\nstream\nthis\nendstream"],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    assert!(session.render(0).is_ok());
+    let error = session
+        .render_proof_page(0, Some(&fixture_proof_profile()))
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .message()
+            .contains("ICCBased profile cannot be used for proofing"),
+        "{error}"
+    );
+}

@@ -260,7 +260,7 @@ impl ProofLut {
     }
 }
 
-fn strict_tags(d: &[u8]) -> Option<Tags<'_>> {
+pub(super) fn strict_tags(d: &[u8]) -> Option<Tags<'_>> {
     let count = u32_at(d, 128)? as usize;
     let table = span(d, 132, count, 12)?;
     let table_end = 132 + table.len();

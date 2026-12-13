@@ -2145,10 +2145,11 @@ impl Renderer<'_> {
     /// default color spaces read once (docs/adr/0065).
     fn resolved_color_spaces(&mut self, reference: Ref) -> &Result<ResolvedColorSpaces> {
         let (doc, resources, functions) = (self.doc, &self.resources, &mut self.functions);
+        let proof = self.separation.is_some();
         self.color_spaces.entry(reference).or_insert_with(|| {
             count_color_space_resolution();
             let dict = doc.get_dict(resources, "ColorSpace")?;
-            let mut device = |device| with_default(doc, dict.as_ref(), device, functions);
+            let mut device = |device| with_default(doc, dict.as_ref(), device, functions, proof);
             let (gray, rgb, cmyk) = (
                 device(Device::Gray),
                 device(Device::Rgb),
@@ -2202,6 +2203,9 @@ impl Renderer<'_> {
                     _ => Err(Error::new("malformed Pattern color space")),
                 }
             }
+            _ if self.separation.is_some() => {
+                ColorSpace::load_for_proof(self.doc, &space, &mut self.functions).map(Space::Color)
+            }
             _ => ColorSpace::load_cached(self.doc, &space, &mut self.functions).map(Space::Color),
         }
     }
@@ -2211,8 +2215,9 @@ impl Renderer<'_> {
     /// (docs/adr/0065).
     fn device_color_space(&mut self, device: Device) -> Result<ColorSpace> {
         let (doc, functions) = (self.doc, &mut self.functions);
+        let proof = self.separation.is_some();
         match self.resources.get(b"ColorSpace".as_slice()) {
-            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions),
+            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions, proof),
             Some(Object::Ref(reference)) => {
                 let reference = *reference;
                 match self.resolved_color_spaces(reference) {
@@ -2222,7 +2227,13 @@ impl Renderer<'_> {
             }
             Some(_) => {
                 let spaces = self.doc.get_dict(&self.resources, "ColorSpace")?;
-                with_default(self.doc, spaces.as_ref(), device, &mut self.functions)
+                with_default(
+                    self.doc,
+                    spaces.as_ref(),
+                    device,
+                    &mut self.functions,
+                    proof,
+                )
             }
             None => Ok(ColorSpace::Device(device)),
         }
@@ -2769,12 +2780,17 @@ fn with_default(
     spaces: Option<&Dict>,
     device: Device,
     functions: &mut crate::function::Cache,
+    proof: bool,
 ) -> Result<ColorSpace> {
     let default = device.default_name();
     let Some(value) = spaces.map(|s| doc.get(s, default)).transpose()?.flatten() else {
         return Ok(ColorSpace::Device(device));
     };
-    let space = ColorSpace::load_cached(doc, &value, functions)?;
+    let space = if proof {
+        ColorSpace::load_for_proof(doc, &value, functions)?
+    } else {
+        ColorSpace::load_cached(doc, &value, functions)?
+    };
     if space.components() != device.components() {
         return Err(Error::new(format!(
             "{default} of {} components",
