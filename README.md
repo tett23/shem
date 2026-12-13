@@ -46,6 +46,7 @@ Fonts that a PDF does not embed are drawn with bundled substitutes: Liberation S
 Type3 fonts draw each glyph with its content-stream procedure from `CharProcs`, under the font's `FontMatrix`; glyphs that start with `d1` are painted in the current text color.
 
 Optional content (layers) follows the document's default configuration. Hidden marked-content sections, Form XObjects, and images are not painted, but their content is still checked.
+When the effective PDF version is 1.6 or 1.7, marked-content sections may overlap graphics-state save and restore sections.
 
 The plan is in [docs/roadmap.md](docs/roadmap.md).
 
