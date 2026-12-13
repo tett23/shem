@@ -1,0 +1,58 @@
+name: ADR 0100 macOS test profile measurement
+on:
+  push:
+    branches: [experiment/0100-macos-timing]
+permissions:
+  contents: read
+jobs:
+  cold:
+    name: cold ${{ matrix.repeat }} debug ${{ matrix.debug }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy: &matrix
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3]
+        debug: ['2', '0']
+    env:
+      TIMING_PHASE: seed
+      TIMING_SOURCE: f302fe934229737481f63585d5dacdbe6ba00cd8
+    steps: &benchmark
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TIMING_SOURCE }}
+          persist-credentials: false
+      - name: Record runner and install Rust
+        run: |
+          git rev-parse HEAD
+          sw_vers
+          uname -m
+          printf 'ImageOS=%s ImageVersion=%s\n' "$ImageOS" "$ImageVersion"
+          rustup toolchain install
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: adr0100-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repeat }}-${{ matrix.debug }}-${{ env.TIMING_PHASE }}
+          restore-keys: |
+            adr0100-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repeat }}-${{ matrix.debug }}-
+      - run: sh scripts/ci/check-no-float.sh
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Run Rust tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: ${{ matrix.debug }}
+        run: cargo test --locked
+  warm:
+    name: warm ${{ matrix.repeat }} debug ${{ matrix.debug }}
+    needs: cold
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy: *matrix
+    env:
+      TIMING_PHASE: measure
+      TIMING_SOURCE: a9b37bea55f544c9e5b1f895e5f9385ae1917bbb
+    steps: *benchmark
