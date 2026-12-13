@@ -277,7 +277,25 @@ fn adr0094_i2_required_needs_a_record_and_the_original_receipt() {
         dnp: true,
         ..delivery()
     };
-    assert!(evaluate(&missing_dnp_roles, &[receipt()], &b, &BTreeMap::new()).is_err());
+    let matching_receipt = BTreeMap::from([(
+        "receipt",
+        EvidenceFiles {
+            json: accepted.as_bytes(),
+            receipt: Some(RECEIPT),
+        },
+    )]);
+    assert!(
+        evaluate(&review, &[receipt()], &b, &matching_receipt)
+            .unwrap()
+            .verified
+    );
+    let error = evaluate(&missing_dnp_roles, &[receipt()], &b, &matching_receipt)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.message(),
+        "missing required DNP names and count check"
+    );
     let unsupported = Check {
         id: "screen".into(),
         expected: Expected::Unsupported,

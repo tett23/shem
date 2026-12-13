@@ -170,6 +170,15 @@ Rust の `shem::rip_input::tiff` は非圧縮の版 TIFF を読み、復号し�
 Rust の `shem::delivery_evidence` は、渡された実機記録と受領書を案件の検査計画や入力と照合する。
 報告には案件、証跡と必須検査の結果を記す。
 
+`shem rip-check` は対応する製版ジョブを再計算し、既存の版 TIFF を読み取り専用で検査する。
+
+```sh
+shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates > report.json
+```
+
+JSON 報告には入力のハッシュと検査ごとの判定を記す。
+不一致、未対応、未確認の検査があれば終了コードは 1 になる。
+
 ### 製版 TIFF の出力
 
 ```sh

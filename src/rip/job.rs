@@ -75,27 +75,7 @@ fn output(value: &Value) -> Result<Output> {
         Some("screen") => {
             let value = json::fields(value, &["kind", "cell"])
                 .ok_or_else(|| invalid("screen output requires a cell"))?;
-            let cell = json::fields(&value["cell"], &["p", "q", "m", "dx", "dy"])
-                .ok_or_else(|| invalid("screen cell requires p, q, m, dx and dy"))?;
-            Ok(Output::Screen(Screen {
-                p: cell["p"]
-                    .integer::<u32>()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| invalid("p must be positive"))?,
-                q: cell["q"]
-                    .integer()
-                    .ok_or_else(|| invalid("q must be a signed integer"))?,
-                m: cell["m"]
-                    .integer::<u32>()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| invalid("m must be positive"))?,
-                dx: cell["dx"]
-                    .integer()
-                    .ok_or_else(|| invalid("dx must be a signed integer"))?,
-                dy: cell["dy"]
-                    .integer()
-                    .ok_or_else(|| invalid("dy must be a signed integer"))?,
-            }))
+            Ok(Output::Screen(screen_cell(&value["cell"])?))
         }
         Some("gray") => {
             let value = json::fields(value, &["kind", "bits"])
@@ -109,6 +89,30 @@ fn output(value: &Value) -> Result<Output> {
         }
         _ => Err(invalid("plate output kind must be screen or gray")),
     }
+}
+
+pub(crate) fn screen_cell(value: &Value) -> Result<Screen> {
+    let cell = json::fields(value, &["p", "q", "m", "dx", "dy"])
+        .ok_or_else(|| invalid("screen cell requires p, q, m, dx and dy"))?;
+    Ok(Screen {
+        p: cell["p"]
+            .integer::<u32>()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| invalid("p must be positive"))?,
+        q: cell["q"]
+            .integer()
+            .ok_or_else(|| invalid("q must be a signed integer"))?,
+        m: cell["m"]
+            .integer::<u32>()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| invalid("m must be positive"))?,
+        dx: cell["dx"]
+            .integer()
+            .ok_or_else(|| invalid("dx must be a signed integer"))?,
+        dy: cell["dy"]
+            .integer()
+            .ok_or_else(|| invalid("dy must be a signed integer"))?,
+    })
 }
 
 fn delivery(value: &Value) -> Result<Delivery> {

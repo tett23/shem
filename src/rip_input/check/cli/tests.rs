@@ -1,0 +1,485 @@
+//! Real production fixture using a synthetic profile and fixed expectations.
+
+use super::*;
+
+fn fixture_pdf() -> Vec<u8> {
+    fixture_pdf_with_operators("1 0 0 0 k 0 0 1 1 re f")
+}
+
+fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
+    let profile = crate::color::fixture_proof_profile();
+    let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
+    stream.extend(profile);
+    stream.extend_from_slice(b"\nendstream");
+    let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
+    crate::pdf::tests::build_pdf_bytes(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
+                .to_vec(),
+            contents.into_bytes(),
+            b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 6 0 R >>".to_vec(),
+            stream,
+        ],
+        "",
+    )
+}
+
+fn fixture_job() -> String {
+    let names = ["C", "M", "Y", "K"];
+    let outputs = names
+        .map(|name| format!(r#""{name}":{{"kind":"gray","bits":8}}"#))
+        .join(",");
+    let limits = names.map(|name| format!(r#""{name}":{{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[8]}}"#)).join(",");
+    format!(r#"{{"dpi":72,"box":"media","plates":{{{outputs}}},"delivery":{{{limits}}}}}"#)
+}
+
+#[test]
+fn adr0092_i3_bit_command_recalculates_planes_and_detects_a_changed_tiff() {
+    let root = std::env::temp_dir().join(format!("shem-rip-check-{}", std::process::id()));
+    let output = root.join("output");
+    std::fs::create_dir_all(&output).unwrap();
+    let pdf = fixture_pdf();
+    let manifest = format!(
+        r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
+        hex(&digest(&pdf))
+    );
+    let job = fixture_job();
+    let plan = br#"{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "checks":[
+            {"id":"ink","kind":"tint16","stage":"contone","point":{"page":1,"plate":"C","x":0,"y":0},"expected":65535},
+            {"id":"sample","kind":"sample","stage":"tiff","point":{"page":1,"plate":"C","x":0,"y":0},"expected":255}
+        ]}"#;
+    let pdf_file = root.join("input.pdf");
+    let plates_file = root.join("plates.json");
+    let job_file = root.join("job.json");
+    let plan_file = root.join("plan.json");
+    std::fs::write(&pdf_file, &pdf).unwrap();
+    std::fs::write(&plates_file, &manifest).unwrap();
+    std::fs::write(&job_file, &job).unwrap();
+    std::fs::write(&plan_file, plan).unwrap();
+    let spec = Job::parse(job.as_bytes()).unwrap();
+    let generated = spec
+        .tiff
+        .render_pdf(&pdf, Some(manifest.as_bytes()), PdfRipOptions::default())
+        .unwrap();
+    for plate in &generated[0].plates {
+        let path = output.join(&plate.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &plate.tiff).unwrap();
+    }
+    let args = Args {
+        pdf: pdf_file.to_str().unwrap(),
+        plates: plates_file.to_str().unwrap(),
+        job: job_file.to_str().unwrap(),
+        plan: plan_file.to_str().unwrap(),
+        output: output.to_str().unwrap(),
+    };
+    let mut out = Vec::new();
+    assert_eq!(execute(&args, &mut out).unwrap(), 0);
+    let report = json::parse(&out).unwrap();
+    assert!(
+        report.object().unwrap()["inputs"]
+            .object()
+            .unwrap()
+            .contains_key("profile")
+    );
+    assert!(
+        std::str::from_utf8(&out)
+            .unwrap()
+            .contains(r#""id":"ink","stage":"contone""#)
+    );
+    assert!(
+        !std::str::from_utf8(&out)
+            .unwrap()
+            .contains(root.to_str().unwrap())
+    );
+
+    let changed = output.join("1/43.tiff");
+    let mut bytes = std::fs::read(&changed).unwrap();
+    let count = usize::from(u16::from_le_bytes(bytes[8..10].try_into().unwrap()));
+    let offset = bytes[10..10 + 12 * count]
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .find_map(|tag| {
+            (u16::from_le_bytes(tag[..2].try_into().unwrap()) == 273)
+                .then(|| u32::from_le_bytes(tag[8..12].try_into().unwrap()) as usize)
+        })
+        .unwrap();
+    bytes[offset] = 254;
+    std::fs::write(changed, bytes).unwrap();
+    out.clear();
+    assert_eq!(execute(&args, &mut out).unwrap(), 1);
+    let report = std::str::from_utf8(&out).unwrap();
+    assert!(report.contains(
+        r#""expected":255,"actual":254,"count":1,"reason":"decoded TIFF samples differ""#
+    ));
+    assert!(report.contains(r#""status":"mismatch""#));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn adr0093_a1_report_checks_the_job_screen_ruling_and_phase() {
+    let plan = Plan::read(
+        br#"{
+        "version":1,"mode":"pdf","plates":["C"],"tacPercent":300,
+        "offset":{
+            "stock":"coated","paper":"test sheet","press":"sheet","inkSet":"test ink",
+            "order":["C"],"screens":{"C":{
+                "cell":{"p":2,"q":0,"m":1,"dx":0,"dy":0},
+                "minLpi":[300,1],"maxLpi":[310,1]
+            }},"measurements":{}
+        },
+        "checks":[{"id":"structure","kind":"tag","stage":"tiff","expected":"accepted"}]
+    }"#,
+    )
+    .unwrap();
+    let targets = offset_screens(&plan).unwrap();
+    let mut job = Job::parse(br#"{
+        "dpi":600,"box":"media","plates":{"C":{"kind":"screen","cell":{"p":2,"q":0,"m":1,"dx":0,"dy":0}}},
+        "delivery":{"C":{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[1]}}
+    }"#).unwrap();
+    let mut report = assemble(&plan, BTreeMap::new(), &[]).unwrap();
+    add_screens(&mut report, &job, &targets, false).unwrap();
+    assert_eq!(report.findings.len(), 1);
+    add_screens(&mut report, &job, &targets, true).unwrap();
+    assert_eq!(report.findings.last().unwrap().status, Status::Pass);
+    assert!(report.to_json().contains(r#""screens":{"C":"pass"}"#));
+    let Output::Screen(screen) = job.tiff.plates.get_mut(b"C".as_slice()).unwrap() else {
+        unreachable!();
+    };
+    screen.dx = 1;
+    add_screens(&mut report, &job, &targets, true).unwrap();
+    assert_eq!(report.findings.last().unwrap().status, Status::Mismatch);
+    assert!(report.to_json().contains(r#""screens":{"C":"mismatch"}"#));
+}
+
+struct EvidenceFixture {
+    root: std::path::PathBuf,
+    pdf: Vec<u8>,
+    manifest: String,
+    job: String,
+    files: Vec<PlateTiff>,
+}
+
+impl EvidenceFixture {
+    fn new(name: &str) -> Self {
+        Self::with_pdf(name, fixture_pdf())
+    }
+
+    fn with_pdf(name: &str, pdf: Vec<u8>) -> Self {
+        let root = std::env::temp_dir().join(format!("shem-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("evidence")).unwrap();
+        let manifest = format!(
+            r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
+            hex(&digest(&pdf))
+        );
+        let job = fixture_job();
+        let spec = Job::parse(job.as_bytes()).unwrap();
+        let files = spec
+            .tiff
+            .render_pdf(&pdf, Some(manifest.as_bytes()), PdfRipOptions::default())
+            .unwrap()
+            .pop()
+            .unwrap()
+            .plates;
+        for plate in &files {
+            let path = root.join("output").join(&plate.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &plate.tiff).unwrap();
+        }
+        for (name, bytes) in [
+            ("input.pdf", pdf.as_slice()),
+            ("plates.json", manifest.as_bytes()),
+            ("job.json", job.as_bytes()),
+        ] {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        Self {
+            root,
+            pdf,
+            manifest,
+            job,
+            files,
+        }
+    }
+
+    fn run(&self, plan: &str) -> (i32, Json) {
+        let (code, out, err) = self.run_raw(plan);
+        assert!(err.is_empty(), "{err}");
+        (code, json::parse(&out).unwrap())
+    }
+
+    fn run_raw(&self, plan: &str) -> (i32, Vec<u8>, String) {
+        std::fs::write(self.root.join("plan.json"), plan).unwrap();
+        let path = |file| self.root.join(file).into_os_string().into_string().unwrap();
+        let args = [
+            path("input.pdf"),
+            "--plates".into(),
+            path("plates.json"),
+            "--job".into(),
+            path("job.json"),
+            "--plan".into(),
+            path("plan.json"),
+            "--output".into(),
+            path("output"),
+        ];
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = super::run(&args, &mut out, &mut err);
+        (code, out, String::from_utf8(err).unwrap())
+    }
+
+    fn record(&self, plan: &str, id: &str, extra_fields: &str) -> String {
+        let mut files: Vec<_> = self.files.iter().collect();
+        files.sort_by_key(|a| &a.path);
+        let files = files
+            .into_iter()
+            .map(|file| {
+                let (page, name) = file.path.split_once('/').unwrap();
+                let name = name.strip_suffix(".tiff").unwrap();
+                format!(
+                    r#"{{"page":{page},"plateHex":"{name}","sha256":"{}"}}"#,
+                    hex(&digest(&file.tiff))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"checkId":"{id}","plan":"{}","job":"{}","pdf":"{}","plates":"{}","profile":"{}","files":[{files}],{extra_fields}}}"#,
+            hex(&digest(plan.as_bytes())),
+            hex(&digest(self.job.as_bytes())),
+            hex(&digest(&self.pdf)),
+            hex(&digest(self.manifest.as_bytes())),
+            hex(&digest(&crate::color::fixture_proof_profile())),
+        )
+    }
+}
+
+impl Drop for EvidenceFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn finding<'a>(report: &'a Json, id: &str) -> &'a json::Object {
+    report.object().unwrap()["findings"]
+        .array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::object)
+        .find(|item| item["id"].text() == Some(id))
+        .unwrap()
+}
+
+#[test]
+fn adr0094_i1_i2_cli_requires_a_matching_receipt_and_case() {
+    let fixture = EvidenceFixture::new("rip-receipt");
+    let fixed = hex(&digest(b"approved material"));
+    let plan = format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "delivery":{{"caseId":"case-a","revision":"rev-1","instruction":"{fixed}","ripSettings":"{fixed}","reference":"{fixed}",
+            "required":["approval"],"exclusions":[]}},
+        "checks":[{{"id":"approval","kind":"visual","stage":"press","expected":"accepted"}}]
+    }}"#
+    );
+    let receipt = b"synthetic acceptance receipt";
+    let fields = format!(
+        r#""caseId":"case-a","receipt":"{}","decision":"accepted","judge":"synthetic reviewer""#,
+        hex(&digest(receipt))
+    );
+    let json_file = fixture.root.join("evidence/approval.json");
+    let receipt_file = fixture.root.join("evidence/approval.receipt");
+    std::fs::write(&json_file, fixture.record(&plan, "approval", &fields)).unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    assert_eq!(
+        finding(&report, "approval")["status"].text(),
+        Some("unverified")
+    );
+    std::fs::write(receipt_file, receipt).unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 0);
+    assert_eq!(finding(&report, "approval")["status"].text(), Some("pass"));
+    let inputs = report.object().unwrap()["inputs"].object().unwrap();
+    assert!(inputs.contains_key("evidence/approval.receipt"));
+    // An attempted DNP designation must not silently select the generic review.
+    let designated = plan.replace(
+        r#""delivery":{"caseId""#,
+        r#""delivery":{"dnp":true,"caseId""#,
+    );
+    assert_ne!(plan, designated);
+    std::fs::write(&json_file, fixture.record(&designated, "approval", &fields)).unwrap();
+    let (code, out, err) = fixture.run_raw(&designated);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert!(err.contains("unknown delivery field dnp"));
+
+    std::fs::write(
+        json_file,
+        fixture.record(&plan, "approval", &fields.replace("case-a", "case-b")),
+    )
+    .unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    let approval = finding(&report, "approval");
+    assert_eq!(approval["status"].text(), Some("unverified"));
+    assert!(approval["reason"].text().unwrap().contains("caseId"));
+}
+
+#[test]
+fn adr0093_i4_cli_checks_bound_measurements_with_matching_basis() {
+    let fixture = EvidenceFixture::new("rip-measurement");
+    let reference = hex(&digest(b"measurement reference"));
+    let basis = format!(
+        r#"{{"reference":"{reference}","patch":"solid","paper":"fixture sheet","mode":"M1",
+        "light":"D50","observer":"2deg","geometry":"45:0","polarizer":false,"backing":"white"}}"#
+    );
+    let target = format!(
+        r#"{{"basis":{basis},"aim":{{"l":[50,1],"a":[0,1],"b":[0,1]}},"tolerance":[1,1]}}"#
+    );
+    let plan = format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "offset":{{"stock":"coated","paper":"fixture sheet","press":"sheet","inkSet":"fixture ink","order":["C","M","Y","K"],
+            "screens":{{}},"measurements":{{"lab":{target}}}}},
+        "checks":[{{"id":"lab","kind":"measure","stage":"press","expected":{target}}}]
+    }}"#
+    );
+    let path = fixture.root.join("evidence/lab.json");
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    assert_eq!(finding(&report, "lab")["status"].text(), Some("unverified"));
+    let another_reference = hex(&digest(b"different measurement reference"));
+    for (actual, observed_basis, decision, result, code, reason) in [
+        (51, basis.clone(), "", "pass", 0, None),
+        (
+            52,
+            basis.clone(),
+            "",
+            "mismatch",
+            1,
+            Some("outside tolerance"),
+        ),
+        (
+            51,
+            basis.replace("white", "black"),
+            "",
+            "unverified",
+            1,
+            Some("Backing"),
+        ),
+        (
+            51,
+            basis.replace(&reference, &another_reference),
+            "",
+            "unverified",
+            1,
+            Some("Reference"),
+        ),
+        (
+            51,
+            basis.clone(),
+            r#","decision":"rejected""#,
+            "mismatch",
+            1,
+            Some("rejected"),
+        ),
+    ] {
+        let fields = format!(
+            r#""basis":{observed_basis},"measured":{{"l":[{actual},1],"a":[0,1],"b":[0,1]}}{decision}"#
+        );
+        std::fs::write(&path, fixture.record(&plan, "lab", &fields)).unwrap();
+        let (status, report) = fixture.run(&plan);
+        assert_eq!(status, code);
+        let lab = finding(&report, "lab");
+        assert_eq!(lab["status"].text(), Some(result));
+        if let Some(reason) = reason {
+            assert!(lab["reason"].text().unwrap().contains(reason));
+        }
+        let offset = report.object().unwrap()["offsetResult"].object().unwrap();
+        assert_eq!(
+            offset["measurements"].object().unwrap()["lab"].text(),
+            Some(result)
+        );
+    }
+}
+
+#[test]
+fn adr0093_a1_cli_reproduces_changed_order_limit_for_the_same_plates() {
+    let fixture = EvidenceFixture::with_pdf(
+        "rip-customer-tac",
+        fixture_pdf_with_operators("1 1 1 .4 k 0 0 1 1 re f"),
+    );
+    let plan = |limit| {
+        format!(
+            r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":{limit},
+        "offset":{{"stock":"coated","paper":"fixture sheet","press":"sheet","inkSet":"fixture ink","order":["C","M","Y","K"],
+            "screens":{{}},"measurements":{{}}}},
+        "checks":[{{"id":"black","kind":"tint16","stage":"contone","point":{{"page":1,"plate":"K","x":0,"y":0}},"expected":26214}}]
+    }}"#
+        )
+    };
+    let (lower_code, lower_report) = fixture.run(&plan(320));
+    let (higher_code, higher_report) = fixture.run(&plan(350));
+    assert_eq!((lower_code, higher_code), (1, 0));
+    fn ink(report: &Json) -> &json::Object {
+        report.object().unwrap()["offsetResult"].object().unwrap()["ink"]
+            .object()
+            .unwrap()
+    }
+    let lower = ink(&lower_report);
+    let higher = ink(&higher_report);
+    assert_eq!(lower["maxSum"].integer::<u32>(), Some(222819));
+    assert_eq!(lower["maxSum"], higher["maxSum"]);
+    assert_eq!(lower["advisory"], higher["advisory"]);
+    assert_eq!(lower["process"], higher["process"]);
+    assert_eq!(
+        lower["advisory"].object().unwrap()["count"].integer::<u32>(),
+        Some(1)
+    );
+    assert_eq!(
+        lower["process"].object().unwrap()["count"].integer::<u32>(),
+        Some(0)
+    );
+    assert_eq!(
+        lower["customer"].object().unwrap()["count"].integer::<u32>(),
+        Some(1)
+    );
+    assert_eq!(
+        higher["customer"].object().unwrap()["count"].integer::<u32>(),
+        Some(0)
+    );
+    let first = lower["customer"].object().unwrap()["first"]
+        .object()
+        .unwrap();
+    for (key, value) in [("page", 1), ("x", 0), ("y", 0)] {
+        assert_eq!(first[key].integer::<u32>(), Some(value));
+    }
+    let lower_finding = finding(&lower_report, "contone-tac");
+    let higher_finding = finding(&higher_report, "contone-tac");
+    assert_eq!(
+        lower_finding["reason"].text(),
+        Some("customer TAC exceeds 320%")
+    );
+    assert_eq!(lower_finding["status"].text(), Some("mismatch"));
+    assert_eq!(higher_finding["status"].text(), Some("pass"));
+    let hashes = |report: &Json| {
+        report.object().unwrap()["inputs"]
+            .object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with("output/"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(hashes(&lower_report), hashes(&higher_report));
+    assert_eq!(hashes(&lower_report).len(), 4);
+
+    let designated = plan(350).replace(r#""offset":{"stock""#, r#""offset":{"dnp":true,"stock""#);
+    let (code, out, err) = fixture.run_raw(&designated);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert!(err.contains("unknown offset field dnp"));
+}

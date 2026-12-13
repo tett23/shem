@@ -3123,13 +3123,16 @@ impl<'a> Session<'a> {
         profile: Option<&[u8]>,
         spots: &BTreeMap<Vec<u8>, Arc<crate::color::Tint>>,
         has_finishes: bool,
-    ) -> Result<(Planar, PageGeometry)> {
+    ) -> Result<(Planar, PageGeometry, crate::rip_input::Digest)> {
         let production = separation::RipPolicy {
             spots,
             has_finishes,
         };
         self.render_proof_page_with(page, profile, Some(production))
-            .map(|(proof, geometry)| (proof.into_planar(), geometry))
+            .map(|(proof, geometry)| {
+                let profile = proof.profile_sha256();
+                (proof.into_planar(), geometry, profile)
+            })
     }
 
     fn render_proof_page_with(

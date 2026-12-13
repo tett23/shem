@@ -165,6 +165,14 @@ The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and com
 
 The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
 
+Use `shem rip-check` to recalculate a supported production job and inspect its existing plate TIFFs without editing them.
+
+```sh
+shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates > report.json
+```
+
+The JSON report records the input digests and each check's status. Exit status 1 includes mismatches, unsupported checks, and unverified checks.
+
 ### Produce plate TIFFs
 
 ```sh

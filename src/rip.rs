@@ -12,6 +12,7 @@ mod screen;
 mod tiff;
 
 pub use job::Job;
+pub(crate) use job::screen_cell;
 pub use pdf::{PdfRipOptions, RipMode};
 pub use plates::{PlateFile, PlateInstruction, PlateRole};
 pub use screen::{Screen, ScreenCell};

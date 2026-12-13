@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use crate::error::{Error, Result};
 use crate::pdf::{Document, PageBox};
-use crate::render::Session;
+use crate::render::{PageGeometry, Planar, Session};
 use crate::rip_input::{digest, pdfx4};
 
 use super::{PageTiffs, PdfX4Screening, Plane, PlateFile, PlateRole, TiffJob, Tile};
@@ -30,6 +30,16 @@ impl TiffJob {
         pdf: &[u8],
         plates_json: Option<&[u8]>,
         options: PdfRipOptions<'_>,
+    ) -> Result<Vec<PageTiffs>> {
+        self.render_pdf_with(pdf, plates_json, options, |_, _, _| Ok(()))
+    }
+
+    pub(crate) fn render_pdf_with(
+        &self,
+        pdf: &[u8],
+        plates_json: Option<&[u8]>,
+        options: PdfRipOptions<'_>,
+        mut observe: impl FnMut(&Planar, &PageGeometry, crate::rip_input::Digest) -> Result<()>,
     ) -> Result<Vec<PageTiffs>> {
         let plates = plates_json.map(PlateFile::parse).transpose()?;
         if plates
@@ -83,8 +93,9 @@ impl TiffJob {
         let session = Session::from_pages(&doc, &pages, self.dpi);
         (0..session.page_count())
             .map(|page| {
-                let (planar, geometry) =
+                let (planar, geometry, profile) =
                     session.render_rip_page(page, options.profile, &input.spots, has_finishes)?;
+                observe(&planar, &geometry, profile)?;
                 let width = u32::try_from(geometry.width).map_err(|_| Error::overflow())?;
                 let height = u32::try_from(geometry.height).map_err(|_| Error::overflow())?;
                 let tiles: Vec<_> = planar
