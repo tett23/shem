@@ -299,6 +299,11 @@ pub(super) fn check_page_group(doc: &Document, page: &Dict) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn catalog_output_profile(doc: &Document) -> Result<Vec<u8>> {
+    selected_profile(&doc.catalog()?, doc)?
+        .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))
+}
+
 pub(super) fn profile(
     doc: &Document,
     page: &Dict,
@@ -309,8 +314,7 @@ pub(super) fn profile(
     }
     let chosen = match selected_profile(page, doc)? {
         Some(profile) => profile,
-        None => selected_profile(&doc.catalog()?, doc)?
-            .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))?,
+        None => catalog_output_profile(doc)?,
     };
     ProofProfile::parse(&chosen)
 }
