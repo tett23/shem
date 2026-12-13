@@ -413,6 +413,9 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 | `shem_free` | `ptr` | なし | `shem_alloc` の場所を解放する |
 | `shem_open` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 入力の最初の `len` バイトを PDF として読み、ページの木と内容を読む |
 | `shem_open_with_password` | `ptr`、`len`、`dpi`、`password_ptr`、`password_len` | `shem_open` と同じ | `password_ptr` の入力の最初の `password_len` バイトを UTF-8 のパスワードとして、暗号化した PDF を開く。`shem_open` は空のパスワードと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)） |
+| `shem_open_book` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 製本用の仕上がり範囲で開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)） |
+| `shem_book_page_geometry` | `doc`、`page` | 成功なら 1、失敗なら 0 | 製本用に開いた文書の0始まりのページの座標情報を用意する |
+| `shem_book_geometry_ptr`、`shem_book_geometry_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 最後に用意した製本用の座標情報を返す |
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
@@ -441,6 +444,26 @@ K ごとに分かれたテクスチャから、一つの区間を描くたびに
 操作を確定すると、同じ世代を Rust が元の ICC の格子で評価し、確定した RGBA を無補間で描画バッファに送る。
 描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
 PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
+
+### ブラウザの製本プレビュー
+
+[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。
+`shem_open_book` で開いたハンドルの通常描画とソフトプルーフは、ネイティブの `trim` と同じ矩形を使う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+`shem_book_page_geometry(doc, page)` は0始まりのページ番号で座標情報を準備し、成功時に1を返す。
+`shem_book_geometry_ptr(doc)` と `shem_book_geometry_len(doc)` はその JSON を指す。
+座標情報は [ADR 0088](adr/0088-page-coordinate-map.md) の実描画行列と採用したボックス名を含む。Wasm 上では矩形と `UserUnit` の値も行列と同じ Q32.32 の十進整数文字列とする。
+
+[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。
+本文の葉数はページ数を2で割って切り上げ、本文の厚みは紙1枚の厚みと葉数の積とする。
+奇数ページの最後にはプレビュー用の白面を表示する。
+指定された背幅は表紙に適用し、本文の厚みは別に表示する。
+表紙の絵柄は原寸比で配置し、期待寸法との差を表示する。
+
+綴じ方向に従って表1・表4と見開きの左右を決める。
+開いた表示では背を軸に二面を回し、平面表示では各ページの内側に指定したノド側の帯を重ねる。
+紙白指定に対応した Wasm では、ソフトプルーフで用紙設定に従ってページを描く。
+呼び出し側はソフトプルーフの描画処理を渡して差し替えられる。
+ソフトプルーフを表示できない場合は、同じ仕上がり範囲を通常描画する。
 
 ## 読む PDF の部分集合
 

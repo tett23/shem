@@ -11,6 +11,7 @@
 import "./relief_test.ts";
 import "./paper_test.ts";
 import { proofPdf, proofProfile } from "./proof-fixture.ts";
+import "./book_test.ts";
 import type { PaperProofExports } from "./proof.ts";
 
 const root = new URL("..", import.meta.url).pathname;
@@ -38,6 +39,9 @@ type Exports = PaperProofExports & {
 const names = [
   "memory",
   "shem_alloc",
+  "shem_book_geometry_len",
+  "shem_book_geometry_ptr",
+  "shem_book_page_geometry",
   "shem_close",
   "shem_error_len",
   "shem_error_ptr",
@@ -46,6 +50,7 @@ const names = [
   "shem_image_ptr",
   "shem_image_width",
   "shem_open",
+  "shem_open_book",
   "shem_open_with_password",
   "shem_page_count",
   "shem_proof_approx_len",
