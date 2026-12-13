@@ -121,9 +121,10 @@ impl Module {
             Ok(bytes) => bytes,
             Err(message) => return self.fail(message),
         };
+        let (words, _) = bytes.as_chunks::<8>();
         let mut xyz = [Fixed::ZERO; 3];
-        for (point, bytes) in xyz.iter_mut().zip(bytes.chunks_exact(8)) {
-            *point = Fixed::from_raw(i64::from_le_bytes(bytes.try_into().expect("one word")));
+        for (point, word) in xyz.iter_mut().zip(words) {
+            *point = Fixed::from_raw(i64::from_le_bytes(*word));
         }
         self.proof_render_calibrated(doc, visible_ptr, len, flags, space, Some(xyz))
     }
