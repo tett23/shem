@@ -71,13 +71,15 @@ fn the_media_box_origin_is_the_corner() {
 
 /// A page with its own boxes and unit and inherited rotation.
 fn page_geometry(parent: &str, page: &str, content: &str) -> Vec<u8> {
+    page_geometry_with_media("10 20 28 30", parent, page, content)
+}
+
+fn page_geometry_with_media(media: &str, parent: &str, page: &str, content: &str) -> Vec<u8> {
     crate::pdf::tests::build_pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R >>",
             &format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {parent} >>"),
-            &format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [10 20 28 30] /Contents 4 0 R {page} >>"
-            ),
+            &format!("<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Contents 4 0 R {page} >>"),
             &format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
                 content.len()
@@ -253,4 +255,125 @@ fn the_bounds_hold_at_the_limit_of_the_device() {
     // Well inside, the bounds show it.
     let x = Fixed::from_raw((1i64 << 22) << 32);
     assert!(fits_in_device(&m, &[Segment::Move(x, x)]));
+}
+
+#[test]
+fn adr0088_i1_corners() {
+    let corners = [(-2, -3), (2, -3), (2, 0), (-2, 0)];
+    // Rotated coordinates in PDF units, before scaling.
+    let rotated = [
+        [(0, 3), (4, 3), (4, 0), (0, 0)],
+        [(0, 0), (0, 4), (3, 4), (3, 0)],
+        [(4, 0), (0, 0), (0, 3), (4, 3)],
+        [(3, 4), (3, 0), (0, 0), (0, 4)],
+    ];
+    for (index, expected) in rotated.into_iter().enumerate() {
+        let rotation = index * 90;
+        for (unit, scale_numer) in [("1", 1), ("1.5", 3), ("2.5", 5)] {
+            let scale_denom = if unit == "1" { 72 } else { 144 };
+            let pdf = page_geometry_with_media(
+                "-5 -6 8 9",
+                &format!("/Rotate {rotation}"),
+                &format!("/CropBox [-2 -3 2 0] /UserUnit {unit}"),
+                "-8 -8 16 16 re f",
+            );
+            let doc = Document::parse(&pdf).unwrap();
+            let pages = doc
+                .pages_with_box(NonZeroUsize::MIN, PageBox::Crop)
+                .unwrap();
+            let session = Session::from_pages(&doc, &pages, 113);
+            session.check_with(&mut Workspace::default(), 0).unwrap();
+            let (canvas, geometry) = session.render_geometry_v1(0).unwrap();
+            assert_eq!(canvas, session.render(0).unwrap());
+            assert_eq!(
+                (geometry.width, geometry.height),
+                (canvas.width, canvas.height)
+            );
+            assert_eq!(geometry.bounds, ["-2", "-3", "2", "0"].map(n));
+            assert_eq!(geometry.user_unit, n(unit));
+            assert_eq!(geometry.rotate, rotation as u16);
+            assert_eq!(geometry.dpi, 113);
+            assert_eq!(geometry.page, 1);
+            assert_eq!(
+                geometry.pdf_sha256,
+                crate::crypto::sha256(&pdf)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+
+            let [a, b, c, d, e, f] = geometry.matrix().map(|v| v.parse::<i128>().unwrap());
+            for ((x, y), (u, v)) in corners.into_iter().zip(expected) {
+                let actual = [a * x + c * y + e, b * x + d * y + f];
+                for (raw, points) in actual.into_iter().zip([u, v]) {
+                    let error = (raw * scale_denom - ((points * 113 * scale_numer) << 32)).abs();
+                    assert!(
+                        error * 256 <= scale_denom << 32,
+                        "{rotation}°, UserUnit {unit}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0088_i2_padding() {
+    let pdf = page_geometry("", "/CropBox [14 23 16.25 25.25] /Rotate 90", "");
+    let doc = Document::parse(&pdf).unwrap();
+    let pages = doc
+        .pages_with_box(NonZeroUsize::MIN, PageBox::Crop)
+        .unwrap();
+    let (canvas, geometry) = Session::from_pages(&doc, &pages, 72)
+        .render_geometry_v1(0)
+        .unwrap();
+    assert_eq!((canvas.width, canvas.height), (3, 3));
+    for (x, y, expected) in [
+        ("0", "0", Some(("14", "23"))),
+        ("0.5", "1.5", Some(("15.5", "23.5"))),
+        ("2.25", "2.25", Some(("16.25", "25.25"))),
+        ("2.250000001", "2", None),
+        ("2", "2.5", None),
+        ("-0.000000001", "0", None),
+    ] {
+        assert_eq!(
+            geometry.pixel_to_pdf(n(x), n(y)).unwrap(),
+            expected.map(|(x, y)| (n(x), n(y)))
+        );
+    }
+}
+
+#[test]
+fn adr0088_i2_inverse_rounds_ties_to_even() {
+    let pdf = page_geometry("", "/UserUnit 2", "");
+    let doc = Document::parse(&pdf).unwrap();
+    let (_, geometry) = Session::new(&doc, 72)
+        .unwrap()
+        .render_geometry_v1(0)
+        .unwrap();
+    assert_eq!(
+        geometry
+            .pixel_to_pdf(Fixed::from_raw(1), Fixed::ZERO)
+            .unwrap(),
+        Some((n("10"), n("30")))
+    );
+    assert_eq!(
+        geometry
+            .pixel_to_pdf(Fixed::from_raw(3), Fixed::ZERO)
+            .unwrap(),
+        Some((Fixed::from_raw(n("10").raw() + 2), n("30")))
+    );
+}
+
+#[test]
+fn adr0088_i2_singular_page_matrix_is_an_error() {
+    // The page still has a 1 × 1 canvas after rounding up, but the scale
+    // at 1 dpi is smaller than half a unit of Q32.32.
+    let pdf = page_geometry("", "/UserUnit 0.00000000023283064365386962890625", "");
+    let doc = Document::parse(&pdf).unwrap();
+    let session = Session::new(&doc, 1).unwrap();
+    let canvas = session.render(0).unwrap();
+    assert_eq!((canvas.width, canvas.height), (1, 1));
+    let error = session.render_geometry_v1(0).unwrap_err();
+    assert_eq!(error.message(), "singular page transformation");
 }

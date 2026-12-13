@@ -117,6 +117,22 @@ Rust API の `shem::text::extract` は CLI と同じ抽出器を使う。
 - `FontCache::with_system_font_dirs(dirs)` と `Session::with_system_font_dirs(dirs)` は、同梱した代替で描けないフォントを、`dirs` のシステムフォントで描く。`FontCache::new()` と、これを呼ばない `Session` は、システムフォントを使わない。`shem::font::system_font_dirs()` は CLI が渡す一覧（`SHEM_SYSTEM_FONT_DIRS` か既定の場所）を、`shem::font::default_system_font_dirs()` は既定の場所を返す（[システムフォントによる代替](#システムフォントによる代替)、[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - `Session` はスレッドの間で共有でき（`Sync`）、画像（`Canvas`）はスレッドの間で受け渡せる（`Send`）。
 
+### ページ画像の座標変換
+
+`Session::render_geometry_v1(page)` は、通常描画の画像と、その描画で使った幾何情報を返す（[ADR 0088](adr/0088-page-coordinate-map.md)）。
+引数のページ番号は 0 始まりで、返り値のページ番号は元の PDF の 1 始まりの番号とする。
+幾何情報には、元の PDF バイト列の SHA-256 を表す小文字 64 桁の十六進文字列、画像の幅と高さ、選択した描画矩形、`UserUnit`、dpi、正規化した回転角を含む。
+描画矩形は PDF の既定ユーザー空間で左下の x、y と右上の x、y の順に並び、各座標と `UserUnit` を Q32.32 で保持する。
+
+`PageGeometry::matrix()` は、初期変換行列の Q32.32 の各成分を十進の整数文字列で返す。
+成分を `[a, b, c, d, e, f]` とすると、PDF 座標 `(x, y)` は画像の `(ax + cy + e, bx + dy + f)` に写る。
+画像の左上の外縁は原点で、各画素の中心は半整数にある。
+画像寸法を画素単位に切り上げても、行列の倍率は変わらない。
+
+`PageGeometry::pixel_to_pdf(x, y)` は、画像の位置を同じ行列で逆に写し、PDF 座標の各成分を Q32.32 の最近接偶数に丸める。
+描画矩形を写した範囲の外では、画像内の切り上げによる余白を含めて `None` を返す。
+行列が特異か、座標の計算で桁があふれる場合はエラーを返す。
+
 ## wasm のモジュール
 
 ブラウザ（Web Worker）と Deno で動かすために、ライブラリを `wasm32-unknown-unknown` で `shem.wasm` にビルドする（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。

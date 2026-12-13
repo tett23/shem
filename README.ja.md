@@ -128,6 +128,9 @@ shem diff before after diffs
 
 クレートのライブラリ（`shem::render::Session`、`shem::parallel::run`）は、shem が v0.x の間、版を上げずに変わりうる。
 
+Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
+返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
+
 ### テキストの抽出
 
 現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。

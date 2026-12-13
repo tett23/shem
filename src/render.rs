@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 pub(crate) mod drawn;
 mod fallback;
+mod geometry;
 mod group;
 mod measure;
 mod mesh;
@@ -36,6 +37,8 @@ mod text_context;
 
 pub(crate) use fallback::FallbackNotice;
 use fallback::{Marking, Plan};
+pub use geometry::PageGeometry;
+pub(crate) use geometry::PageLayout;
 
 /// The largest number of pixels of a page (docs/adr/0007).
 const MAX_PIXELS: u128 = 1 << 28;
@@ -2613,6 +2616,7 @@ pub fn check_page_with(doc: &Document, page: &Page, dpi: u32, cache: &FontCache)
         (cache, &pictures),
         &mut Workspace::default(),
     )
+    .map(drop)
 }
 
 /// The buffers that a thread keeps between the pages it checks and renders
@@ -2727,7 +2731,7 @@ fn interpret(
     paint: bool,
     caches: Caches,
     ws: &mut Workspace,
-) -> Result<()> {
+) -> Result<PageLayout> {
     let at_page = |e: Error| e.at_page(page.index + 1);
     let mut ops: Vec<Op> = recycle(std::mem::take(&mut ws.ops));
     let result = interpret_ops(
@@ -2759,22 +2763,18 @@ fn interpret_ops<'c>(
     ops: &mut Vec<Op<'c>>,
     parse: bool,
     marking: &mut Marking,
-) -> Result<()> {
+) -> Result<PageLayout> {
     // Operators parsed by the check of the page are given as they are.
     if parse {
         let spaces = content::space_components(doc, Some(&page.resources));
         content::parse_into_with_spaces(&page.contents, ops, doc.version(), &spaces)?;
     }
     content::check_resources(doc, &page.resources, ops)?;
-    let (width, height) = page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
-    let (width, height) = if matches!(page.rotate, 90 | 270) {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let ctm = page_matrix(page.rendering_box, dpi, page.user_unit, page.rotate)?;
+    let layout = PageLayout::new(page, dpi)?;
+    let PageLayout { width, height, ctm } = layout;
     if let Marking::WholePage = marking {
-        return fallback::paint_whole_page(&mut ws.canvas, &mut ws.scratch, width, height);
+        fallback::paint_whole_page(&mut ws.canvas, &mut ws.scratch, width, height)?;
+        return Ok(layout);
     }
     let mut canvas = std::mem::take(&mut ws.canvas);
     if paint {
@@ -2869,7 +2869,7 @@ fn interpret_ops<'c>(
     ws.quad = renderer.quad;
     ws.substitutions = renderer.substitutions;
     *marking = renderer.marking;
-    result
+    result.map(|()| layout)
 }
 
 /// A document to render at one resolution, with the cache of its fonts
@@ -3015,6 +3015,17 @@ impl<'a> Session<'a> {
         render_page_with(self.doc, self.page(page)?, self.dpi, &self.fonts)
     }
 
+    /// Renders one page and returns its geometry-v1 metadata (docs/adr/0088).
+    /// The argument is a zero-based session index.
+    pub fn render_geometry_v1(&self, page: usize) -> Result<(Canvas, PageGeometry)> {
+        let mut ws = Workspace::default();
+        let layout = self.render_to_workspace(&mut ws, page)?;
+        let source = self.page(page)?;
+        let geometry = PageGeometry::new(self.doc, source, self.dpi, layout)
+            .map_err(|error| error.at_page(source.index + 1))?;
+        Ok((ws.canvas, geometry))
+    }
+
     /// Checks one page in the buffers of `ws`.
     pub fn check_with(&self, ws: &mut Workspace, page: usize) -> Result<()> {
         let Pages::Borrowed(pages) = self.pages else {
@@ -3083,6 +3094,11 @@ impl<'a> Session<'a> {
     /// Renders one page in the buffers of `ws`; the image stays in `ws`
     /// until the next page.
     pub fn render_with<'w>(&self, ws: &'w mut Workspace, page: usize) -> Result<&'w Canvas> {
+        self.render_to_workspace(ws, page)?;
+        Ok(&ws.canvas)
+    }
+
+    fn render_to_workspace(&self, ws: &mut Workspace, page: usize) -> Result<PageLayout> {
         if let Pages::Borrowed(pages) = self.pages {
             let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
             let taken = self.parsed[page]
@@ -3090,7 +3106,7 @@ impl<'a> Session<'a> {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(PreparedPage { mut ops, plan }) = taken {
-                interpret_ops(
+                return interpret_ops(
                     (self.doc, self.dpi, (&self.fonts, &self.pictures)),
                     p,
                     true,
@@ -3099,8 +3115,7 @@ impl<'a> Session<'a> {
                     false,
                     &mut plan.map_or(Marking::Strict, Plan::replay),
                 )
-                .map_err(|e| e.at_page(p.index + 1))?;
-                return Ok(&ws.canvas);
+                .map_err(|e| e.at_page(p.index + 1));
             }
         }
         interpret(
@@ -3110,8 +3125,7 @@ impl<'a> Session<'a> {
             true,
             (&self.fonts, &self.pictures),
             ws,
-        )?;
-        Ok(&ws.canvas)
+        )
     }
 
     /// Checks the pages on at most `jobs` threads, and returns the error of

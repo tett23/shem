@@ -217,6 +217,7 @@ const KNOWN_SUBTYPES: [&[u8]; 28] = [
 
 pub struct Document {
     data: Vec<u8>,
+    sha256: OnceLock<[u8; 32]>,
     xref: Xref,
     trailer: Dict,
     version: (u16, u16),
@@ -291,6 +292,7 @@ impl Document {
             .ok_or_else(|| Error::new("malformed PDF header version"))?;
         let unread = Document {
             data: data.to_vec(),
+            sha256: OnceLock::new(),
             xref: Xref::new(),
             trailer: Dict::new(),
             version,
@@ -355,6 +357,12 @@ impl Document {
         };
         let password = (!password.is_empty()).then_some(password);
         encrypt::Security::open(&encrypt, &id, dictionary, password, &|o| self.resolve(o)).map(Some)
+    }
+
+    /// The SHA-256 of the original PDF bytes. Computed on first request.
+    pub(crate) fn sha256(&self) -> &[u8; 32] {
+        self.sha256
+            .get_or_init(|| crate::crypto::sha256(&self.data))
     }
 
     /// The effective PDF version (major, minor) from the header and catalog.
