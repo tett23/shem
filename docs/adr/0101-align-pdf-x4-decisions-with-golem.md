@@ -1,6 +1,6 @@
 # ADR 0101: PDF/X-4 と RIP の判定を分け、Golem と根拠の優先順位をそろえる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
