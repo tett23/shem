@@ -16,7 +16,8 @@ mod rip;
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
        shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
-       shem rip INPUT.pdf --plates FILE --job FILE --output DIR";
+       shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+       shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR";
 
 const HELP: &str =
     "shem: renders the pages of a PDF to PNG or PPM images, with the same bytes on every machine.
@@ -28,6 +29,7 @@ usage:
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+  shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
   shem --version
   shem --help
 
