@@ -1,6 +1,6 @@
 # ADR 0102: Acrobat の実測試料で PDF/X-4 Colorants のページ別判定を回帰検査する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
