@@ -31,6 +31,7 @@ pub mod png;
 pub mod raster;
 pub mod render;
 pub mod rip;
+pub mod rip_input;
 pub mod text;
 pub mod transparency;
 pub mod wasm;

@@ -155,6 +155,15 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### RIP の入力検査
+
+Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
+オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
+PDF/X-4 の入力検査で使う転送関数と網点の辞書も調べられる。
+
+Rust の `shem::rip_input::tiff` は非圧縮の版 TIFF を読み、復号した標本を承認済みの見本と比較する。
+版はページ番号と PDF の版名を復号したバイト列で対応付ける。
+
 ### システムフォント
 
 

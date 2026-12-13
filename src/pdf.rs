@@ -913,25 +913,29 @@ impl Document {
     }
 
     fn contents(&self, dict: &Dict) -> Result<Vec<u8>> {
-        let streams = match dict.get(b"Contents".as_slice()) {
-            None => vec![],
-            Some(Object::Array(a)) => a.clone(),
-            Some(other) => vec![other.clone()],
+        let Some(contents) = dict.get(b"Contents".as_slice()) else {
+            return Ok(Vec::new());
         };
-        let decoded = streams
-            .iter()
-            .map(|s| match self.resolve(s)? {
-                Object::Stream(st) => self.stream_data(&st).map_err(|e| match s {
-                    Object::Ref(r) => e.at_object(r.num),
-                    _ => e,
-                }),
-                other => Err(Error::new(format!(
-                    "Contents is not a stream: {}",
-                    other.describe()
-                ))),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(decoded.join(&b' '))
+        let decode = |object: Object, source: &Object| match object {
+            Object::Stream(stream) => self.stream_data(&stream).map_err(|error| match source {
+                Object::Ref(reference) => error.at_object(reference.num),
+                _ => error,
+            }),
+            other => Err(Error::new(format!(
+                "Contents is not a stream: {}",
+                other.describe()
+            ))),
+        };
+        match self.resolve(contents)? {
+            Object::Array(streams) => {
+                let decoded = streams
+                    .iter()
+                    .map(|stream| decode(self.resolve(stream)?, stream))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(decoded.join(&b' '))
+            }
+            stream => decode(stream, contents),
+        }
     }
 }
 
