@@ -23,10 +23,10 @@ ISO の本文は保有している ISO 15930-7:2010 第2版を PDFKit で抽出�
 検査範囲は PDF/X-4 と shem の CMYK 製版に限った。
 別規格、全条項の適合、加工の物理的な結果は今回の照合範囲外である。
 
-Acrobat の観測は `docs/research/2026-12-13-adobe-preflight.md` を参照した [M1]。
+Acrobat の観測は [Adobe プリフライト調査](2026-12-13-adobe-preflight.md) を参照した [M1]。
 macOS 27.0（26A428）、Acrobat Pro 26.003.22110、日本語 UI で、組み込み「PDF/X-4 への準拠を確認」を「解析」のみで使った記録である。
 同じ PDF の開き直しを伴う二回分の項目別結果、検査プロファイルの書き出しやハッシュはこの記録から確認できない。
-元の調査文書と試料は shem のローカル作業ツリーにあり、基準コミットには含まれない。
+元の調査文書と試料はコード比較の基準コミットより後に保存した。
 この調査で Acrobat を新たに実行していない。
 
 ## 詳細
@@ -53,7 +53,7 @@ PR #124 時点の `shem rip` に、既存試料とその SHA-256 を持つ空の
 元の `rip_input::observe` の記録では `colorants.pdf` も10ページを描画できていた。
 この組は、エラーの有無よりも判定の工程を別々に回帰試験するために使える [M1, M2]。
 
-既存試料の入力経路は、元の調査を置いている shem のチェックアウトで次のように比較できる。
+既存試料の入力経路は、shem のチェックアウトで次のように比較できる。
 この空の版指示は、特色の版指示をわざと省いた対照である。
 
 ```sh
@@ -88,5 +88,5 @@ done
 - [S1] shem、[入力の資源走査](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/rip_input/pdfx4.rs#L43)、[色材の検査](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/rip_input/pdfx4.rs#L187)、[色材定義の比較](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/color.rs#L240)。
 - [S2] shem、[ExtGState](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/render.rs#L1079)、[出力プロファイルとページのグループ](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/render/separation.rs#L246)、[Form の合成](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/render/group.rs#L376)。
 - [S3] shem、[RIP の処理順](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/rip/pdf.rs#L37)、[版指示の用途](https://github.com/tett23/shem/blob/a9b37bea55f544c9e5b1f895e5f9385ae1917bbb/src/rip/plates.rs#L9)。
-- [M1] Adobe プリフライト実測 `docs/research/2026-12-13-adobe-preflight.md` と `docs/research/fixtures/2026-12-13-preflight/` の条件表、試料と標本。Acrobat の [プリフライト結果の説明](https://helpx.adobe.com/acrobat/desktop/print-documents/preflight-pdfs-for-print-production/viewing-preflight-results-objects-resources.html) と [出力プレビューの説明](https://helpx.adobe.com/acrobat/desktop/print-documents/manage-color-and-print-quality/previewing-output-acrobat-pro.html)。
+- [M1] [Adobe プリフライト実測](2026-12-13-adobe-preflight.md) と[条件表、試料と標本](fixtures/2026-12-13-preflight/)。Acrobat の [プリフライト結果の説明](https://helpx.adobe.com/acrobat/desktop/print-documents/preflight-pdfs-for-print-production/viewing-preflight-results-objects-resources.html) と [出力プレビューの説明](https://helpx.adobe.com/acrobat/desktop/print-documents/manage-color-and-print-quality/previewing-output-acrobat-pro.html)。
 - [M2] 2026-12-13、shem `6076576bf7df3f9c400f8cf88db4e0274e70f934`、既存試料と合成プローブへの `shem rip` の終了コード・診断。上記の再現手順。
