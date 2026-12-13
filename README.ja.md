@@ -131,6 +131,10 @@ shem diff before after diffs
 Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
 返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
 
+Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
+
+Rust ライブラリの `shem::offset` は、総インキ量、周期網点の線数と、測色条件が一致した記録を、指定されたオフセット印刷条件と照合する。
+
 ### テキストの抽出
 
 現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
