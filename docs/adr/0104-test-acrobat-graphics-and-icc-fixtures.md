@@ -1,6 +1,6 @@
 # ADR 0104: Acrobat で OP・透明グループ・ICC を個別の試料で照合する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
