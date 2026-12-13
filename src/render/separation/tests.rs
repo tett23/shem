@@ -380,3 +380,153 @@ fn adr0086_i6_output_profiles_are_selected_before_validation() {
             .contains("more than one PDF/X")
     );
 }
+
+#[test]
+fn adr0105_i1_i2_a1_isolated_cmyk_values() {
+    let content = "1 1 1 1 k 0 0 1 1 re f /Half gs 2 0 2 1 re f \
+                   0 1 0 1 k 3 0 1 1 re f /Opaque gs 1 1 1 1 k 4 0 3 1 re f";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [1 0 6 1] \
+         /Group << /S /Transparency /CS /DeviceCMYK /I true /K false >> \
+         /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    let resources = "/XObject << /G 5 0 R >> /ExtGState \
+                     << /Half << /ca .5 >> /Opaque << /ca 1 >> >>";
+    for (background, cyan, yellow) in [
+        (
+            "0 0 1 0",
+            [0, 0, 32768, 16384, 65535, 0, 0],
+            [65535, 65535, 65535, 32767, 65535, 65535, 65535],
+        ),
+        (
+            "1 0 0 0",
+            [65535, 65535, 65535, 32767, 65535, 65535, 65535],
+            [0, 0, 32768, 16384, 65535, 0, 0],
+        ),
+    ] {
+        let data = page_pdf(
+            "0 0 7 1",
+            resources,
+            &format!("{background} k 0 0 7 1 re f 0 0 5 1 re W n /G Do"),
+            &[&form],
+        );
+        let doc = Document::parse(&data).unwrap();
+        let session = Session::new(&doc, 72).unwrap();
+        let (page, _, _) = session
+            .render_rip_page(
+                0,
+                Some(&fixture_proof_profile()),
+                &Default::default(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(page.planes.len(), 4);
+        assert_eq!(page.planes[0].samples, cyan);
+        assert_eq!(page.planes[2].samples, yellow);
+        for i in [1, 3] {
+            assert_eq!(page.planes[i].samples, [0, 0, 32768, 49152, 65535, 0, 0]);
+        }
+    }
+}
+
+#[test]
+fn adr0105_i3_a2_unsupported_groups() {
+    use crate::rip::{Compression, Delivery, GrayDepth, Output, PdfRipOptions, TiffJob};
+
+    let names = [b"C", b"M", b"Y", b"K"];
+    let job = TiffJob {
+        dpi: 72,
+        plates: names
+            .into_iter()
+            .map(|plate| (plate.to_vec(), Output::Gray(GrayDepth::Sixteen)))
+            .collect(),
+        delivery: names
+            .into_iter()
+            .map(|plate| {
+                (
+                    plate.to_vec(),
+                    Delivery {
+                        embedded_screen_required: false,
+                        compression: Compression::None,
+                        accepted_bits: vec![16],
+                    },
+                )
+            })
+            .collect(),
+    };
+    let profile = fixture_proof_profile();
+    let options = PdfRipOptions {
+        profile: Some(&profile),
+        ..PdfRipOptions::default()
+    };
+    let draw = |attributes, outer, inner: &str| {
+        let form = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+             /Group << /S /Transparency {attributes} >> \
+             /Length {} >>\nstream\n{inner}\nendstream",
+            inner.len()
+        );
+        let pdf = page_pdf(
+            "0 0 2 1",
+            "/XObject << /G 5 0 R >> /ExtGState \
+             << /Over << /OP true >> /Multiply << /BM /Multiply >> >>",
+            &format!("1 0 0 0 k 0 0 2 1 re f {outer}"),
+            &[&form],
+        );
+        job.render_pdf(&pdf, None, options)
+    };
+    const CONTENT: &str = "0 0 0 1 k 0 0 1 1 re f";
+    const ISOLATED: &str = "/CS /DeviceCMYK /I true";
+    let direct = draw("/CS /DeviceCMYK /I false", "/G Do", CONTENT).unwrap();
+    assert_eq!(direct[0].plates.len(), 4);
+    assert_eq!(draw(ISOLATED, "/G Do", CONTENT).unwrap(), direct);
+    for (attributes, outer, inner) in [
+        ("/CS /DeviceCMYK /I true /K true", "/G Do", CONTENT),
+        ("/CS /DeviceRGB /I true", "/G Do", CONTENT),
+        ("/I true", "/G Do", CONTENT),
+        (ISOLATED, "/Over gs /G Do", CONTENT),
+        (ISOLATED, "/Multiply gs /G Do", CONTENT),
+        (ISOLATED, "/G Do", "/Over gs 0 0 0 1 k 0 0 1 1 re f"),
+    ] {
+        let error = draw(attributes, outer, inner).unwrap_err();
+        assert!(
+            error.message().contains("unsupported in page separations:"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn adr0105_i2_isolated_child_and_outer_opacity() {
+    let resources = "/XObject << /Outer 5 0 R /Inner 6 0 R >> /ExtGState << /Half << /ca .5 >> >>";
+    let form = |content: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+             /Group << /S /Transparency /CS /DeviceCMYK /I true >> \
+             /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let outer = form("1 0 0 0 k 0 0 1 1 re f /Half gs /Inner Do");
+    let inner = form("0 1 0 0 k 0 0 1 1 re f");
+    let pdf = page_pdf(
+        "0 0 1 1",
+        resources,
+        "0 0 0 1 k 0 0 1 1 re f /Half gs /Outer Do",
+        &[&outer, &inner],
+    );
+    let doc = Document::parse(&pdf).unwrap();
+    let (planar, _) = Session::new(&doc, 72)
+        .unwrap()
+        .render_separations(0, Some(&fixture_proof_profile()))
+        .unwrap();
+    assert_eq!(
+        planar
+            .planes
+            .iter()
+            .map(|plane| plane.samples[0])
+            .collect::<Vec<_>>(),
+        [16384, 16384, 0, 32767]
+    );
+}
