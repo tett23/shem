@@ -625,7 +625,7 @@ fn adr0098_i2_a1_required_scope() {
     );
 
     let expected = scoped_keys(&fixture.files);
-    let incomplete = expected.replace(r#"{"page":1,"plateHex":"53706f7442"},"#, "");
+    let incomplete = expected.replace(r#"{"page":1,"plateHex":"53706f7441"},"#, "");
     assert_ne!(incomplete, expected);
     let wrong_set = plan.replace(
         &format!(r#""expected":{expected}"#),
