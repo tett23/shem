@@ -1,5 +1,10 @@
 /// <reference lib="dom" />
 import { prepareApproximation } from "./proof-gpu.ts";
+import {
+  type PaperColorXyz,
+  type PaperStock,
+  resolvePaperThickness,
+} from "./paper.ts";
 
 export type ProofExports = {
   memory: WebAssembly.Memory;
@@ -31,11 +36,28 @@ export type ProofExports = {
   shem_proof_bytes_len(doc: number, generation: number, png: number): number;
 };
 
+type PaperProofExtension = {
+  shem_proof_has_media_white(doc: number): number;
+  shem_proof_render_paper_xyz(
+    doc: number,
+    ptr: number,
+    len: number,
+    flags: number,
+    color: number,
+    xyz: number,
+  ): number;
+};
+
+export type PaperProofExports = ProofExports & PaperProofExtension;
+
 type DisplaySpace = "srgb" | "display-p3";
+export type PaperColorSource = "profile" | "explicit" | "unset" | "disabled";
 
 export type ProofSettings = Readonly<{
   visible: readonly boolean[];
   paperWhite: boolean;
+  /** Overrides paper XYZ when enabled. Null selects the output profile's media white. */
+  paperColorXyzD50?: PaperColorXyz | null;
   blackInk: boolean;
   displaySpace: DisplaySpace;
 }>;
@@ -166,6 +188,62 @@ export function prepareProofCanvas(
   page: number,
   profile?: Uint8Array,
 ) {
+  return prepareCanvas(wasm, canvas, doc, page, profile);
+}
+
+/** Selects stock for a preview and reports the source of its color and thickness. */
+export function preparePaperProofCanvas(
+  wasm: PaperProofExports,
+  canvas: HTMLCanvasElement,
+  doc: number,
+  page: number,
+  stock: PaperStock = {},
+) {
+  const paperThickness = resolvePaperThickness(stock);
+  return {
+    ...prepareCanvas(wasm, canvas, doc, page, stock.outputIcc, stock),
+    paperThickness,
+  };
+}
+
+const xyzUnit = 2 ** 32;
+
+function fixedPaperColor(xyz: PaperColorXyz): PaperColorXyz {
+  const channel = (value: number) => {
+    const raw = Math.round(value * xyzUnit);
+    if (!(raw > 0 && raw < 2 ** 63)) {
+      throw new RangeError(
+        "Each explicit paper white component must be positive and fit Q32.32.",
+      );
+    }
+    return raw / xyzUnit;
+  };
+  if (xyz.length !== 3) {
+    throw new RangeError("Paper white must have exactly three XYZ components.");
+  }
+  return [channel(xyz[0]), channel(xyz[1]), channel(xyz[2])];
+}
+
+function paperBytes(xyz: PaperColorXyz): Uint8Array {
+  const bytes = new Uint8Array(24);
+  const view = new DataView(bytes.buffer);
+  xyz.forEach((value, index) =>
+    view.setBigInt64(index * 8, BigInt(value * xyzUnit), true)
+  );
+  return bytes;
+}
+
+function prepareCanvas(
+  wasm: ProofExports & Partial<PaperProofExtension>,
+  canvas: HTMLCanvasElement,
+  doc: number,
+  page: number,
+  profile?: Uint8Array,
+  stock?: PaperStock,
+) {
+  const stockColor = stock?.colorXyzD50 === undefined
+    ? undefined
+    : fixedPaperColor(stock.colorXyzD50);
   const context = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -186,6 +264,8 @@ export function prepareProofCanvas(
     ),
   )) as Manifest;
   const { width, height } = manifest;
+  const hasProfileWhite = stock === undefined ||
+    wasm.shem_proof_has_media_white?.(doc) === 1;
   const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
   if (width > maxSize || height > maxSize) {
     throw new Error("The page exceeds the WebGL2 texture size.");
@@ -203,10 +283,37 @@ export function prepareProofCanvas(
   let candidate: { id: number; settings: ProofSettings } | undefined;
   let approximation: ReturnType<typeof prepareApproximation> | undefined;
   let closed = false;
-  const snapshot = (settings: ProofSettings) => ({
-    ...settings,
-    visible: Array.from(settings.visible),
-  });
+  const snapshot = (settings: ProofSettings) => {
+    const color = settings.paperColorXyzD50;
+    return {
+      ...settings,
+      visible: Array.from(settings.visible),
+      paperColorXyzD50: color == null ? color : fixedPaperColor(color),
+    };
+  };
+
+  function paperSettings(request: ProofSettings) {
+    const settings = snapshot(request);
+    const color = settings.paperColorXyzD50 === undefined
+      ? stockColor
+      : settings.paperColorXyzD50;
+    let source: PaperColorSource = "disabled";
+    if (settings.paperWhite) {
+      source = color ? "explicit" : hasProfileWhite ? "profile" : "unset";
+    }
+    if (source === "explicit" && !wasm.shem_proof_render_paper_xyz) {
+      throw new Error("This Wasm module cannot apply an explicit paper white.");
+    }
+    return {
+      settings,
+      draw: {
+        ...settings,
+        paperWhite: settings.paperWhite && source !== "unset",
+        paperColorXyzD50: source === "explicit" ? color : undefined,
+      },
+      source,
+    };
+  }
 
   function confirmed(settings: ProofSettings, id: number) {
     latest = undefined;
@@ -214,17 +321,22 @@ export function prepareProofCanvas(
     if (closed || gl.isContextLost()) {
       throw new Error("The WebGL2 proof view is unavailable.");
     }
+    const paper = paperSettings(settings);
     setSpace(gl, settings.displaySpace);
     const visible = Uint8Array.from(settings.visible, (show) => +show);
-    const flags = (settings.paperWhite ? 1 : 0) + (settings.blackInk ? 2 : 0);
-    const generation = useBytes(wasm, visible, (ptr) =>
-      wasm.shem_proof_render(
-        doc,
-        ptr,
-        visible.length,
-        flags,
-        settings.displaySpace === "srgb" ? 0 : 1,
-      ));
+    const flags = (paper.draw.paperWhite ? 1 : 0) + (settings.blackInk ? 2 : 0);
+    const space = settings.displaySpace === "srgb" ? 0 : 1;
+    const color = paper.draw.paperColorXyzD50;
+    const generation = useBytes(wasm, visible, (ptr) => {
+      const renderPaper = wasm.shem_proof_render_paper_xyz;
+      return color && renderPaper
+        ? useBytes(
+          wasm,
+          paperBytes(color),
+          (xyz) => renderPaper(doc, ptr, visible.length, flags, space, xyz),
+        )
+        : wasm.shem_proof_render(doc, ptr, visible.length, flags, space);
+    });
     if (!generation) throw failure(wasm);
     const ptr = wasm.shem_proof_bytes_ptr(doc, generation, 0);
     const len = wasm.shem_proof_bytes_len(doc, generation, 0);
@@ -259,7 +371,9 @@ export function prepareProofCanvas(
     return {
       ...manifest,
       generation: id,
-      settings: snapshot(settings),
+      settings: paper.settings,
+      paperColorSource: paper.source,
+      paperColorApproximate: paper.source === "explicit",
       quality: "confirmed" as const,
       approximatesSpots: settings.visible.slice(4).some(Boolean),
     };
@@ -284,13 +398,16 @@ export function prepareProofCanvas(
       (fragment) => program(gl, fragment),
       () => failure(wasm),
     );
-    approximation.preview(settings);
+    const paper = paperSettings(settings);
+    approximation.preview(paper.draw);
     const id = ++generationCounter;
-    candidate = { id, settings: snapshot(settings) };
+    candidate = { id, settings: paper.settings };
     return {
       ...manifest,
       generation: id,
-      settings: snapshot(settings),
+      settings: paper.settings,
+      paperColorSource: paper.source,
+      paperColorApproximate: paper.source === "explicit",
       quality: "approximate" as const,
       approximatesSpots: settings.visible.slice(4).some(Boolean),
     };
@@ -328,7 +445,7 @@ export function prepareProofCanvas(
 
   const initial: ProofSettings = {
     visible: manifest.plates.map(() => true),
-    paperWhite: false,
+    paperWhite: stock !== undefined,
     blackInk: false,
     displaySpace: "srgb",
   };

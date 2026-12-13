@@ -1,6 +1,6 @@
 # ADR 0105: RIP で隔離 CMYK 透明グループを版ごとに合成する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -173,6 +173,7 @@ pub(super) struct Attributes {
     isolated: bool,
     knockout: bool,
     cmyk: bool,
+    explicit_cmyk: bool,
 }
 
 /// The transparency of the content being drawn: the images of its groups,
@@ -217,6 +218,13 @@ impl Renderer<'_> {
             if self.state.blend != BlendMode::Normal || self.state.soft_mask.is_some() {
                 return Err(super::separation::unsupported(
                     "the selected transparency composition",
+                ));
+            }
+            if separation.in_process_group()
+                && (self.state.overprint.fill || self.state.overprint.stroke)
+            {
+                return Err(super::separation::unsupported(
+                    "overprint in an isolated CMYK group",
                 ));
             }
             let previous = std::mem::replace(&mut separation.stroke, stroke);
@@ -355,7 +363,9 @@ impl Renderer<'_> {
                 ))),
             }
         };
-        let cmyk = if let Some(space) = self.doc.get(&group, "CS")? {
+        let space = self.doc.get(&group, "CS")?;
+        let explicit_cmyk = space.as_ref().and_then(Object::as_name) == Some(b"DeviceCMYK");
+        let cmyk = if let Some(space) = space {
             let space = if self.separation.is_some() {
                 ColorSpace::load_for_proof(self.doc, &space, &mut self.functions)?
             } else {
@@ -369,6 +379,7 @@ impl Renderer<'_> {
             isolated: flag("I")?,
             knockout: flag("K")?,
             cmyk,
+            explicit_cmyk,
         };
         Ok(Some(attributes))
     }
@@ -387,12 +398,20 @@ impl Renderer<'_> {
             return f(self).map(|()| None);
         }
         let params = self.params(false);
+        let mut isolated_process = false;
         if self.separation.is_some() && self.paints() {
             let direct = group
                 .is_some_and(|attrs| attrs.cmyk && !attrs.isolated && !attrs.knockout)
                 && mask.is_none()
                 && params.opaque();
-            if !direct {
+            isolated_process = group
+                .is_some_and(|attrs| attrs.explicit_cmyk && attrs.isolated && !attrs.knockout)
+                && mask.is_none()
+                && params.mask.is_none()
+                && params.blend == BlendMode::Normal
+                && !self.state.overprint.fill
+                && !self.state.overprint.stroke;
+            if !direct && !isolated_process {
                 return Err(super::separation::unsupported(
                     "a transparency group requiring separate compositing",
                 ));
@@ -405,9 +424,43 @@ impl Renderer<'_> {
         self.state.stroke_alpha = ONE;
         self.state.blend = BlendMode::Normal;
         self.state.soft_mask = None;
-        let result = self.group_content(group, mask, &params, f);
+        let result = if isolated_process {
+            self.isolated_process_group(params.alpha, f).map(|()| None)
+        } else {
+            self.group_content(group, mask, &params, f)
+        };
         self.group_depth -= 1;
         result
+    }
+
+    fn isolated_process_group(
+        &mut self,
+        opacity: u16,
+        f: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let bounds = self.clip_box();
+        self.reserve_group_pixels(
+            bounds.2.saturating_sub(bounds.0),
+            bounds.3.saturating_sub(bounds.1),
+        )?;
+        self.separation
+            .as_mut()
+            .expect("the planar target")
+            .begin_process_group(bounds)?;
+        let result = f(self);
+        self.separation
+            .as_mut()
+            .expect("the planar target")
+            .end_process_group(result.is_ok().then_some(opacity));
+        result
+    }
+
+    fn reserve_group_pixels(&mut self, width: usize, height: usize) -> Result<()> {
+        self.group_pixels += width as u128 * height as u128;
+        if self.group_pixels > self.group_pixel_limit {
+            return Err(Error::new("transparency groups too large"));
+        }
+        Ok(())
     }
 
     fn group_content(
@@ -421,6 +474,7 @@ impl Renderer<'_> {
             isolated: true,
             knockout: false,
             cmyk: false,
+            explicit_cmyk: false,
         });
         let in_knockout = self.transparency.layers.last().is_some_and(|l| l.knockout);
         // A non-isolated group that is not knockout and is composited as
@@ -440,10 +494,7 @@ impl Renderer<'_> {
         };
         let (x0, y0, x1, y1) = bounds;
         let (width, height) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-        self.group_pixels += (width * height) as u128;
-        if self.group_pixels > self.group_pixel_limit {
-            return Err(Error::new("transparency groups too large"));
-        }
+        self.reserve_group_pixels(width, height)?;
         let count = width * height;
         let initial = (!attributes.isolated && mask.is_none()).then(|| {
             (0..count)

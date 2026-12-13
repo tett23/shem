@@ -2,6 +2,7 @@
 
 mod color;
 mod graphics;
+mod metadata;
 mod policy;
 mod tints;
 use tints::inspect_tints;
@@ -79,6 +80,7 @@ pub(crate) fn inspect_pages(doc: &Document, pages: &[Page]) -> InputReport {
     rules.extend(graphics::inspect(doc, pages));
     rules.extend(inspect_tints(doc, pages));
     rules.extend(inspect_extgstate(doc, pages));
+    rules.extend(metadata::inspect(doc));
     rules.sort_by_key(|rule| (rule.id, rule.page, rule.object));
     InputReport { rules }
 }
