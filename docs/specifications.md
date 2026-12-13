@@ -175,6 +175,19 @@ DeviceCMYK を明示した隔離 Form は、ノックアウト、ソフトマス
 確定画素には表を使わず、プロファイルの元の格子を使う。
 PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
 
+ブラウザの `preparePaperProofCanvas` は用紙の出力 ICC を分版時に使用し、用紙の指定がなければ現在の出力条件の選択順序に従う。
+`paperColorXyzD50` を指定すると、その色を媒体白点として一度だけ適用する。
+Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` である。
+用紙色だけの変更で版の値と名前は変わらず、画面と PNG は同じ紙白を使う。
+ブラウザは白点の由来を返し、指定色による表示を近似と示す。
+使用可能な ICC が見つからなければエラーを返し、ICC があっても使用可能な白点がなく用紙色も指定されていなければ、紙白の由来を未設定として紙白補正なしで表示する（[ADR 0110](adr/0110-preview-paper-color-and-thickness.md)）。
+
+ブラウザの `resolvePaperThickness` は紙厚とその由来を返す。
+実測または製品仕様の紙厚を使い、指定がなければ坪量にかさを掛けて紙厚を µm で推定する。
+かさの入力がなければプレビュー専用の1.0 cm³/gを使う。
+連量から坪量を算出する場合は、1,000枚の質量を kg、原紙の幅と高さを mm で指定する。
+紙厚も坪量も求まらないときは厚みを未設定として返す（[ADR 0110](adr/0110-preview-paper-color-and-thickness.md)）。
+
 ### 製版コマンド
 
 `shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
