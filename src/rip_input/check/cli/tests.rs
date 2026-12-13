@@ -3,16 +3,15 @@
 use super::*;
 
 fn fixture_pdf() -> Vec<u8> {
+    fixture_pdf_with_operators("1 0 0 0 k 0 0 1 1 re f")
+}
+
+fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
     let profile = crate::color::fixture_proof_profile();
     let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
     stream.extend(profile);
     stream.extend_from_slice(b"\nendstream");
-    let ops = b"1 0 0 0 k 0 0 1 1 re f";
-    let contents = format!(
-        "<< /Length {} >>\nstream\n{}\nendstream",
-        ops.len(),
-        std::str::from_utf8(ops).unwrap()
-    );
+    let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
     crate::pdf::tests::build_pdf_bytes(
         &[
             b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
@@ -167,9 +166,12 @@ struct EvidenceFixture {
 
 impl EvidenceFixture {
     fn new(name: &str) -> Self {
+        Self::with_pdf(name, fixture_pdf())
+    }
+
+    fn with_pdf(name: &str, pdf: Vec<u8>) -> Self {
         let root = std::env::temp_dir().join(format!("shem-{name}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("evidence")).unwrap();
-        let pdf = fixture_pdf();
         let manifest = format!(
             r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
             hex(&digest(&pdf))
@@ -205,25 +207,29 @@ impl EvidenceFixture {
     }
 
     fn run(&self, plan: &str) -> (i32, Json) {
+        let (code, out, err) = self.run_raw(plan);
+        assert!(err.is_empty(), "{err}");
+        (code, json::parse(&out).unwrap())
+    }
+
+    fn run_raw(&self, plan: &str) -> (i32, Vec<u8>, String) {
+        std::fs::write(self.root.join("plan.json"), plan).unwrap();
         let path = |file| self.root.join(file).into_os_string().into_string().unwrap();
-        let paths = [
+        let args = [
             path("input.pdf"),
+            "--plates".into(),
             path("plates.json"),
+            "--job".into(),
             path("job.json"),
+            "--plan".into(),
             path("plan.json"),
+            "--output".into(),
             path("output"),
         ];
-        std::fs::write(&paths[3], plan).unwrap();
-        let args = Args {
-            pdf: &paths[0],
-            plates: &paths[1],
-            job: &paths[2],
-            plan: &paths[3],
-            output: &paths[4],
-        };
         let mut out = Vec::new();
-        let code = execute(&args, &mut out).unwrap();
-        (code, json::parse(&out).unwrap())
+        let mut err = Vec::new();
+        let code = super::run(&args, &mut out, &mut err);
+        (code, out, String::from_utf8(err).unwrap())
     }
 
     fn record(&self, plan: &str, id: &str, extra_fields: &str) -> String {
@@ -299,6 +305,18 @@ fn adr0094_i1_i2_cli_requires_a_matching_receipt_and_case() {
     assert_eq!(finding(&report, "approval")["status"].text(), Some("pass"));
     let inputs = report.object().unwrap()["inputs"].object().unwrap();
     assert!(inputs.contains_key("evidence/approval.receipt"));
+    // An attempted DNP designation must not silently select the generic review.
+    let designated = plan.replace(
+        r#""delivery":{"caseId""#,
+        r#""delivery":{"dnp":true,"caseId""#,
+    );
+    assert_ne!(plan, designated);
+    std::fs::write(&json_file, fixture.record(&designated, "approval", &fields)).unwrap();
+    let (code, out, err) = fixture.run_raw(&designated);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert!(err.contains("unknown delivery field dnp"));
+
     std::fs::write(
         json_file,
         fixture.record(&plan, "approval", &fields.replace("case-a", "case-b")),
@@ -333,16 +351,40 @@ fn adr0093_i4_cli_checks_bound_measurements_with_matching_basis() {
     let (code, report) = fixture.run(&plan);
     assert_eq!(code, 1);
     assert_eq!(finding(&report, "lab")["status"].text(), Some("unverified"));
-    for (actual, observed_basis, decision, result, code) in [
-        (51, basis.clone(), "", "pass", 0),
-        (52, basis.clone(), "", "mismatch", 1),
-        (51, basis.replace("white", "black"), "", "unverified", 1),
+    let another_reference = hex(&digest(b"different measurement reference"));
+    for (actual, observed_basis, decision, result, code, reason) in [
+        (51, basis.clone(), "", "pass", 0, None),
+        (
+            52,
+            basis.clone(),
+            "",
+            "mismatch",
+            1,
+            Some("outside tolerance"),
+        ),
+        (
+            51,
+            basis.replace("white", "black"),
+            "",
+            "unverified",
+            1,
+            Some("Backing"),
+        ),
+        (
+            51,
+            basis.replace(&reference, &another_reference),
+            "",
+            "unverified",
+            1,
+            Some("Reference"),
+        ),
         (
             51,
             basis.clone(),
             r#","decision":"rejected""#,
             "mismatch",
             1,
+            Some("rejected"),
         ),
     ] {
         let fields = format!(
@@ -351,11 +393,93 @@ fn adr0093_i4_cli_checks_bound_measurements_with_matching_basis() {
         std::fs::write(&path, fixture.record(&plan, "lab", &fields)).unwrap();
         let (status, report) = fixture.run(&plan);
         assert_eq!(status, code);
-        assert_eq!(finding(&report, "lab")["status"].text(), Some(result));
+        let lab = finding(&report, "lab");
+        assert_eq!(lab["status"].text(), Some(result));
+        if let Some(reason) = reason {
+            assert!(lab["reason"].text().unwrap().contains(reason));
+        }
         let offset = report.object().unwrap()["offsetResult"].object().unwrap();
         assert_eq!(
             offset["measurements"].object().unwrap()["lab"].text(),
             Some(result)
         );
     }
+}
+
+#[test]
+fn adr0093_a1_cli_reproduces_changed_order_limit_for_the_same_plates() {
+    let fixture = EvidenceFixture::with_pdf(
+        "rip-customer-tac",
+        fixture_pdf_with_operators("1 1 1 .4 k 0 0 1 1 re f"),
+    );
+    let plan = |limit| {
+        format!(
+            r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":{limit},
+        "offset":{{"stock":"coated","paper":"fixture sheet","press":"sheet","inkSet":"fixture ink","order":["C","M","Y","K"],
+            "screens":{{}},"measurements":{{}}}},
+        "checks":[{{"id":"black","kind":"tint16","stage":"contone","point":{{"page":1,"plate":"K","x":0,"y":0}},"expected":26214}}]
+    }}"#
+        )
+    };
+    let (lower_code, lower_report) = fixture.run(&plan(320));
+    let (higher_code, higher_report) = fixture.run(&plan(350));
+    assert_eq!((lower_code, higher_code), (1, 0));
+    fn ink(report: &Json) -> &json::Object {
+        report.object().unwrap()["offsetResult"].object().unwrap()["ink"]
+            .object()
+            .unwrap()
+    }
+    let lower = ink(&lower_report);
+    let higher = ink(&higher_report);
+    assert_eq!(lower["maxSum"].integer::<u32>(), Some(222819));
+    assert_eq!(lower["maxSum"], higher["maxSum"]);
+    assert_eq!(lower["advisory"], higher["advisory"]);
+    assert_eq!(lower["process"], higher["process"]);
+    assert_eq!(
+        lower["advisory"].object().unwrap()["count"].integer::<u32>(),
+        Some(1)
+    );
+    assert_eq!(
+        lower["process"].object().unwrap()["count"].integer::<u32>(),
+        Some(0)
+    );
+    assert_eq!(
+        lower["customer"].object().unwrap()["count"].integer::<u32>(),
+        Some(1)
+    );
+    assert_eq!(
+        higher["customer"].object().unwrap()["count"].integer::<u32>(),
+        Some(0)
+    );
+    let first = lower["customer"].object().unwrap()["first"]
+        .object()
+        .unwrap();
+    for (key, value) in [("page", 1), ("x", 0), ("y", 0)] {
+        assert_eq!(first[key].integer::<u32>(), Some(value));
+    }
+    let lower_finding = finding(&lower_report, "contone-tac");
+    let higher_finding = finding(&higher_report, "contone-tac");
+    assert_eq!(
+        lower_finding["reason"].text(),
+        Some("customer TAC exceeds 320%")
+    );
+    assert_eq!(lower_finding["status"].text(), Some("mismatch"));
+    assert_eq!(higher_finding["status"].text(), Some("pass"));
+    let hashes = |report: &Json| {
+        report.object().unwrap()["inputs"]
+            .object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with("output/"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(hashes(&lower_report), hashes(&higher_report));
+    assert_eq!(hashes(&lower_report).len(), 4);
+
+    let designated = plan(350).replace(r#""offset":{"stock""#, r#""offset":{"dnp":true,"stock""#);
+    let (code, out, err) = fixture.run_raw(&designated);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert!(err.contains("unknown offset field dnp"));
 }

@@ -386,6 +386,18 @@ fn validate_offset(
     plates: &BTreeMap<Vec<u8>, usize>,
     checks: &[Check],
 ) -> Result<()> {
+    let keys = [
+        "stock",
+        "paper",
+        "press",
+        "inkSet",
+        "order",
+        "screens",
+        "measurements",
+    ];
+    if let Some(field) = offset.keys().find(|field| !keys.contains(&field.as_str())) {
+        return Err(bad(&format!("unknown offset field {field}")));
+    }
     if !matches!(
         offset.get("stock").and_then(Json::text),
         Some("coated" | "other")
@@ -444,6 +456,21 @@ fn validate_delivery(
     plates: &BTreeMap<Vec<u8>, usize>,
     checks: &[Check],
 ) -> Result<()> {
+    let keys = [
+        "caseId",
+        "revision",
+        "instruction",
+        "ripSettings",
+        "reference",
+        "required",
+        "exclusions",
+    ];
+    if let Some(field) = delivery
+        .keys()
+        .find(|field| !keys.contains(&field.as_str()))
+    {
+        return Err(bad(&format!("unknown delivery field {field}")));
+    }
     for field in ["caseId", "revision"] {
         if delivery
             .get(field)
