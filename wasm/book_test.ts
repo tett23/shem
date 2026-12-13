@@ -136,6 +136,11 @@ Deno.test("book dimensions and preview input diagnostics", () => {
     () => layoutBookPreview({ pages: [page(1), page(7, 99)], binding: "left" }),
     /page 7.*different trim dimensions/,
   );
+  layoutBookPreview({
+    pages: pages(1),
+    binding: "left",
+    gutterMm: { left: 100 },
+  });
   typedError(
     () =>
       layoutBookPreview({

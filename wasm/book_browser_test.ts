@@ -186,6 +186,16 @@ export async function runBookBrowserTest(module: WebAssembly.Module) {
       flat.querySelectorAll("[data-guide=band]").length === 2,
       "A2: both gutter bands",
     );
+    apply("Binding", "right");
+    await waitFor(() =>
+      host.querySelector(
+        "[data-view=spread] [data-side=left][data-page='3']",
+      ) ?? undefined
+    );
+    check(
+      host.querySelector("[data-view=spread] [data-side=right][data-page='2']"),
+      "I2: interactive right binding",
+    );
     const guides = label("Guides");
     check(guides instanceof HTMLInputElement, "guide control");
     guides.checked = false;

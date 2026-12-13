@@ -154,13 +154,13 @@ export function layoutBookPreview(input: BookLayoutInput) {
     180,
     "Opening angle",
   );
+  const gutter = (n: number | undefined, field: string) =>
+    n === undefined
+      ? undefined
+      : requireRange(same(n, widthMm) ? widthMm : n, widthMm, field);
   const gutters = {
-    left: input.gutterMm?.left === undefined
-      ? undefined
-      : requireRange(input.gutterMm.left, widthMm, "The left gutter"),
-    right: input.gutterMm?.right === undefined
-      ? undefined
-      : requireRange(input.gutterMm.right, widthMm, "The right gutter"),
+    left: gutter(input.gutterMm?.left, "The left gutter"),
+    right: gutter(input.gutterMm?.right, "The right gutter"),
   };
   const bodyPaperThickness = resolvePaperThickness(input.bodyPaper);
   const coverPaperThickness = resolvePaperThickness(input.coverPaper);

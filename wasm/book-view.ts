@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import {
+  type Binding,
   type BookLayoutInput,
   type BookPageFrame,
   type CoverPanel,
@@ -140,11 +141,13 @@ const thicknessSource = {
 
 /** Mount a recoverable, display-only view. The caller keeps ownership of PDFs. */
 export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
-  const layout = layoutBookPreview({
+  const settings = {
     ...input,
     pages: input.pages.map(({ geometry }) => geometry),
     cover: input.cover?.geometry,
-  });
+  };
+  let binding: Binding = input.binding;
+  let layout = layoutBookPreview(settings);
   const book = div({ display: "grid", gap: "8px" });
   const controls = div({
     display: "flex",
@@ -163,6 +166,10 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   ) {
     selector.add(new Option(text, value));
   }
+  const direction = document.createElement("select");
+  direction.add(new Option("Left binding", "left"));
+  direction.add(new Option("Right binding", "right"));
+  direction.value = binding;
   const yaw = range(-180, 180, input.binding === "left" ? -35 : 35);
   const angle = range(0, 180, layout.openingDegrees);
   angle.step = "any";
@@ -186,39 +193,47 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   const angleLabel = labeled("Opening angle", angle);
   const turnLabel = labeled("Spread", spread);
   const guidesLabel = labeled("Guides", guides);
-  controls.append(viewLabel, yawLabel, angleLabel, turnLabel, guidesLabel);
+  controls.append(
+    viewLabel,
+    labeled("Binding", direction),
+    yawLabel,
+    angleLabel,
+    turnLabel,
+    guidesLabel,
+  );
   book.append(controls, scene, status);
   host.append(book);
 
   const { widthMm: w, heightMm: h } = layout;
-  const cache = new Map<PreviewPage, Promise<CanvasImageSource>>();
+  const cache = new Map<number | "cover", Promise<CanvasImageSource>>();
   let generation = 0;
   let closed = false;
 
   function picture(
+    key: number | "cover",
     page: PreviewPage,
     stock?: PaperStock,
   ): Promise<CanvasImageSource> {
-    let pending = cache.get(page);
+    let pending = cache.get(key);
     if (pending) {
-      cache.delete(page);
+      cache.delete(key);
     } else {
       pending = Promise.resolve().then(() => page.image(stock));
       pending.catch(() => {
-        if (cache.get(page) === pending) cache.delete(page);
+        if (cache.get(key) === pending) cache.delete(key);
       });
     }
-    cache.set(page, pending);
+    cache.set(key, pending);
     if (cache.size > 3) {
       const oldest = cache.keys().next().value;
-      if (oldest) cache.delete(oldest);
+      if (oldest !== undefined) cache.delete(oldest);
     }
     return pending;
   }
 
   function bodyImage(item: SpreadPage | null) {
     if (!item || item.blank) return undefined;
-    return picture(input.pages[item.index], input.bodyPaper);
+    return picture(item.index, input.pages[item.index], input.bodyPaper);
   }
 
   function describe(view: View, index: number): string {
@@ -288,7 +303,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       h * scale,
       `rotateX(-16deg) rotateY(${yaw.value}deg)`,
     );
-    const spineOnLeft = input.binding === "left";
+    const spineOnLeft = binding === "left";
     const frame = layout.coverFrame;
     const art = layout.coverArtwork;
     let panels = layout.coverPanels;
@@ -485,11 +500,16 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     turnLabel.hidden = view === "closed" || view === "cover";
     guidesLabel.hidden = view === "closed";
     try {
+      const nextBinding = direction.value as Binding;
+      if (nextBinding !== binding) {
+        layout = layoutBookPreview({ ...settings, binding: nextBinding });
+        binding = nextBinding;
+      }
       const cover = view === "closed" || view === "cover";
       const pair = layout.spreads[index];
       const [art, left, right] = await Promise.all([
         cover && input.cover
-          ? picture(input.cover, input.coverPaper)
+          ? picture("cover", input.cover, input.coverPaper)
           : undefined,
         cover ? undefined : bodyImage(pair.left),
         cover ? undefined : bodyImage(pair.right),
@@ -528,7 +548,9 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     if (!closed) resize.observe(scene);
   });
   return {
-    layout,
+    get layout() {
+      return layout;
+    },
     ready,
     close() {
       closed = true;
