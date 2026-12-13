@@ -95,6 +95,8 @@ pub enum Operator<'a> {
     Do(Cow<'a, [u8]>),
     Shade(Cow<'a, [u8]>),
     BeginMarked,
+    /// A marked-content sequence with a named or inline property list.
+    BeginMarkedWithProperties(Box<Object>),
     /// `BDC` with the tag `OC` and the name of an entry of the resources'
     /// `Properties`: a section of optional content (docs/adr/0074).
     BeginOptional(Cow<'a, [u8]>),
@@ -549,6 +551,7 @@ impl Operator<'_> {
             ExtGState(name) => ExtGState(owned_name(name)),
             RenderingIntent(intent) => RenderingIntent(intent),
             BeginMarked => BeginMarked,
+            BeginMarkedWithProperties(properties) => BeginMarkedWithProperties(properties),
             BeginOptional(name) => BeginOptional(owned_name(name)),
             EndMarked => EndMarked,
             MarkPoint => MarkPoint,
@@ -782,10 +785,14 @@ fn operator<'a>(
             [Operand::Name(tag), properties @ Operand::Name(_)] if tag.as_ref() == b"OC" => {
                 name(properties).map(|n| (BeginOptional(n), Place::Anywhere))
             }
-            [
-                Operand::Name(_),
-                Operand::Name(_) | Operand::Object(Object::Dict(_)),
-            ] => Some((BeginMarked, Place::Anywhere)),
+            [Operand::Name(_), Operand::Name(name)] => Some((
+                BeginMarkedWithProperties(Box::new(Object::Name(name.to_vec()))),
+                Place::Anywhere,
+            )),
+            [Operand::Name(_), Operand::Object(Object::Dict(properties))] => Some((
+                BeginMarkedWithProperties(Box::new(Object::Dict(std::mem::take(properties)))),
+                Place::Anywhere,
+            )),
             _ => None,
         },
         b"BMC" => match operands {
@@ -1078,7 +1085,9 @@ impl State {
             Operator::Clip => self.clipping = Some("W"),
             Operator::ClipEvenOdd => self.clipping = Some("W*"),
             op if ends_path(op) => self.in_path = false,
-            Operator::BeginMarked | Operator::BeginOptional(_) => {
+            Operator::BeginMarked
+            | Operator::BeginMarkedWithProperties(_)
+            | Operator::BeginOptional(_) => {
                 self.marked += 1;
                 self.scopes.push("BMC");
             }

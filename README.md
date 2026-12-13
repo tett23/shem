@@ -127,6 +127,17 @@ The exit status is 0 if nothing differs, 1 if something does, and 2 on an error.
 
 The library of the crate (`shem::render::Session`, `shem::parallel::run`) may change without a new version while shem is at v0.x.
 
+### Extract text
+
+In builds from the current source, `shem text` extracts the PDF's text locally.
+Use `--pages` for a 1-based inclusive range, `--literal` to find lines containing a string, or `--format json` for run positions and decoding diagnostics.
+Text follows the order of the content stream, which can differ from reading order.
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.

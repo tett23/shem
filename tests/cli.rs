@@ -1891,3 +1891,131 @@ fn adr0066_i3_an_unreadable_profile_is_a_warning() {
         );
     }
 }
+
+#[test]
+fn adr0089_a1_help() {
+    let (status, output, error) = shem(&["text", "--help"]);
+    assert_eq!(status, 0, "{error}");
+    assert!(output.starts_with("使い方: shem text INPUT.pdf"));
+    for args in [
+        vec!["text"],
+        vec!["text", "book.pdf", "--pages"],
+        vec!["text", "book.pdf", "--unknown"],
+    ] {
+        assert_eq!(shem(&args).0, 64);
+    }
+}
+
+fn adr0089_pdf(content: &str, mapping: &str) -> Vec<u8> {
+    let cmap = format!("1 begincodespacerange <00> <FF> endcodespacerange {mapping}");
+    pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>".into(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ",
+            "/Resources << /Font << /A 6 0 R >> /XObject << /Outer 8 0 R >> >> /Contents 5 0 R >>"
+        )
+        .into(),
+        stream_object("", content),
+        concat!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ",
+            "/Encoding /WinAnsiEncoding /ToUnicode 7 0 R >>"
+        )
+        .into(),
+        stream_object("", &cmap),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Inner 9 0 R >> >>",
+            "/Inner Do",
+        ),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /A 6 0 R >> >>",
+            "BT /A 10 Tf 10 20 Td (B) Tj ET",
+        ),
+    ])
+}
+
+#[test]
+fn adr0089_i1_extract() {
+    let dir = scratch("adr0089-extract");
+    let pdf = adr0089_pdf(
+        "BT /A 10 Tf 10 80 Td (A) Tj (C) Tj ET /Outer Do",
+        "2 beginbfchar <41> <0259> <42> <00610301> endbfchar",
+    );
+    let path = write_pdf(&dir, "book.pdf", &pdf);
+    assert_eq!(
+        shem(&["text", &path]),
+        (0, "\u{c}əC\na\u{301}".into(), String::new())
+    );
+    assert_eq!(shem(&["text", &path, "--pages", "2-2"]).1, "əC\na\u{301}");
+    let json_args = ["text", &path, "--format", "json"];
+    let (code, json, err) = shem(&json_args);
+    assert_eq!(code, 0, "{err}");
+    assert!(json.contains("\"page\":1,\"runs\":[],\"diagnostics\":[{\"page\":1"));
+    assert!(json.contains("no_text"));
+    assert_eq!(shem(&json_args).1, json);
+}
+
+#[test]
+fn adr0089_i2_actual() {
+    let dir = scratch("adr0089-actual");
+    let pdf = adr0089_pdf(
+        concat!(
+            "BT /A 10 Tf 10 80 Td /Span << /ActualText <FEFF004E> >> BDC ",
+            "(C) Tj /Span << /ActualText (nested) >> BDC (C) Tj EMC EMC (A) Tj ET"
+        ),
+        "1 beginbfchar <41> <00660069> endbfchar",
+    );
+    let path = write_pdf(&dir, "book.pdf", &pdf);
+    assert_eq!(shem(&["text", &path, "--pages", "2-2"]).1, "Nfi");
+}
+
+#[test]
+fn adr0089_a1_search() {
+    for name in ["complex-horizontal", "complex-vertical"] {
+        let path = fixture(name);
+        let (code, full, err) = shem(&["text", &path, "--pages", "1-1"]);
+        assert_eq!(code, 0, "{name}: {err}");
+        let literal = full
+            .chars()
+            .find(|c| c.is_alphabetic())
+            .unwrap()
+            .to_string();
+        let expected: String = full
+            .split('\n')
+            .filter(|line| line.contains(&literal))
+            .map(|line| format!("1:{line}\n"))
+            .collect();
+        assert_eq!(
+            shem(&["text", &path, "--pages", "1-1", "--literal", &literal]),
+            (0, expected, String::new())
+        );
+    }
+}
+
+#[test]
+fn adr0089_i1_extract_vertical_baselines_and_missing_mapping() {
+    let dir = scratch("adr0089-vertical");
+    let pdf = pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ",
+            "/Resources << /Font << /A 5 0 R >> >> /Contents 4 0 R >>"
+        ).into(),
+        stream_object("", concat!(
+            "BT /A 10 Tf 1 0 0 1 90 80 Tm <0001> Tj 1 0 0 1 90 40 Tm <0002> Tj ",
+            "1 0 0 1 85 80 Tm <00030041> Tj ET"
+        )),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-V /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".into(),
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /DW 1000 >>".into(),
+        stream_object("", "1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <7e26> <0002> <66f8> <0003> <304d> endbfchar"),
+    ]);
+    let path = write_pdf(&dir, "vertical.pdf", &pdf);
+    assert_eq!(shem(&["text", &path]).1, "縦書\nき\u{fffd}");
+    let (status, json, error) = shem(&["text", &path, "--format", "json"]);
+    assert_eq!(status, 0, "{error}");
+    assert!(json.contains("\"object\":3,\"offset\":"));
+    assert!(json.contains("unmapped_code"));
+    assert!(json.contains("\"source\":\"replacement\""));
+}
