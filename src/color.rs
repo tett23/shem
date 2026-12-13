@@ -171,9 +171,12 @@ impl Indexed {
         if !self.base.takes_rendering() || rendering == Rendering::DEFAULT {
             return Ok(self.palette[index]);
         }
+        self.base.rgb_with(self.components_at(index), rendering)
+    }
+
+    pub(crate) fn components_at(&self, index: usize) -> &[Fixed] {
         let n = self.base.components();
-        self.base
-            .rgb_with(&self.components[index * n..(index + 1) * n], rendering)
+        &self.components[index * n..(index + 1) * n]
     }
 
     /// The base space.
@@ -393,9 +396,7 @@ impl ColorSpace {
             ColorSpace::Icc(p) => p.proof_xyz(values),
             ColorSpace::Indexed(i) => {
                 let index = values[0].round().clamp(0, i64::from(i.hival)) as usize;
-                let n = i.base.components();
-                i.base
-                    .proof_xyz(&i.components[index * n..(index + 1) * n], profile)
+                i.base.proof_xyz(i.components_at(index), profile)
             }
             ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => {
                 t.alternate.proof_xyz(&t.function.eval(values)?, profile)

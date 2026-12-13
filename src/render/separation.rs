@@ -4,7 +4,8 @@ use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate}
 use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
-use crate::pdf::{Dict, Document, Object, Page};
+use crate::pdf::{Dict, Document, Object, Stream};
+use crate::picture::{self, ContoneImage};
 use crate::raster::{FillRule, Path, visit_coverage};
 use crate::transparency as alpha;
 use std::collections::BTreeMap;
@@ -232,15 +233,37 @@ fn selected_profile(dict: &Dict, doc: &Document) -> Result<Option<Vec<u8>>> {
     }
 }
 
+pub(super) fn check_page_group(doc: &Document, page: &Dict) -> Result<()> {
+    let Some(group) = doc.get_dict(page, "Group")? else {
+        return Ok(());
+    };
+    if doc.get(&group, "S")?.as_ref().and_then(Object::as_name) != Some(b"Transparency") {
+        return Ok(());
+    }
+    let compatible = match doc.get(&group, "CS")? {
+        None => true,
+        Some(color) => matches!(
+            ColorSpace::load_for_proof(doc, &color, &mut Default::default())?,
+            ColorSpace::Device(Device::Cmyk)
+        ),
+    };
+    if !compatible || doc.get(&group, "K")? == Some(Object::Bool(true)) {
+        return Err(unsupported(
+            "a page group with a non-CMYK color space or knockout",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn profile(
     doc: &Document,
-    page: &Page,
+    page: &Dict,
     explicit: Option<&[u8]>,
 ) -> Result<ProofProfile> {
     if let Some(bytes) = explicit {
         return ProofProfile::parse(bytes);
     }
-    let chosen = match selected_profile(&doc.page_dictionary(page)?, doc)? {
+    let chosen = match selected_profile(page, doc)? {
         Some(profile) => profile,
         None => selected_profile(&doc.catalog()?, doc)?
             .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))?,
@@ -383,6 +406,75 @@ impl Renderer<'_> {
         Ok(Some(Paint::Ink(Arc::new(ink))))
     }
 
+    pub(super) fn sampled_image(&mut self, stream: &Stream) -> Result<()> {
+        let visible = stream
+            .dict
+            .get(b"OC".as_slice())
+            .map(|oc| self.optional_visible(oc))
+            .transpose()?
+            .unwrap_or(true);
+        if !self.paints() || !visible {
+            let picture = picture::load_with(self.doc, stream, self.state.rendering)?;
+            return self.within_optional(visible, |renderer| renderer.place(&picture));
+        }
+        let unit = [Fixed::ZERO, Fixed::ZERO, Fixed::ONE, Fixed::ONE];
+        let corners = self.quad_of(unit)?;
+        if crate::raster::signed_area(&corners) == 0 {
+            return Ok(());
+        }
+        let source = self
+            .doc
+            .get(&stream.dict, "ColorSpace")?
+            .ok_or_else(|| Error::new("an image without ColorSpace"))?;
+        let space = if let Some(device) = source.as_name().and_then(Device::from_name) {
+            self.device_color_space(device)?
+        } else {
+            ColorSpace::load_for_proof(self.doc, &source, &mut self.functions)?
+        };
+        let output = self.separation.as_ref().expect("the planar target");
+        let image = ContoneImage::load(self.doc, stream, space, &output.profile)?;
+        let Some(mapping) = image.mapping(&self.state.ctm)? else {
+            return Ok(());
+        };
+        let quad = std::mem::take(&mut self.quad);
+        let result = self.painting(false, |renderer| {
+            let clip = renderer.state.clip.map(|i| renderer.clips.get(i));
+            let output = renderer.separation.as_mut().expect("the planar target");
+            let (width, height) = (output.width, output.height);
+            // An image selects all four process components, even under OPM 1.
+            let ink = Ink::process([0; 4], false);
+            let mut targets = output.targets(&ink, renderer.state.overprint.fill, false);
+            visit_coverage(
+                &quad,
+                FillRule::NonZero,
+                width,
+                height,
+                &mut renderer.scratch,
+                |x, y, a| {
+                    let c =
+                        clip.map_or(255, |clip| clip.span(y, x, x + 1).map_or(0, |(_, a)| a[0]));
+                    if c == 0 {
+                        return;
+                    }
+                    let (sample, mask) = image.sample(&mapping, x, y);
+                    let a = i128::from(a)
+                        * i128::from(c)
+                        * i128::from(mask)
+                        * i128::from(renderer.state.fill_alpha);
+                    let total = 255 * 255 * 255 * 65535;
+                    let i = y * width + x;
+                    for (k, (samples, _)) in targets.iter_mut().enumerate() {
+                        let target = sample.get(k).copied().unwrap_or(0);
+                        blend(&mut samples[i], target, a, total);
+                    }
+                },
+            );
+            Ok(())
+        });
+        self.quad = quad;
+        result
+    }
+
     pub(super) fn fill_ink(&mut self, path: &Path, rule: FillRule, ink: &Ink) -> Result<()> {
         if !self.paints() {
             return Ok(());
@@ -413,12 +505,16 @@ impl Renderer<'_> {
             let total = 255 * 255 * 65535;
             let i = y * width + x;
             for (samples, target) in &mut targets {
-                let next = a * i128::from(*target) + (total - a) * i128::from(samples[i]);
-                samples[i] = div_round(next, total) as u16;
+                blend(&mut samples[i], *target, a, total);
             }
         });
         Ok(())
     }
+}
+
+fn blend(sample: &mut u16, target: u16, a: i128, total: i128) {
+    let next = a * i128::from(target) + (total - a) * i128::from(*sample);
+    *sample = div_round(next, total) as u16;
 }
 
 #[cfg(test)]

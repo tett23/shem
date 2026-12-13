@@ -212,3 +212,91 @@ fn adr0086_i6_an_unreadable_input_profile_is_not_substituted_in_a_proof() {
         "{error}"
     );
 }
+
+#[test]
+fn adr0086_a1_sampled_cmyk_black_overprints_without_opm1_zero_preservation() {
+    let resources = format!(
+        "/ColorSpace << /Spot [/Separation /Spot /DeviceCMYK {TINT}] >> \
+         /ExtGState << /Over << /op true /OPM 1 >> >> /XObject << /Image 5 0 R >>"
+    );
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 \
+                 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 9 >>\n\
+                 stream\n000000ff>\nendstream";
+    let bytes = page_pdf(
+        "0 0 2 1",
+        &resources,
+        "1 0 0 0 k 0 0 2 1 re f /Over gs /Spot cs 1 scn 0 0 2 1 re f /Image Do",
+        &[image],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_separations(0, Some(&fixture_proof_profile()))
+        .unwrap();
+    assert_eq!(page.planes[0].samples, [0, 65535]);
+    assert_eq!(page.planes[3].samples, [65535, 0]);
+    assert_eq!(page.planes[4].samples, [65535, 65535]);
+}
+
+#[test]
+fn adr0086_a1_overprint_in_a_direct_cmyk_group() {
+    let resources = format!(
+        "/ColorSpace << /Spot [/Separation /Spot /DeviceCMYK {TINT}] >> \
+         /ExtGState << /Over << /op true /OPM 1 >> >> /XObject << /Form 5 0 R >>"
+    );
+    let ops = "/Over gs 0 0 0 1 k 0 0 1 1 re f";
+    for isolated in [false, true] {
+        let form = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+                 /Group << /S /Transparency /CS /DeviceCMYK /I {isolated} >> \
+                 /Length {} >>\nstream\n{ops}\nendstream",
+            ops.len()
+        );
+        let bytes = page_pdf(
+            "0 0 2 1",
+            &resources,
+            "1 0 0 0 k 0 0 2 1 re f /Over gs /Spot cs 1 scn 0 0 2 1 re f /Form Do",
+            &[&form],
+        );
+        let doc = Document::parse(&bytes).unwrap();
+        let session = Session::new(&doc, 72).unwrap();
+        let result = session.render_separations(0, Some(&fixture_proof_profile()));
+        if isolated {
+            assert!(
+                result
+                    .unwrap_err()
+                    .message()
+                    .contains("separate compositing")
+            );
+        } else {
+            let (page, _) = result.unwrap();
+            assert_eq!(page.planes[0].samples, [65535, 65535]);
+            assert_eq!(page.planes[3].samples, [65535, 0]);
+            assert_eq!(page.planes[4].samples, [65535, 65535]);
+        }
+    }
+}
+
+#[test]
+fn adr0086_a1_contone_keeps_sixteen_bit_samples_and_composites_an_image_mask() {
+    let resources = "/XObject << /Image 5 0 R >>";
+    let image = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 \
+                 /ColorSpace /DeviceGray /BitsPerComponent 16 /SMask 6 0 R \
+                 /Decode [1 0] /Filter /ASCIIHexDecode /Length 9 >>\n\
+                 stream\n40014001>\nendstream";
+    let mask = "<< /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 \
+                /Filter /ASCIIHexDecode /Length 5 >>\nstream\nff80>\nendstream";
+    let bytes = page_pdf(
+        "0 0 2 1",
+        resources,
+        "2 0 0 1 0 0 cm /Image Do",
+        &[image, mask],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_separations(0, Some(&fixture_proof_profile()))
+        .unwrap();
+    assert_eq!(page.planes[0].samples, [0, 0]);
+    assert_eq!(page.planes[3].samples, [16385, 8225]);
+}

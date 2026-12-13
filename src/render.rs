@@ -1614,7 +1614,7 @@ impl Renderer<'_> {
         // In a `d1` glyph, an image is read to see whether it is a
         // stencil mask (docs/adr/0075).
         let cached = num
-            .filter(|_| !self.uncolored)
+            .filter(|_| !self.uncolored && self.separation.is_none())
             .and_then(|n| self.pictures.cached(self.picture_key(n)));
         let placed = match cached {
             Some(picture) => self.place(&picture),
@@ -1649,10 +1649,15 @@ impl Renderer<'_> {
         {
             Some(b"Image") => {
                 // A `d1` glyph draws only stencil masks (docs/adr/0075).
-                if self.uncolored
-                    && self.doc.get(&stream.dict, "ImageMask")? != Some(Object::Bool(true))
-                {
-                    return Ok(());
+                if self.uncolored || self.separation.is_some() {
+                    let stencil =
+                        self.doc.get(&stream.dict, "ImageMask")? == Some(Object::Bool(true));
+                    if self.uncolored && !stencil {
+                        return Ok(());
+                    }
+                    if self.separation.is_some() && !stencil {
+                        return self.sampled_image(&stream);
+                    }
                 }
                 let (doc, rendering) = (self.doc, self.state.rendering);
                 let load = || picture::load_with(doc, &stream, rendering);
@@ -1950,6 +1955,9 @@ impl Renderer<'_> {
             dict,
             data: image.data.to_vec(),
         };
+        if self.separation.is_some() && !stencil {
+            return self.sampled_image(&stream);
+        }
         let picture = picture::load_with(self.doc, &stream, self.state.rendering)?;
         self.place(&picture)
     }
@@ -3144,7 +3152,9 @@ impl<'a> Session<'a> {
     ) -> Result<(ProofPage, PageGeometry)> {
         let source = self.page(page)?;
         let at_page = |e: Error| e.at_page(source.index + 1);
-        let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;
+        let dictionary = self.doc.page_dictionary(source).map_err(at_page)?;
+        separation::check_page_group(self.doc, &dictionary).map_err(at_page)?;
+        let profile = separation::profile(self.doc, &dictionary, profile).map_err(at_page)?;
         let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
         let mut ws = Workspace {
             separation: Some(Separation::new(&layout, profile).map_err(at_page)?),

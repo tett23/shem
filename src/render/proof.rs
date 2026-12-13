@@ -80,7 +80,13 @@ impl ProofPage {
         let p3 = DisplayTransform::new(DisplaySpace::DisplayP3)?;
         let clut = self.lookup_table(ProofDirection::CmykToXyz)?;
         let mut output = Vec::new();
-        let size = 27 * 8 + clut.bytes.len() + self.spots.len() * 257 * 3 * 8;
+        let header = 27 * 8 + clut.bytes.len();
+        let size = self
+            .spots
+            .len()
+            .checked_mul(257 * 3 * 8)
+            .and_then(|bytes| header.checked_add(bytes))
+            .ok_or_else(Error::overflow)?;
         output
             .try_reserve_exact(size)
             .map_err(|_| Error::new("the proof preview data is too large"))?;
