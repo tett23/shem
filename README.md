@@ -127,6 +127,9 @@ The exit status is 0 if nothing differs, 1 if something does, and 2 on an error.
 
 The library of the crate (`shem::render::Session`, `shem::parallel::run`) may change without a new version while shem is at v0.x.
 
+With the Rust library, use `Session::render_geometry_v1` to get a page image and its placement in the same call.
+The result includes the initial transformation matrix and lets you map image positions back to PDF coordinates with `PageGeometry::pixel_to_pdf`.
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
