@@ -1,6 +1,6 @@
 # ADR 0111: 3D 製本プレビューで背とノドを確認する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
