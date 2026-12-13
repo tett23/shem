@@ -1345,6 +1345,8 @@ pub fn draw(
     );
 }
 
+mod contone;
+pub(crate) use contone::ContoneImage;
 mod jpx;
 
 #[cfg(test)]

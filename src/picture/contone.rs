@@ -1,0 +1,206 @@
+//! Separation of sampled process-color images, before RGB conversion.
+
+use super::{
+    IMAGE, Mapping, Mask, MaskEntry, Samples, bits_per_component, check_keys, corners,
+    decode_pairs, dimensions, image_mask, jpx, key_mask, opacity_at_centers, packed, sample_mask,
+    samples, soft_mask,
+};
+use crate::color::{ColorSpace, Device, ProofProfile};
+use crate::error::{Error, Result};
+use crate::fixed::{Fixed, div_round};
+use crate::pdf::{Document, Stream};
+use crate::transparency::from_fixed;
+use std::collections::BTreeMap;
+
+/// 16-bit CMYK samples with the image's opacity in its own grid.
+pub(crate) struct ContoneImage {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    inks: Vec<[u16; 4]>,
+    mask: Option<Mask>,
+    sample_opacity: Option<Vec<u8>>,
+}
+
+impl ContoneImage {
+    pub(crate) fn load(
+        doc: &Document,
+        stream: &Stream,
+        space: ColorSpace,
+        profile: &ProofProfile,
+    ) -> Result<Self> {
+        let dict = &stream.dict;
+        if jpx::uses_jpx(doc, dict) {
+            return Err(Error::new(
+                "unsupported in page separations: JPX sample conversion",
+            ));
+        }
+        if has_spot(&space) {
+            return Err(Error::new(
+                "unsupported in page separations: sampled spot colors",
+            ));
+        }
+        check_keys(dict, IMAGE)?;
+        let n = space.components();
+        let (width, height) = dimensions(doc, dict, n)?;
+        let filters = crate::pdf::filter::Filters::from_dict(dict, |o| doc.resolve(o), true)?;
+        let allowed: &[i64] = if filters.is_jpeg() {
+            &[2, 4, 8, 12, 16]
+        } else {
+            &[1, 2, 4, 8, 16]
+        };
+        let bits = bits_per_component(doc, dict, allowed)?;
+        let samples = samples(&filters, stream, width, height, n, bits)?;
+        let raw_bits = match &samples {
+            Samples::Packed { bits, .. } => *bits,
+            Samples::Jpeg(_) => 8,
+        };
+        let raw_max = (1i128 << raw_bits) - 1;
+        let row_bytes = (width * n * raw_bits as usize).div_ceil(8);
+        let raw = |i: usize, k: usize| match &samples {
+            Samples::Packed { data, bits } => {
+                let (y, x) = (i / width, i % width);
+                packed(&data[y * row_bytes..], x * n + k, *bits)
+            }
+            Samples::Jpeg(data) => u32::from(data[i * n + k]),
+        };
+        let mask = match soft_mask(doc, dict)? {
+            Some((_, Some(_))) => {
+                return Err(Error::new(
+                    "unsupported in page separations: an image SMask with Matte",
+                ));
+            }
+            Some((mask, None)) => Some(mask),
+            None => match image_mask(doc, dict, n)? {
+                Some(MaskEntry::Stencil(mask)) => Some(mask),
+                Some(MaskEntry::Key(ranges)) => Some(key_mask(&ranges, width, height, n, raw)),
+                None => None,
+            },
+        };
+        let sample_opacity = mask
+            .as_ref()
+            .filter(|mask| (mask.width, mask.height) != (width, height))
+            .map(|mask| opacity_at_centers(mask, width, height));
+        let ranges = decode_pairs(doc, dict, n)?.unwrap_or_else(|| {
+            if matches!(space, ColorSpace::Indexed(_)) {
+                vec![[Fixed::ZERO, Fixed::from_raw((raw_max as i64) << 32)]]
+            } else {
+                space.ranges()
+            }
+        });
+        let mut converted = BTreeMap::new();
+        let mut inks = Vec::new();
+        inks.try_reserve_exact(width * height)
+            .map_err(|_| Error::new("the separated image is too large"))?;
+        let mut components = [Fixed::ZERO; 4];
+        for i in 0..width * height {
+            for (k, &[lo, hi]) in ranges.iter().enumerate() {
+                let l = i128::from(lo.raw());
+                let h = i128::from(hi.raw());
+                components[k] = Fixed::from_wide(div_round(
+                    l * raw_max + i128::from(raw(i, k)) * (h - l),
+                    raw_max,
+                ))?;
+            }
+            let ink = match converted.get(&components) {
+                Some(&cached) => cached,
+                None => {
+                    let result = separation_sample(&space, &components[..n], profile)?;
+                    if converted.len() < 65536 {
+                        converted.insert(components, result);
+                    }
+                    result
+                }
+            };
+            inks.push(ink);
+        }
+        Ok(Self {
+            width,
+            height,
+            inks,
+            mask,
+            sample_opacity,
+        })
+    }
+
+    pub(crate) fn mapping(&self, ctm: &crate::fixed::Matrix) -> Result<Option<Mapping>> {
+        Mapping::new(
+            ctm,
+            self.width,
+            self.height,
+            self.mask.as_ref().map(|m| (m.width, m.height)),
+        )
+    }
+
+    pub(crate) fn sample(&self, mapping: &Mapping, x: usize, y: usize) -> ([u16; 4], u8) {
+        let u = mapping.u.at(x, y).units();
+        let v = mapping.v.at(x, y).units();
+        let (i0, i1, j0, j1, fx, fy) = corners(u, v, self.width, self.height);
+        let indices = [
+            j0 * self.width + i0,
+            j0 * self.width + i1,
+            j1 * self.width + i0,
+            j1 * self.width + i1,
+        ];
+        let (fx, fy) = (fx as u64, fy as u64);
+        let (gx, gy) = ((1 << 16) - fx, (1 << 16) - fy);
+        let plain = [gx * gy, fx * gy, gx * fy, fx * fy];
+        let mut weights = plain;
+        if let Some(opacity) = self
+            .sample_opacity
+            .as_deref()
+            .or_else(|| self.mask.as_ref().map(|m| m.alpha.as_slice()))
+        {
+            for (index, weight) in indices.into_iter().zip(&mut weights) {
+                *weight *= u64::from(opacity[index]);
+            }
+        }
+        let mut total: u64 = weights.iter().sum();
+        if total == 0 {
+            weights = plain;
+            total = 1 << 32;
+        }
+        let color = [0, 1, 2, 3].map(|k| {
+            let sum: u64 = indices
+                .into_iter()
+                .zip(weights)
+                .map(|(index, weight)| u64::from(self.inks[index][k]) * weight)
+                .sum();
+            div_round(i128::from(sum), i128::from(total)) as u16
+        });
+        let opacity = match (&self.mask, &mapping.mask) {
+            (Some(mask), Some((u, v))) => sample_mask(mask, u.at(x, y).units(), v.at(x, y).units()),
+            _ => 255,
+        };
+        (color, opacity)
+    }
+}
+
+fn has_spot(space: &ColorSpace) -> bool {
+    match space {
+        ColorSpace::Separation(_) | ColorSpace::DeviceN(_) => true,
+        ColorSpace::Indexed(index) => has_spot(index.base()),
+        _ => false,
+    }
+}
+
+fn separation_sample(
+    space: &ColorSpace,
+    values: &[Fixed],
+    profile: &ProofProfile,
+) -> Result<[u16; 4]> {
+    match space {
+        ColorSpace::Device(Device::Gray) => Ok([0, 0, 0, 65535 - from_fixed(values[0])]),
+        ColorSpace::Device(Device::Cmyk) => Ok([0, 1, 2, 3].map(|i| from_fixed(values[i]))),
+        ColorSpace::Indexed(table) => {
+            let index = values[0].round();
+            if !(0..=i64::from(table.hival())).contains(&index) {
+                return Err(Error::new(format!(
+                    "index {index} out of range of an Indexed color space of hival {}",
+                    table.hival()
+                )));
+            }
+            separation_sample(table.base(), table.components_at(index as usize), profile)
+        }
+        _ => profile.xyz_to_cmyk(space.proof_xyz(values, profile)?),
+    }
+}
