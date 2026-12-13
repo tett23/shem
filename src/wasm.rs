@@ -13,6 +13,8 @@ use crate::pdf::{Document, Page};
 use crate::render::render_page_with;
 use std::collections::BTreeMap;
 
+mod proof;
+
 /// The resolution, as `shem render --dpi` takes it (docs/adr/0007).
 const DPI: std::ops::RangeInclusive<u32> = 1..=1200;
 
@@ -26,6 +28,8 @@ struct Opened {
     image: Vec<u8>,
     width: u32,
     height: u32,
+    proof: Option<proof::Prepared>,
+    generation: u32,
 }
 
 /// The state of the module: the inputs, the open documents and the last
@@ -118,6 +122,8 @@ impl Module {
                 image: Vec::new(),
                 width: 0,
                 height: 0,
+                proof: None,
+                generation: 0,
             })
         });
         match opened {
@@ -277,6 +283,82 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn shem_image_height(doc: u32) -> u32 {
         with(|m| m.image(doc).map_or(0, |(_, _, h)| h))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_prepare(doc: u32) -> u32 {
+        with(|m| m.proof_approx_prepare(doc))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_ptr(doc: u32) -> u32 {
+        with(|m| {
+            m.proof_approx_bytes(doc)
+                .map_or(0, |bytes| bytes.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_len(doc: u32) -> u32 {
+        with(|m| {
+            m.proof_approx_bytes(doc)
+                .map_or(0, |bytes| bytes.len() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_plane_ptr(doc: u32, plane: u32) -> u32 {
+        with(|m| {
+            m.proof_plane(doc, plane as usize)
+                .map_or(0, |plane| plane.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_prepare(doc: u32, page: u32, profile_ptr: u32, len: u32) -> u32 {
+        with(|m| m.proof_prepare(doc, page, profile_ptr as usize, len as usize))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_manifest_ptr(doc: u32) -> u32 {
+        with(|m| m.proof_manifest(doc).map_or(0, |text| text.as_ptr() as u32))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_manifest_len(doc: u32) -> u32 {
+        with(|m| m.proof_manifest(doc).map_or(0, |text| text.len() as u32))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_render(
+        doc: u32,
+        ptr: u32,
+        len: u32,
+        flags: u32,
+        space: u32,
+    ) -> u32 {
+        with(|m| m.proof_render(doc, ptr as usize, len as usize, flags, space))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_bytes_ptr(doc: u32, generation: u32, png: u32) -> u32 {
+        with(|m| {
+            m.proof_bytes(doc, generation, png != 0)
+                .map_or(0, |bytes| bytes.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_bytes_len(doc: u32, generation: u32, png: u32) -> u32 {
+        with(|m| {
+            m.proof_bytes(doc, generation, png != 0)
+                .map_or(0, |bytes| bytes.len() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_encode(doc: u32, generation: u32) -> u32 {
+        with(|m| m.proof_encode(doc, generation))
     }
 
     #[unsafe(no_mangle)]

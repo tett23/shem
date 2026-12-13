@@ -127,6 +127,44 @@ fn adapt(white: [Fixed; 3], destination: [Fixed; 3]) -> Result<Matrix3> {
     product(&BRADFORD_INVERSE, &product(&diagonal, &BRADFORD)?)
 }
 
+/// Output encodings for a soft-proof image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplaySpace {
+    #[default]
+    Srgb,
+    DisplayP3,
+}
+
+pub(crate) struct DisplayTransform(pub(crate) Matrix3);
+
+impl DisplayTransform {
+    pub(crate) fn new(space: DisplaySpace) -> Result<Self> {
+        // D65 XYZ to linear Display P3 (CSS Color Module Level 4,
+        // sample XYZ_to_lin_P3 conversion).
+        const DISPLAY_P3_FROM_XYZ: Matrix3 = [
+            ratio(446124, 178915),
+            ratio(-333277, 357830),
+            ratio(-72051, 178915),
+            ratio(-14852, 17905),
+            ratio(63121, 35810),
+            ratio(423, 17905),
+            ratio(11844, 330415),
+            ratio(-50337, 660830),
+            ratio(316169, 330415),
+        ];
+        let white = super::icc::D50;
+        let matrix = match space {
+            DisplaySpace::Srgb => to_srgb(white)?,
+            DisplaySpace::DisplayP3 => product(&DISPLAY_P3_FROM_XYZ, &adapt(white, D65)?)?,
+        };
+        Ok(Self(matrix))
+    }
+
+    pub(crate) fn rgb(&self, xyz: [Fixed; 3]) -> Result<[u8; 3]> {
+        Ok(apply(&self.0, xyz)?.map(super::icc::encode8))
+    }
+}
+
 /// Decodes sRGB to the D50 media-relative PCS used for proofing.
 pub(super) fn srgb_xyz(input: [Fixed; 3]) -> Result<[Fixed; 3]> {
     const XYZ_FROM_SRGB: Matrix3 = [
@@ -324,4 +362,21 @@ impl Cie {
         let [r, g, b] = linear.map(|c| srgb_encode(c).map(super::component));
         Ok([r?, g?, b?])
     }
+}
+
+pub(crate) fn display_p3_profile_data() -> Result<(Matrix3, Matrix3, [Fixed; 3])> {
+    const XYZ_FROM_DISPLAY_P3: Matrix3 = [
+        ratio(608311, 1250200),
+        ratio(189793, 714400),
+        ratio(198249, 1000160),
+        ratio(35783, 156275),
+        ratio(247089, 357200),
+        ratio(198249, 2500400),
+        Fixed::ZERO,
+        ratio(32229, 714400),
+        ratio(5220557, 5000800),
+    ];
+    let d50 = super::icc::D50;
+    let adaptation = adapt(D65, d50)?;
+    Ok((product(&adaptation, &XYZ_FROM_DISPLAY_P3)?, adaptation, d50))
 }

@@ -8,6 +8,9 @@
 // way, each in a directory of its name (docs/adr/0058); the test of
 // docs/adr/0055 A2 fails without it.
 
+import { proofPdf, proofProfile } from "./proof-fixture.ts";
+import type { ProofExports } from "./proof.ts";
+
 const root = new URL("..", import.meta.url).pathname;
 const wasmPath = Deno.env.get("SHEM_WASM") ??
   `${root}target/wasm32-unknown-unknown/release/shem.wasm`;
@@ -15,7 +18,7 @@ const ppmDir = Deno.env.get("SHEM_PPM") ?? "";
 const opentypeDir = Deno.env.get("SHEM_OPENTYPE_PPM") ?? "";
 const kanikosen = `${root}tests/fixtures/golem/kanikosen.pdf`;
 
-type Exports = {
+type Exports = ProofExports & {
   memory: WebAssembly.Memory;
   shem_alloc(len: number): number;
   shem_free(ptr: number): void;
@@ -43,6 +46,17 @@ const names = [
   "shem_open",
   "shem_open_with_password",
   "shem_page_count",
+  "shem_proof_approx_len",
+  "shem_proof_approx_prepare",
+  "shem_proof_approx_ptr",
+  "shem_proof_bytes_len",
+  "shem_proof_bytes_ptr",
+  "shem_proof_encode",
+  "shem_proof_manifest_len",
+  "shem_proof_manifest_ptr",
+  "shem_proof_plane_ptr",
+  "shem_proof_prepare",
+  "shem_proof_render",
   "shem_render",
 ];
 
@@ -247,4 +261,59 @@ Deno.test("an input that cannot be allocated is 0 with a message", async () => {
   const ptr = ex.shem_alloc(16);
   assert(ptr !== 0, "a small input");
   ex.shem_free(ptr);
+});
+
+Deno.test("ADR 0086 I5, I7: Wasm returns fixed RGBA and a generation-matched PNG", async () => {
+  const ex = await instance();
+  const doc = open(ex, proofPdf(), 72);
+  assert(doc !== 0, error(ex));
+  const profile = proofProfile();
+  const p = ex.shem_alloc(profile.length);
+  new Uint8Array(ex.memory.buffer, p, profile.length).set(profile);
+  assert(ex.shem_proof_prepare(doc, 0, p, profile.length) === 1, error(ex));
+  ex.shem_free(p);
+  assert(ex.shem_proof_approx_prepare(doc) === 1, error(ex));
+  assert(
+    ex.shem_proof_approx_len(doc) === (27 + 17 ** 4 * 3) * 8,
+    "forward LUT size differs",
+  );
+  for (let i = 0; i < 4; i++) {
+    const ptr = ex.shem_proof_plane_ptr(doc, i);
+    assert(ptr !== 0, "missing proof plane");
+    assert(
+      String(new Uint16Array(ex.memory.buffer, ptr, 2)) === "8192,0",
+      "proof plane differs",
+    );
+  }
+  const mask = ex.shem_alloc(4);
+  new Uint8Array(ex.memory.buffer, mask, 4).fill(1);
+  const first = ex.shem_proof_render(doc, mask, 4, 0, 0);
+  assert(first !== 0, error(ex));
+  const rgba = new Uint8Array(
+    ex.memory.buffer,
+    ex.shem_proof_bytes_ptr(doc, first, 0),
+    ex.shem_proof_bytes_len(doc, first, 0),
+  );
+  assert(
+    String(rgba) === "0,0,0,255,255,255,255,255",
+    "confirmed RGBA differs",
+  );
+  assert(ex.shem_proof_encode(doc, first) === 1, error(ex));
+  const png = new Uint8Array(
+    ex.memory.buffer,
+    ex.shem_proof_bytes_ptr(doc, first, 1),
+    ex.shem_proof_bytes_len(doc, first, 1),
+  );
+  assert(
+    String(png.slice(0, 8)) === "137,80,78,71,13,10,26,10",
+    "PNG magic differs",
+  );
+  const second = ex.shem_proof_render(doc, mask, 4, 2, 1);
+  assert(second > first, error(ex));
+  assert(
+    ex.shem_proof_bytes_len(doc, first, 0) === 0,
+    "a prior generation is still available",
+  );
+  ex.shem_free(mask);
+  ex.shem_close(doc);
 });

@@ -32,6 +32,7 @@ mod group;
 mod measure;
 mod mesh;
 mod pattern;
+mod proof;
 mod separation;
 mod shading;
 mod text_context;
@@ -40,6 +41,7 @@ pub(crate) use fallback::FallbackNotice;
 use fallback::{Marking, Plan};
 pub use geometry::PageGeometry;
 pub(crate) use geometry::PageLayout;
+pub use proof::{ProofImage, ProofPage};
 use separation::{Ink, Overprint, Separation};
 pub use separation::{Planar, Plane};
 
@@ -48,15 +50,15 @@ const MAX_PIXELS: u128 = 1 << 28;
 
 /// The most levels of forms within forms, the page being level 0
 /// (docs/adr/0027).
-const MAX_FORM_DEPTH: usize = 8;
+pub(crate) const MAX_FORM_DEPTH: usize = 8;
 /// The most levels of Type3 glyphs within Type3 glyphs (docs/adr/0075).
 const MAX_TYPE3_DEPTH: usize = 8;
 // The limits on the forms placed in a page, the bytes of their contents,
 // the nesting of q (the q of a form included) and the clips that are
 // alive at once (docs/adr/0030).
-const MAX_FORMS_IN_PAGE: usize = 4096;
-const MAX_FORM_BYTES_IN_PAGE: usize = 1 << 26;
-const MAX_Q_DEPTH: usize = 64;
+pub(crate) const MAX_FORMS_IN_PAGE: usize = 4096;
+pub(crate) const MAX_FORM_BYTES_IN_PAGE: usize = 1 << 26;
+pub(crate) const MAX_Q_DEPTH: usize = 64;
 const MAX_CLIPS: usize = 16;
 /// The most flattened outline points retained by one text clip (docs/adr/0040).
 const MAX_TEXT_CLIP_POINTS: usize = 1 << 20;
@@ -2143,10 +2145,11 @@ impl Renderer<'_> {
     /// default color spaces read once (docs/adr/0065).
     fn resolved_color_spaces(&mut self, reference: Ref) -> &Result<ResolvedColorSpaces> {
         let (doc, resources, functions) = (self.doc, &self.resources, &mut self.functions);
+        let proof = self.separation.is_some();
         self.color_spaces.entry(reference).or_insert_with(|| {
             count_color_space_resolution();
             let dict = doc.get_dict(resources, "ColorSpace")?;
-            let mut device = |device| with_default(doc, dict.as_ref(), device, functions);
+            let mut device = |device| with_default(doc, dict.as_ref(), device, functions, proof);
             let (gray, rgb, cmyk) = (
                 device(Device::Gray),
                 device(Device::Rgb),
@@ -2200,6 +2203,9 @@ impl Renderer<'_> {
                     _ => Err(Error::new("malformed Pattern color space")),
                 }
             }
+            _ if self.separation.is_some() => {
+                ColorSpace::load_for_proof(self.doc, &space, &mut self.functions).map(Space::Color)
+            }
             _ => ColorSpace::load_cached(self.doc, &space, &mut self.functions).map(Space::Color),
         }
     }
@@ -2209,8 +2215,9 @@ impl Renderer<'_> {
     /// (docs/adr/0065).
     fn device_color_space(&mut self, device: Device) -> Result<ColorSpace> {
         let (doc, functions) = (self.doc, &mut self.functions);
+        let proof = self.separation.is_some();
         match self.resources.get(b"ColorSpace".as_slice()) {
-            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions),
+            Some(Object::Dict(spaces)) => with_default(doc, Some(spaces), device, functions, proof),
             Some(Object::Ref(reference)) => {
                 let reference = *reference;
                 match self.resolved_color_spaces(reference) {
@@ -2220,7 +2227,13 @@ impl Renderer<'_> {
             }
             Some(_) => {
                 let spaces = self.doc.get_dict(&self.resources, "ColorSpace")?;
-                with_default(self.doc, spaces.as_ref(), device, &mut self.functions)
+                with_default(
+                    self.doc,
+                    spaces.as_ref(),
+                    device,
+                    &mut self.functions,
+                    proof,
+                )
             }
             None => Ok(ColorSpace::Device(device)),
         }
@@ -2767,12 +2780,17 @@ fn with_default(
     spaces: Option<&Dict>,
     device: Device,
     functions: &mut crate::function::Cache,
+    proof: bool,
 ) -> Result<ColorSpace> {
     let default = device.default_name();
     let Some(value) = spaces.map(|s| doc.get(s, default)).transpose()?.flatten() else {
         return Ok(ColorSpace::Device(device));
     };
-    let space = ColorSpace::load_cached(doc, &value, functions)?;
+    let space = if proof {
+        ColorSpace::load_for_proof(doc, &value, functions)?
+    } else {
+        ColorSpace::load_cached(doc, &value, functions)?
+    };
     if space.components() != device.components() {
         return Err(Error::new(format!(
             "{default} of {} components",
@@ -3114,6 +3132,16 @@ impl<'a> Session<'a> {
         page: usize,
         profile: Option<&[u8]>,
     ) -> Result<(Planar, PageGeometry)> {
+        self.render_proof_page(page, profile)
+            .map(|(proof, geometry)| (proof.into_planar(), geometry))
+    }
+
+    /// Separates one page for reusable soft-proof output (docs/adr/0086).
+    pub fn render_proof_page(
+        &self,
+        page: usize,
+        profile: Option<&[u8]>,
+    ) -> Result<(ProofPage, PageGeometry)> {
         let source = self.page(page)?;
         let at_page = |e: Error| e.at_page(source.index + 1);
         let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;

@@ -23,7 +23,7 @@ pub const MAX_PROFILE_BYTES: usize = 1 << 24;
 const MAX_GRID_POINTS: usize = 1 << 24;
 
 /// The D50 illuminant of the PCS as ICC.1 encodes it (s15Fixed16).
-pub(super) const D50: [Fixed; 3] = [
+pub(crate) const D50: [Fixed; 3] = [
     Fixed::from_raw(0xf6d6 << 16),
     Fixed::ONE,
     Fixed::from_raw(0xd32d << 16),
@@ -673,6 +673,17 @@ impl<'a> Tags<'a> {
 }
 
 impl Icc {
+    pub(super) fn parse_for_proof(d: &[u8], n: usize) -> Option<Self> {
+        if d.len() > MAX_PROFILE_BYTES
+            || u32_at(d, 0)? as usize != d.len()
+            || !matches!(d.get(8)?, 2 | 4)
+        {
+            return None;
+        }
+        proof::strict_tags(d)?;
+        Self::parse(d, n)
+    }
+
     /// Reads a profile of `n` components; none if it cannot be read
     /// (docs/adr/0066).
     pub fn parse(d: &[u8], n: usize) -> Option<Icc> {
@@ -881,7 +892,7 @@ fn thresholds() -> &'static [Fixed] {
 }
 
 /// The 8-bit sRGB of a linear value: the step whose range holds it.
-fn encode8(c: Fixed) -> u8 {
+pub(super) fn encode8(c: Fixed) -> u8 {
     thresholds().partition_point(|&t| t <= c) as u8
 }
 

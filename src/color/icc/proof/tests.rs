@@ -136,3 +136,25 @@ fn adr0086_i6_malformed_output_profiles_are_rejected() {
         assert!(ProofProfile::parse(&changed).is_err(), "offset {offset}");
     }
 }
+
+#[test]
+fn adr0086_i7_lookup_tables_have_the_specified_axes_and_samples() {
+    let profile = ProofProfile::parse(&fixture_profile()).unwrap();
+    let forward = profile.lookup_table(ProofDirection::CmykToXyz).unwrap();
+    assert_eq!(forward.version, 1);
+    assert_eq!(forward.profile_sha256, profile.sha256);
+    assert_eq!(forward.axes, b"CMYK");
+    assert_eq!(forward.points, [17; 4]);
+    assert_eq!(forward.sample, ProofSample::SignedQ32_32);
+    assert_eq!(forward.bytes.len(), 17usize.pow(4) * 3 * 8);
+    // Ignore the all-zero ink special case. Vary K then Y.
+    assert_eq!(&forward.bytes[24..48], &[0; 24]);
+    assert_ne!(&forward.bytes[17 * 24..18 * 24], &[0; 24]);
+
+    let reverse = profile.lookup_table(ProofDirection::XyzToCmyk).unwrap();
+    assert_eq!(reverse.axes, b"XYZ");
+    assert_eq!(reverse.points, [33; 3]);
+    assert_eq!(reverse.sample, ProofSample::Unsigned16);
+    assert_eq!(reverse.bytes.len(), 33usize.pow(3) * 4 * 2);
+    assert_eq!(&reverse.bytes[reverse.bytes.len() - 8..], &[255; 8]);
+}
