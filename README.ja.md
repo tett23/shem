@@ -133,12 +133,25 @@ Rust ライブラリの `Session::render_geometry_v1` は、ページ画像と�
 
 Rust ライブラリの `Session::render_separations(page, profile)` は、プロセス色と特色の版を 16 ビットの平面配列で返す。
 CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力インテントを使う場合は `None` を渡す。
-返り値にはページの幾何情報も含む。分版経路ではパス、文字の輪郭、ステンシルマスクを描く。標本画像、パターン、シェーディング、透明グループ、ソフトマスクではエラーを返す。
+返り値にはページの幾何情報も含む。分版経路ではパス、文字の輪郭、ステンシルマスク、プロセス色の標本画像と、分離もノックアウトもしない不透明な CMYK 透明グループを描く。
+特色の標本画像、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディングと、別個の合成を要する透明ではエラーを返す。
 
 ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
 `image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
 
 Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
+
+### テキストの抽出
+
+現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
+`--pages` は 1 始まりの閉区間を選び、`--literal` は指定した文字列を含む行を出す。
+`--format json` は文字列の位置と復号の診断を出す。
+出力は内容ストリームに従うため、人が読む順と異なることがある。
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
 
 ### RIP の入力検査
 
@@ -168,7 +181,7 @@ import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 
 [Canvas アダプター](wasm/proof.ts) に wasm のエクスポート、HTML Canvas、開いた文書の番号、0 始まりのページと、必要なら CMYK の ICC プロファイルをバイト列で渡す。
 `prepareProofCanvas` はすべての版を sRGB で表示する。`view.draw(settings)` で版の表示、シミュレーションと表示色空間を変更できる。`view.png()` で現在の確定画像を保存する。
-Canvas アダプターは Rust が確定した RGBA を WebGL2 で表示する。選んだ描画バッファの色空間に対応するブラウザが要る。
+操作中は `view.preview(settings)` で WebGL2 の概算を表示できる。`view.confirm(generation)` は、同じ世代を Rust が確定した RGBA に切り替える。選んだ描画バッファの色空間に対応するブラウザが要る。
 
 | 関数 | 引数 | 戻り値 |
 |---|---|---|

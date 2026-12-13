@@ -1140,7 +1140,7 @@ pub(crate) fn parse_into_for_version<'a>(
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
 ) -> Result<()> {
-    parse_with(content, ops, version, None, &inline_components)
+    parse_with(content, ops, version, None, &inline_components, None)
 }
 
 /// [`parse_into_for_version`] with the color spaces of the inline images
@@ -1151,7 +1151,20 @@ pub(crate) fn parse_into_with_spaces<'a>(
     version: (u16, u16),
     spaces: Spaces,
 ) -> Result<()> {
-    parse_with(content, ops, version, None, spaces)
+    parse_with(content, ops, version, None, spaces, None)
+}
+
+/// Reads the same operators as the drawing parser and keeps the property
+/// lists of BDC keyed by the operator offsets for text extraction.
+pub(crate) fn parse_text_into<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+    spaces: Spaces,
+) -> Result<std::collections::BTreeMap<usize, Object>> {
+    let mut properties = std::collections::BTreeMap::new();
+    parse_with(content, ops, version, None, spaces, Some(&mut properties))?;
+    Ok(properties)
 }
 
 /// The kind of a Type3 glyph: `d0` for a glyph with its own colors, `d1`
@@ -1172,7 +1185,7 @@ pub(crate) fn parse_glyph_procedure<'a>(
 ) -> Result<(GlyphKind, Vec<Op<'a>>)> {
     let mut ops = Vec::new();
     let mut kind = None;
-    parse_with(content, &mut ops, version, Some(&mut kind), spaces)?;
+    parse_with(content, &mut ops, version, Some(&mut kind), spaces, None)?;
     let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
     Ok((kind, ops))
 }
@@ -1198,6 +1211,7 @@ fn parse_with<'a>(
     version: (u16, u16),
     mut glyph: Option<&mut Option<GlyphKind>>,
     spaces: Spaces,
+    mut properties: Option<&mut std::collections::BTreeMap<usize, Object>>,
 ) -> Result<()> {
     ops.clear();
     let mut lx = Lexer::new(content, 0);
@@ -1254,6 +1268,16 @@ fn parse_with<'a>(
                 state
                     .check(k, &op, place)
                     .map_err(|m| Error::new(m).at_offset(at))?;
+                if k == b"BDC"
+                    && let Some(properties) = properties.as_deref_mut()
+                {
+                    let property = match &mut operands[1] {
+                        Operand::Name(name) => Object::Name(name.to_vec()),
+                        Operand::Object(Object::Dict(dict)) => Object::Dict(std::mem::take(dict)),
+                        _ => unreachable!("the parser checked BDC"),
+                    };
+                    properties.insert(at, property);
+                }
                 ops.push(Op {
                     offset: at,
                     operator: op,

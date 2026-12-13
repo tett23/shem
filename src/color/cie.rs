@@ -135,7 +135,7 @@ pub enum DisplaySpace {
     DisplayP3,
 }
 
-pub(crate) struct DisplayTransform(Matrix3);
+pub(crate) struct DisplayTransform(pub(crate) Matrix3);
 
 impl DisplayTransform {
     pub(crate) fn new(space: DisplaySpace) -> Result<Self> {
@@ -186,7 +186,7 @@ pub(super) fn srgb_xyz(input: [Fixed; 3]) -> Result<[Fixed; 3]> {
             let base = value
                 .checked_add(ratio(55, 1000))?
                 .checked_div(ratio(1055, 1000))?;
-            math::pow(base, ratio(12, 5))
+            super::icc::proof::rational_power(base, 12, 5)
         }
     };
     let [r, g, b] = input.map(decode);
@@ -321,10 +321,18 @@ impl Cie {
 
     /// The XYZ of the components under the white point.
     fn xyz(&self, v: &[Fixed]) -> Result<[Fixed; 3]> {
+        self.xyz_with(v, math::pow)
+    }
+
+    fn xyz_with(
+        &self,
+        v: &[Fixed],
+        power: fn(Fixed, Fixed) -> Result<Fixed>,
+    ) -> Result<[Fixed; 3]> {
         let unit = |x: Fixed| x.clamp(Fixed::ZERO, Fixed::ONE);
         match &self.family {
             Family::Gray { gamma } => {
-                let a = math::pow(unit(v[0]), *gamma)?;
+                let a = power(unit(v[0]), *gamma)?;
                 Ok([
                     self.white[0].checked_mul(a)?,
                     a,
@@ -332,7 +340,7 @@ impl Cie {
                 ])
             }
             Family::Rgb { gamma, matrix } => {
-                let abc = [0, 1, 2].map(|i| math::pow(unit(v[i]), gamma[i]));
+                let abc = [0, 1, 2].map(|i| power(unit(v[i]), gamma[i]));
                 let [a, b, c] = abc;
                 let abc = [a?, b?, c?];
                 // X = XA A + XB B + XC C, and so on.
@@ -353,7 +361,12 @@ impl Cie {
     }
 
     pub(super) fn proof_xyz(&self, values: &[Fixed]) -> Result<[Fixed; 3]> {
-        apply(&adapt(self.white, super::icc::D50)?, self.xyz(values)?)
+        apply(
+            &adapt(self.white, super::icc::D50)?,
+            self.xyz_with(values, |base, exponent| {
+                super::icc::proof::rational_power(base, exponent.raw(), 1 << 32)
+            })?,
+        )
     }
 
     /// The 8-bit sRGB of the components.

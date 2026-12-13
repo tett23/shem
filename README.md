@@ -132,12 +132,24 @@ The result includes the initial transformation matrix and lets you map image pos
 
 The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
-The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
+The result includes the page geometry. The planar renderer handles paths, text outlines, stencil masks, sampled process colors, and non-isolated opaque CMYK transparency groups without knockout.
+Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, shadings, and transparency that requires separate compositing return an error.
 
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
+
+### Extract text
+
+In builds from the current source, `shem text` extracts the PDF's text locally.
+Use `--pages` for a 1-based inclusive range, `--literal` to find lines containing a string, or `--format json` for run positions and decoding diagnostics.
+Text follows the order of the content stream, which can differ from reading order.
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
 
 ### Inspect RIP inputs
 
@@ -166,7 +178,7 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 
 The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
 `prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
-The Canvas adapter uses WebGL2 to display the confirmed RGBA pixels produced by Rust. The program needs a browser with support for the requested drawing-buffer color space.
+Use `view.preview(settings)` for an approximate WebGL2 view during an interaction and `view.confirm(generation)` to replace it with the RGBA that Rust computes for that generation. The program needs a browser with support for the requested drawing-buffer color space.
 
 | Function | Arguments | Returns |
 |---|---|---|

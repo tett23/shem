@@ -286,6 +286,35 @@ mod exports {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_prepare(doc: u32) -> u32 {
+        with(|m| m.proof_approx_prepare(doc))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_ptr(doc: u32) -> u32 {
+        with(|m| {
+            m.proof_approx_bytes(doc)
+                .map_or(0, |bytes| bytes.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_approx_len(doc: u32) -> u32 {
+        with(|m| {
+            m.proof_approx_bytes(doc)
+                .map_or(0, |bytes| bytes.len() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_plane_ptr(doc: u32, plane: u32) -> u32 {
+        with(|m| {
+            m.proof_plane(doc, plane as usize)
+                .map_or(0, |plane| plane.as_ptr() as u32)
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn shem_proof_prepare(doc: u32, page: u32, profile_ptr: u32, len: u32) -> u32 {
         with(|m| m.proof_prepare(doc, page, profile_ptr as usize, len as usize))
     }
