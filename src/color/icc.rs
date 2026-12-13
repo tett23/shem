@@ -881,7 +881,7 @@ fn thresholds() -> &'static [Fixed] {
 }
 
 /// The 8-bit sRGB of a linear value: the step whose range holds it.
-fn encode8(c: Fixed) -> u8 {
+pub(super) fn encode8(c: Fixed) -> u8 {
     thresholds().partition_point(|&t| t <= c) as u8
 }
 

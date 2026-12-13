@@ -1,6 +1,6 @@
 //! Planar output from the page interpreter (docs/adr/0086).
 
-use super::{PageLayout, Paint, Renderer, Space};
+use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate};
 use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
@@ -42,6 +42,7 @@ const MAX_SAMPLES: usize = 1 << 27;
 pub(super) enum Ink {
     Channels {
         values: Vec<(Plate, u16)>,
+        alternates: Vec<(Vec<u8>, SpotAlternate)>,
         direct_cmyk: bool,
     },
     All(u16),
@@ -56,6 +57,7 @@ impl Ink {
         let values = (0..4).map(Plate::Process).zip(values).collect();
         Self::Channels {
             values,
+            alternates: Vec::new(),
             direct_cmyk,
         }
     }
@@ -72,6 +74,7 @@ pub(super) struct Separation {
     width: usize,
     height: usize,
     planes: BTreeMap<Plate, Vec<u16>>,
+    spots: BTreeMap<Vec<u8>, SpotAlternate>,
     future_spots: Vec<u16>,
     profile: ProofProfile,
     pub(super) stroke: bool,
@@ -94,12 +97,13 @@ impl Separation {
                 .map(|i| Ok((Plate::Process(i), fill()?)))
                 .collect::<Result<_>>()?,
             future_spots: fill()?,
+            spots: BTreeMap::new(),
             profile,
             stroke: false,
         })
     }
 
-    pub(super) fn finish(self) -> Planar {
+    pub(super) fn finish(self) -> ProofPage {
         let planes = self
             .planes
             .into_iter()
@@ -111,15 +115,27 @@ impl Separation {
                 Plane { name, samples }
             })
             .collect();
-        Planar {
-            width: self.width,
-            height: self.height,
-            planes,
-        }
+        ProofPage::new(
+            Planar {
+                width: self.width,
+                height: self.height,
+                planes,
+            },
+            self.profile,
+            self.spots,
+        )
     }
 
     fn add_spots(&mut self, ink: &Ink) -> Result<()> {
-        if let Ink::Channels { values, .. } = ink {
+        if let Ink::Channels {
+            values, alternates, ..
+        } = ink
+        {
+            for (name, alternate) in alternates {
+                self.spots
+                    .entry(name.clone())
+                    .or_insert_with(|| alternate.clone());
+            }
             for (plate, _) in values {
                 if !self.planes.contains_key(plate) {
                     let count = self.planes.len() + 2;
@@ -144,6 +160,7 @@ impl Separation {
             Ink::Channels {
                 values,
                 direct_cmyk,
+                ..
             } => match values.iter().find(|(key, _)| key == plate) {
                 Some((_, 0)) if overprint && nonzero && *direct_cmyk => None,
                 Some((_, v)) => Some(*v),
@@ -304,25 +321,53 @@ impl Renderer<'_> {
                         }
                     }
                 }
-                let values: Vec<_> = tint
-                    .names()
-                    .iter()
-                    .zip(values)
-                    .filter(|(name, _)| name.as_slice() != b"None")
-                    .map(|(name, value)| {
-                        let process = reserved.get(name).copied().or_else(|| {
-                            PROCESS.iter().position(|&key| key == name).map(|i| i as u8)
-                        });
-                        let plate =
-                            process.map_or_else(|| Plate::Spot(name.clone()), Plate::Process);
-                        (plate, alpha::from_fixed(*value))
-                    })
-                    .collect();
-                if values.is_empty() {
+                let colorants = tint
+                    .attributes()
+                    .map(|dict| self.doc.get_dict(dict, "Colorants"))
+                    .transpose()?
+                    .flatten();
+                let mut channels = Vec::new();
+                let mut alternates = Vec::new();
+                for (component, (name, value)) in tint.names().iter().zip(values).enumerate() {
+                    if name == b"None" {
+                        continue;
+                    }
+                    let process = reserved
+                        .get(name)
+                        .copied()
+                        .or_else(|| PROCESS.iter().position(|&key| key == name).map(|i| i as u8));
+                    let plate = if let Some(i) = process {
+                        Plate::Process(i)
+                    } else {
+                        let entry = colorants.as_ref().and_then(|entries| entries.get(name));
+                        let alternate = if let Some(entry) = entry {
+                            match ColorSpace::load(self.doc, entry)? {
+                                ColorSpace::Separation(tint) if tint.names()[0] == *name => {
+                                    SpotAlternate { tint, component: 0 }
+                                }
+                                _ => {
+                                    return Err(Error::new(
+                                        "a DeviceN Colorants entry must be the spot's Separation",
+                                    ));
+                                }
+                            }
+                        } else {
+                            SpotAlternate {
+                                tint: Arc::clone(tint),
+                                component,
+                            }
+                        };
+                        alternates.push((name.clone(), alternate));
+                        Plate::Spot(name.clone())
+                    };
+                    channels.push((plate, alpha::from_fixed(*value)));
+                }
+                if channels.is_empty() {
                     return Ok(None);
                 }
                 Ink::Channels {
-                    values,
+                    values: channels,
+                    alternates,
                     direct_cmyk: false,
                 }
             }

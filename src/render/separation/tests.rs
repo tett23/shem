@@ -99,3 +99,93 @@ fn adr0086_a1_illustrator_spot_names_keep_their_independent_planes() {
         }
     }
 }
+
+fn proof_profile_with_black() -> Vec<u8> {
+    let mut profile = fixture_proof_profile();
+    let tag = u32::from_be_bytes(profile[148..152].try_into().unwrap()) as usize;
+    // The first B2A1 vertex starts after the header and the three pairs
+    // of input samples. The forward transform maps these inputs below D50.
+    profile[tag + 64..tag + 72].copy_from_slice(&[32, 0, 32, 0, 32, 0, 32, 0]);
+    profile
+}
+
+#[test]
+fn adr0086_a2_paper_and_black_are_independent_settings() {
+    use crate::color::{DisplaySpace, Simulation};
+
+    let bytes = page_pdf("0 0 2 1", "", ".125 .125 .125 .125 k 0 0 1 1 re f", &[]);
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_proof_page(0, Some(&proof_profile_with_black()))
+        .unwrap();
+    let visible = [true; 4];
+    let image = |paper_white, black_ink| {
+        page.image(
+            &visible,
+            Simulation {
+                paper_white,
+                black_ink,
+            },
+            DisplaySpace::Srgb,
+        )
+        .unwrap()
+        .rgba
+    };
+    let default = image(false, false);
+    assert_eq!(default, [0, 0, 0, 255, 255, 255, 255, 255]);
+    let black = image(false, true);
+    assert!(black[..3].iter().all(|&value| value > 0));
+    assert_eq!(black[4..], [255; 4]);
+    let paper = image(true, false);
+    assert_eq!(paper, image(true, true));
+    assert_ne!(paper[4..], [255; 4]);
+}
+
+#[test]
+fn adr0086_i2_i3_hidden_spots_leave_the_planes_and_the_paper_alone() {
+    use crate::color::{DisplaySpace, Simulation};
+
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [.5] /N 1 >>";
+    let bytes = page_pdf(
+        "0 0 2 1",
+        &format!(
+            "/ColorSpace << /A [/Separation /A /DeviceGray {tint}] /B [/Separation /B /DeviceGray {tint}] >> \
+             /ExtGState << /Together << /op true >> >>"
+        ),
+        "/Together gs /A cs 1 scn 0 0 1 1 re f /B cs 1 scn 0 0 1 1 re f",
+        &[],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_proof_page(0, Some(&proof_profile_with_black()))
+        .unwrap();
+    let display = |a, b| {
+        page.image(
+            &[false, false, false, false, a, b],
+            Simulation {
+                paper_white: false,
+                black_ink: true,
+            },
+            DisplaySpace::Srgb,
+        )
+        .unwrap()
+    };
+    let invisible = display(false, false);
+    let single = display(true, false);
+    let double = display(true, true);
+    assert_eq!(invisible.rgba, [255; 8]);
+    assert_eq!(single.rgba, display(false, true).rgba);
+    assert!(
+        double.rgba[..3]
+            .iter()
+            .zip(&single.rgba)
+            .all(|(two, one)| two < one)
+    );
+    assert_eq!(double.rgba[4..], [255; 4]);
+    assert!(!invisible.approximates_spots);
+    assert!(double.approximates_spots);
+    assert_eq!(page.planar().planes[4].samples, [65535, 0]);
+    assert_eq!(page.planar().planes[5].samples, [65535, 0]);
+}

@@ -330,10 +330,13 @@ impl ProofProfile {
 
     /// Converts CMYK coverages to media-relative XYZ.
     pub fn cmyk_to_xyz(&self, cmyk: [u16; 4]) -> Result<[Fixed; 3]> {
-        if cmyk == [0; 4] {
+        self.cmyk_fixed_to_xyz(cmyk.map(crate::transparency::to_fixed))
+    }
+
+    fn cmyk_fixed_to_xyz(&self, input: [Fixed; 4]) -> Result<[Fixed; 3]> {
+        if input == [Fixed::ZERO; 4] {
             return Ok(D50);
         }
-        let input = cmyk.map(|v| Fixed::from_raw(div_round(i128::from(v) * UNIT, 65535) as i64));
         pcs_xyz(self.forward.pcs, self.forward.eval::<4, 3>(input)?)
     }
 
@@ -391,3 +394,6 @@ fn encode_xyz(pcs: Pcs, xyz: [Fixed; 3]) -> Result<[Fixed; 3]> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+mod calibration;
+pub use calibration::{ProofDirection, ProofSample, ProofTable, Simulation};

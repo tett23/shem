@@ -135,7 +135,11 @@ Rust ライブラリの `Session::render_separations(page, profile)` は、プ�
 CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力インテントを使う場合は `None` を渡す。
 返り値にはページの幾何情報も含む。分版経路ではパス、文字の輪郭、ステンシルマスクを描く。標本画像、パターン、シェーディング、透明グループ、ソフトマスクではエラーを返す。
 
+ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
+`image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
+
 ### システムフォント
+
 
 
 CLI は、同梱の代替で描けないものを、機械に入っているフォント（システムフォント）で描く。埋め込まない `Symbol`、`ZapfDingbats` とそのほかの記号のフォント、Tamil や Thai などの同梱のフォントに無い文字である。
@@ -151,6 +155,10 @@ macOS では `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/
 `shem.wasm` は、ブラウザ（Web Worker）か Deno の中で、ページを RGBA に描く。
 import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 関数は 32 ビットの整数（メモリの中のポインタ、長さ、番号）を受け取って返す。
+
+[Canvas アダプター](wasm/proof.ts) に wasm のエクスポート、HTML Canvas、開いた文書の番号、0 始まりのページと、必要なら CMYK の ICC プロファイルをバイト列で渡す。
+`prepareProofCanvas` はすべての版を sRGB で表示する。`view.draw(settings)` で版の表示、シミュレーションと表示色空間を変更できる。`view.png()` で現在の確定画像を保存する。
+Canvas アダプターは Rust が確定した RGBA を WebGL2 で表示する。選んだ描画バッファの色空間に対応するブラウザが要る。
 
 | 関数 | 引数 | 戻り値 |
 |---|---|---|

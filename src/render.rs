@@ -32,6 +32,7 @@ mod group;
 mod measure;
 mod mesh;
 mod pattern;
+mod proof;
 mod separation;
 mod shading;
 mod text_context;
@@ -40,6 +41,7 @@ pub(crate) use fallback::FallbackNotice;
 use fallback::{Marking, Plan};
 pub use geometry::PageGeometry;
 pub(crate) use geometry::PageLayout;
+pub use proof::{ProofImage, ProofPage};
 use separation::{Ink, Overprint, Separation};
 pub use separation::{Planar, Plane};
 
@@ -3114,6 +3116,16 @@ impl<'a> Session<'a> {
         page: usize,
         profile: Option<&[u8]>,
     ) -> Result<(Planar, PageGeometry)> {
+        self.render_proof_page(page, profile)
+            .map(|(proof, geometry)| (proof.into_planar(), geometry))
+    }
+
+    /// Separates one page for reusable soft-proof output (docs/adr/0086).
+    pub fn render_proof_page(
+        &self,
+        page: usize,
+        profile: Option<&[u8]>,
+    ) -> Result<(ProofPage, PageGeometry)> {
         let source = self.page(page)?;
         let at_page = |e: Error| e.at_page(source.index + 1);
         let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;

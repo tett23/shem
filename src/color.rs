@@ -16,10 +16,11 @@ use std::sync::Arc;
 mod cie;
 mod icc;
 
-pub use cie::{Cie, srgb_encode};
-pub use icc::proof::ProofProfile;
+pub use cie::{Cie, DisplaySpace, srgb_encode};
+pub(crate) use cie::{DisplayTransform, display_p3_profile_data};
 #[cfg(test)]
 pub(crate) use icc::proof::tests::fixture_profile as fixture_proof_profile;
+pub use icc::proof::{ProofDirection, ProofProfile, ProofSample, ProofTable, Simulation};
 pub use icc::{Icc, MAX_PROFILE_BYTES};
 
 /// How the colors of ICC profiles are rendered: the rendering intent and
@@ -210,6 +211,18 @@ impl Tint {
     pub(crate) fn attributes(&self) -> Option<&Dict> {
         self.attributes.as_ref()
     }
+    pub(crate) fn proof_component(
+        &self,
+        component: usize,
+        amount: Fixed,
+        profile: &ProofProfile,
+    ) -> Result<[Fixed; 3]> {
+        let mut values = vec![Fixed::ZERO; self.names.len()];
+        values[component] = amount;
+        self.alternate
+            .proof_xyz(&self.function.eval(&values)?, profile)
+    }
+
     fn rgb(&self, values: &[Fixed], rendering: Rendering) -> Result<[u8; 3]> {
         if self.colorants == Colorants::All {
             return Ok(gray(

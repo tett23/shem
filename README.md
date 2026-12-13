@@ -134,7 +134,11 @@ The Rust library also returns separate 16-bit process and spot planes through `S
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
 The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
 
+For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
+Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
+
 ### System fonts
+
 
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
@@ -150,6 +154,10 @@ The library uses system fonts only when given the directories (`Session::with_sy
 `shem.wasm` renders pages to RGBA in a browser (a Web Worker) or in Deno.
 It has no imports: `WebAssembly.instantiate(module, {})` loads it.
 Its functions take and return 32-bit integers: pointers into its memory, lengths and numbers.
+
+The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
+`prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
+The Canvas adapter uses WebGL2 to display the confirmed RGBA pixels produced by Rust. The program needs a browser with support for the requested drawing-buffer color space.
 
 | Function | Arguments | Returns |
 |---|---|---|

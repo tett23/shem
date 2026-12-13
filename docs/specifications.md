@@ -122,6 +122,21 @@ shem --help
 Separation の `All` は全版に適用し、`None` は描かない。
 標本画像、パターン、シェーディング、透明グループ、ソフトマスクと Normal 以外のブレンドモードに出会うとエラーを返す。
 
+### ソフトプルーフ
+
+`Session::render_proof_page` は印刷条件と分版を保持した `ProofPage` を返す。`ProofPage::image` は版ごとの表示設定、紙白と黒インキの設定、表示色空間を受け取り、表示条件に合わせた不透明な RGBA を返す。
+版の表示を切り替えたときは、分版済みの画素を保持したまま、非表示の版を濃度 0 として合成する。
+特色を表示する場合は、PDF の代替色で濃度ごとの見え方を近似する（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)）。
+
+プロセス版は出力プロファイルの `A2B1` を通して評価し、インキ量がすべて 0 なら PCS の D50 を使う。
+特色の濃度から求めた XYZ を濃度 0 の XYZ で成分ごとに割り、0 から 1 に収めてプロセス版の XYZ に掛ける。
+紙白のシミュレーションを選べば、出力プロファイルの媒体白点を反映して黒点を保つ。
+黒インキだけを選べば媒体相対の白点と推定した黒点を保ち、両方とも選ばなければ D50 を保ちながら推定した黒点をゼロへ写す。
+
+`ProofPage::lookup_table` はプレビュー用の版 1 の変換表を返す。CMYK から XYZ への表は 17 点ずつで K が最内周、XYZ から CMYK への表は 33 点ずつで Z が最内周とする。
+確定画素には表を使わず、プロファイルの元の格子を使う。
+PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
+
 ## wasm のモジュール
 
 
@@ -139,6 +154,11 @@ Separation の `All` は全版に適用し、`None` は描かない。
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
+| `shem_proof_prepare` | `doc`、`page`、`profile_ptr`、`len` | 成功なら 1、失敗なら 0 | 0 始まりのページを分版する。プロファイルを渡さないときはポインタと長さを 0 にする |
+| `shem_proof_manifest_ptr`、`shem_proof_manifest_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 幅と高さ、ページ、dpi、PDF と ICC の SHA-256 と、版名のバイト列の小文字十六進表記 |
+| `shem_proof_render` | `doc`、`ptr`、`len`、`flags`、`space` | 確定画像の世代、失敗なら 0 | 表示する版は入力の 0 か 1 のバイト、設定のビットは紙白が 1、黒インキが 2。色空間は sRGB が 0、Display P3 が 1 |
+| `shem_proof_encode` | `doc`、`generation` | 成功なら 1、失敗なら 0 | 現在の世代を PNG にする |
+| `shem_proof_bytes_ptr`、`shem_proof_bytes_len` | `doc`、`generation`、`png` | 画像のポインタとバイト長 | `png` が 0 なら RGBA、1 なら PNG。画像が無ければ 0 |
 | `shem_close` | `doc` | なし | 文書と画像を解放する |
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの文の先頭のポインタと、バイト数 | UTF-8 |
 
@@ -150,7 +170,12 @@ Separation の `All` は全版に適用し、`None` は描かない。
 - パニックはトラップ（`WebAssembly.RuntimeError`）になり、エラーとしては返せない。トラップしたインスタンスは捨てて、読み込みなおす。壊れた PDF 5,000 個でパニックしないことを、ネイティブのテストで確かめる。
 - 描く画素は、ネイティブの shem と同じである。CI の `wasm` のジョブは、Deno で `shem.wasm` を読み込み、kanikosen を 144 DPI で描いた 129 ページ（どれも 726 × 1032）の RGB が、ネイティブの PPM の画素とバイト単位で一致することを確かめる。
 
+[Canvas アダプター](../wasm/proof.ts) は、確定した RGBA を WebGL2 のテクスチャとして描画バッファに送る。
+描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
+PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
+
 ## 読む PDF の部分集合
+
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。
