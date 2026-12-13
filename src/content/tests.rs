@@ -325,9 +325,10 @@ fn adr0040_i5_text_positioning_and_showing_are_scoped() {
 fn adr0040_i4_graphics_stack_respects_version_and_text_scope() {
     let mut operators = Vec::new();
     let content = b"q BT q /P BMC EMC Q ET Q";
-    let legacy = parse_into_for_version(content, &mut operators, (1, 7)).unwrap_err();
+    let legacy =
+        parse_into_with_spaces(content, &mut operators, (1, 7), &inline_components).unwrap_err();
     assert_eq!(legacy.to_string(), "offset 5: q inside a text object");
-    parse_into_for_version(content, &mut operators, (2, 0)).unwrap();
+    parse_into_with_spaces(content, &mut operators, (2, 0), &inline_components).unwrap();
     assert_eq!(operators.len(), 8);
     for (content, message) in [
         (b"q BT Q ET".as_slice(), "Q crosses another section"),
@@ -338,7 +339,8 @@ fn adr0040_i4_graphics_stack_respects_version_and_text_scope() {
             "Q crosses another section",
         ),
     ] {
-        let e = parse_into_for_version(content, &mut operators, (2, 0)).unwrap_err();
+        let e = parse_into_with_spaces(content, &mut operators, (2, 0), &inline_components)
+            .unwrap_err();
         assert_eq!(e.message(), message);
     }
 }

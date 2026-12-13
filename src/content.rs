@@ -970,13 +970,27 @@ fn check_values(op: &Operator) -> std::result::Result<(), String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Graphics,
+    Text,
+    Marked,
+    Compatibility,
+}
+
+struct ScopeRun {
+    kind: Scope,
+    count: usize,
+}
+
 /// Where the interpreter is: the checks of Annex L of ISO 32000-1.
 #[derive(Default)]
 struct State {
     saved: usize,
     marked: usize,
     compat: usize,
-    scopes: Vec<&'static str>,
+    scopes: Vec<ScopeRun>,
+    legacy_marked_crossing: bool,
     text_stack_allowed: bool,
     in_text: bool,
     /// A path is being built, with a current point.
@@ -1009,6 +1023,49 @@ fn ends_path(op: &Operator) -> bool {
 }
 
 impl State {
+    fn open_scope(&mut self, kind: Scope) {
+        if let Some(run) = self.scopes.last_mut().filter(|run| run.kind == kind) {
+            run.count += 1;
+        } else {
+            self.scopes.push(ScopeRun { kind, count: 1 });
+        }
+    }
+
+    fn close_scope(
+        &mut self,
+        kind: Scope,
+        message: &'static str,
+    ) -> std::result::Result<(), &'static str> {
+        use Scope::{Graphics, Marked};
+        // Grouping identical adjacent scopes lets a legacy close skip an
+        // entire run of the other kind without scanning or shifting it.
+        let index = match self.scopes.as_slice() {
+            [.., top] if top.kind == kind => self.scopes.len() - 1,
+            [.., below, top]
+                if self.legacy_marked_crossing
+                    && below.kind == kind
+                    && matches!((kind, top.kind), (Graphics, Marked) | (Marked, Graphics)) =>
+            {
+                self.scopes.len() - 2
+            }
+            _ => return Err(message),
+        };
+        self.scopes[index].count -= 1;
+        if self.scopes[index].count == 0 {
+            self.scopes.remove(index);
+            // Removing the run below the top may join two runs of the
+            // same kind. Preserve the one-run representation.
+            if index > 0
+                && index < self.scopes.len()
+                && self.scopes[index - 1].kind == self.scopes[index].kind
+            {
+                let top = self.scopes.remove(index);
+                self.scopes[index - 1].count += top.count;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks an operator; the name of its keyword `k` is made only for an error.
     fn check(&mut self, k: &[u8], op: &Operator, place: Place) -> std::result::Result<(), String> {
         let k = || keyword_name(k);
@@ -1052,7 +1109,7 @@ impl State {
         match op {
             Operator::Save => {
                 self.saved += 1;
-                self.scopes.push("q");
+                self.open_scope(Scope::Graphics);
             }
             Operator::Restore => {
                 self.saved = self.saved.checked_sub(1).ok_or(if self.glyph {
@@ -1060,19 +1117,15 @@ impl State {
                 } else {
                     "Q without q"
                 })?;
-                if self.scopes.pop() != Some("q") {
-                    return Err("Q crosses another section".into());
-                }
+                self.close_scope(Scope::Graphics, "Q crosses another section")?;
             }
             Operator::BeginText => {
                 self.in_text = true;
-                self.scopes.push("BT");
+                self.open_scope(Scope::Text);
             }
             Operator::EndText => {
                 self.in_text = false;
-                if self.scopes.pop() != Some("BT") {
-                    return Err("ET crosses another section".into());
-                }
+                self.close_scope(Scope::Text, "ET crosses another section")?;
             }
             Operator::MoveTo(..) | Operator::Rect(_) => self.in_path = true,
             Operator::Clip => self.clipping = Some("W"),
@@ -1080,23 +1133,19 @@ impl State {
             op if ends_path(op) => self.in_path = false,
             Operator::BeginMarked | Operator::BeginOptional(_) => {
                 self.marked += 1;
-                self.scopes.push("BMC");
+                self.open_scope(Scope::Marked);
             }
             Operator::EndMarked => {
                 self.marked = self.marked.checked_sub(1).ok_or("EMC without BDC")?;
-                if self.scopes.pop() != Some("BMC") {
-                    return Err("EMC crosses another section".into());
-                }
+                self.close_scope(Scope::Marked, "EMC crosses another section")?;
             }
             Operator::BeginCompat => {
                 self.compat += 1;
-                self.scopes.push("BX");
+                self.open_scope(Scope::Compatibility);
             }
             Operator::EndCompat => {
                 self.compat = self.compat.checked_sub(1).ok_or("EX without BX")?;
-                if self.scopes.pop() != Some("BX") {
-                    return Err("EX crosses another section".into());
-                }
+                self.close_scope(Scope::Compatibility, "EX crosses another section")?;
             }
             op => check_values(op)?,
         }
@@ -1131,27 +1180,18 @@ pub fn parse(content: &[u8]) -> Result<Vec<Op<'_>>> {
 
 /// [`parse`] into `ops`, which is cleared first.
 pub fn parse_into<'a>(content: &'a [u8], ops: &mut Vec<Op<'a>>) -> Result<()> {
-    parse_into_for_version(content, ops, (1, 7))
+    parse_with(content, ops, None, None, &inline_components, None)
 }
 
-/// Reads content with the grammar for the document's effective PDF version.
-pub(crate) fn parse_into_for_version<'a>(
-    content: &'a [u8],
-    ops: &mut Vec<Op<'a>>,
-    version: (u16, u16),
-) -> Result<()> {
-    parse_with(content, ops, version, None, &inline_components, None)
-}
-
-/// [`parse_into_for_version`] with the color spaces of the inline images
-/// from `spaces` (docs/adr/0068).
+/// Reads content with the grammar for the document's effective PDF version
+/// and the inline image color spaces from `spaces` (docs/adr/0068).
 pub(crate) fn parse_into_with_spaces<'a>(
     content: &'a [u8],
     ops: &mut Vec<Op<'a>>,
     version: (u16, u16),
     spaces: Spaces,
 ) -> Result<()> {
-    parse_with(content, ops, version, None, spaces, None)
+    parse_with(content, ops, Some(version), None, spaces, None)
 }
 
 /// Reads the same operators as the drawing parser and keeps the property
@@ -1163,7 +1203,14 @@ pub(crate) fn parse_text_into<'a>(
     spaces: Spaces,
 ) -> Result<std::collections::BTreeMap<usize, Object>> {
     let mut properties = std::collections::BTreeMap::new();
-    parse_with(content, ops, version, None, spaces, Some(&mut properties))?;
+    parse_with(
+        content,
+        ops,
+        Some(version),
+        None,
+        spaces,
+        Some(&mut properties),
+    )?;
     Ok(properties)
 }
 
@@ -1185,7 +1232,14 @@ pub(crate) fn parse_glyph_procedure<'a>(
 ) -> Result<(GlyphKind, Vec<Op<'a>>)> {
     let mut ops = Vec::new();
     let mut kind = None;
-    parse_with(content, &mut ops, version, Some(&mut kind), spaces, None)?;
+    parse_with(
+        content,
+        &mut ops,
+        Some(version),
+        Some(&mut kind),
+        spaces,
+        None,
+    )?;
     let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
     Ok((kind, ops))
 }
@@ -1203,12 +1257,12 @@ fn glyph_kind(k: &[u8], operands: &[Operand]) -> std::result::Result<GlyphKind, 
     .ok_or_else(|| format!("wrong operands of {}", keyword_name(k)))
 }
 
-/// [`parse_into_for_version`], or [`parse_glyph_procedure`] with the kind
-/// of the glyph in `glyph`.
+/// Parses standalone or versioned content, optionally collecting the
+/// Type3 glyph kind and marked-content properties.
 fn parse_with<'a>(
     content: &'a [u8],
     ops: &mut Vec<Op<'a>>,
-    version: (u16, u16),
+    version: Option<(u16, u16)>,
     mut glyph: Option<&mut Option<GlyphKind>>,
     spaces: Spaces,
     mut properties: Option<&mut std::collections::BTreeMap<usize, Object>>,
@@ -1217,7 +1271,8 @@ fn parse_with<'a>(
     let mut lx = Lexer::new(content, 0);
     let mut operands: Vec<Operand> = Vec::new();
     let mut state = State {
-        text_stack_allowed: version >= (2, 0),
+        legacy_marked_crossing: matches!(version, Some((1, 6 | 7))),
+        text_stack_allowed: version.is_some_and(|version| version >= (2, 0)),
         glyph: glyph.is_some(),
         ..State::default()
     };

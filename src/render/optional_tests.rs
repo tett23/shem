@@ -418,3 +418,117 @@ fn adr0074_i6_deep_expressions_fail() {
         "{e}"
     );
 }
+
+fn legacy_marked_page(header: u8, version: &str, first: &str, second: Option<&str>) -> Vec<u8> {
+    let stream = |content: &str| {
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let contents = if second.is_some() {
+        "[4 0 R 5 0 R]"
+    } else {
+        "4 0 R"
+    };
+    let mut pdf = crate::pdf::tests::build_pdf(
+        &[
+            &format!(
+                "<< /Type /Catalog /Pages 2 0 R {version}
+                   /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"
+            ),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 5 1]
+                   /Resources << /Properties << /Hidden 6 0 R >> >> /Contents {contents} >>"
+            ),
+            &stream(first),
+            &stream(second.unwrap_or_default()),
+            "<< /Type /OCG /Name (hidden) >>",
+        ],
+        "",
+    );
+    pdf[b"%PDF-1.".len()] = header;
+    pdf
+}
+
+#[test]
+fn adr0095_i1_i2_versioned_crossing() {
+    for (open, close, message) in [
+        ("/P BMC q", "EMC Q", "EMC crosses another section"),
+        ("q /P BMC", "Q EMC", "Q crosses another section"),
+    ] {
+        let content = format!("{open} {close}");
+        for (first, second) in [(content.as_str(), None), (open, Some(close))] {
+            for (header, version) in [(b'6', ""), (b'7', ""), (b'5', "/Version /1.6")] {
+                let pdf = legacy_marked_page(header, version, first, second);
+                super::tests::render_pdf(&pdf, 72).unwrap();
+            }
+            for (header, version) in [(b'5', ""), (b'7', "/Version /2.0")] {
+                let pdf = legacy_marked_page(header, version, first, second);
+                let err = super::tests::render_pdf(&pdf, 72).unwrap_err();
+                assert_eq!(err.message(), message);
+                assert_eq!(err.offset(), Some(open.len() + 1));
+            }
+        }
+        let err = content::parse(content.as_bytes()).unwrap_err();
+        assert_eq!(err.message(), message);
+        assert_eq!(err.offset(), Some(open.len() + 1));
+    }
+    for content in [
+        "q /P BMC q /P BMC Q Q EMC EMC",
+        "/P BMC q /P BMC q EMC EMC Q Q",
+    ] {
+        let pdf = legacy_marked_page(b'7', "", content, None);
+        super::tests::render_pdf(&pdf, 72).unwrap();
+    }
+    for (content, message) in [
+        ("/P BMC BT EMC ET", "EMC crosses another section"),
+        ("q BX /P BMC Q EMC EX", "Q crosses another section"),
+        ("/P BMC q BX EMC EX Q", "EMC crosses another section"),
+    ] {
+        let pdf = legacy_marked_page(b'7', "", content, None);
+        assert_eq!(
+            super::tests::render_pdf(&pdf, 72).unwrap_err().message(),
+            message
+        );
+    }
+}
+
+#[test]
+fn adr0095_i3_unbalanced() {
+    for (content, message, offset) in [
+        ("/P BMC q EMC", "q not closed at the end of the content", 12),
+        ("q /P BMC Q", "BDC not closed at the end of the content", 10),
+        ("/P BMC Q EMC", "Q without q", 7),
+        ("q EMC Q", "EMC without BDC", 2),
+    ] {
+        let pdf = legacy_marked_page(b'7', "", content, None);
+        let err = super::tests::render_pdf(&pdf, 72).unwrap_err();
+        assert_eq!(err.message(), message);
+        assert_eq!(err.offset(), Some(offset));
+    }
+}
+
+#[test]
+fn adr0095_a1_graphics_and_marks() {
+    let pdf = legacy_marked_page(
+        b'6',
+        "",
+        "1 0 0 rg /OC /Hidden BDC q 0 1 0 rg 0 0 1 1 re f",
+        Some(
+            "EMC 1 0 1 1 re f Q 2 0 1 1 re f q 0 0 1 rg /OC /Hidden BDC Q 3 0 1 1 re f EMC 4 0 1 1 re f",
+        ),
+    );
+    let canvas = super::tests::render_pdf(&pdf, 72).unwrap();
+    assert_eq!(
+        canvas.pixels,
+        [
+            255, 255, 255, // hidden
+            0, 255, 0, // visible before Q
+            255, 0, 0, // graphics state restored
+            255, 255, 255, // still hidden after Q
+            255, 0, 0, // visible with restored graphics state
+        ]
+    );
+}
