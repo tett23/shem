@@ -116,6 +116,17 @@ pub struct Bytes<'a> {
     pub files: &'a [Plate<'a>],
 }
 
+/// Inputs available to the RIP checker after matching an approved plan.
+/// The instruction, settings and reference digests are bound by that plan.
+pub(crate) struct PlanBytes<'a> {
+    pub(crate) pdf: Digest,
+    pub(crate) plates: Digest,
+    pub(crate) job: Digest,
+    pub(crate) profile: Digest,
+    pub(crate) plan: &'a [u8],
+    pub(crate) files: &'a [Plate<'a>],
+}
+
 #[derive(Clone, Copy)]
 pub struct EvidenceFiles<'a> {
     pub json: &'a [u8],
@@ -162,7 +173,7 @@ struct Binding {
 }
 
 impl Binding {
-    fn new(bytes: &Bytes<'_>) -> Result<Self> {
+    fn new(bytes: &PlanBytes<'_>) -> Result<Self> {
         let mut files = BTreeMap::new();
         for plate in bytes.files {
             if plate.name.is_empty()
@@ -178,10 +189,10 @@ impl Binding {
         }
         Ok(Self {
             plan: digest(bytes.plan),
-            pdf: digest(bytes.pdf),
-            plates: digest(bytes.plates),
-            job: digest(bytes.job),
-            profile: digest(bytes.profile),
+            pdf: bytes.pdf,
+            plates: bytes.plates,
+            job: bytes.job,
+            profile: bytes.profile,
             files,
         })
     }
@@ -206,8 +217,38 @@ pub fn evaluate(
     inputs: &Bytes<'_>,
     records: &BTreeMap<&str, EvidenceFiles<'_>>,
 ) -> Result<Report> {
-    let binding = Binding::new(inputs)?;
-    let required = validate(review, checks, inputs)?;
+    for (key, expected, bytes) in [
+        ("instruction", review.instruction, inputs.instruction),
+        ("ripSettings", review.rip_settings, inputs.rip_settings),
+        ("reference", review.reference, inputs.reference),
+    ] {
+        if digest(bytes) != expected {
+            return Err(Error::new(format!("delivery plan does not match {key}")));
+        }
+    }
+    evaluate_plan(
+        review,
+        checks,
+        PlanBytes {
+            pdf: digest(inputs.pdf),
+            plates: digest(inputs.plates),
+            job: digest(inputs.job),
+            profile: digest(inputs.profile),
+            plan: inputs.plan,
+            files: inputs.files,
+        },
+        records,
+    )
+}
+
+pub(crate) fn evaluate_plan(
+    review: &DeliveryReview,
+    checks: &[Check],
+    inputs: PlanBytes<'_>,
+    records: &BTreeMap<&str, EvidenceFiles<'_>>,
+) -> Result<Report> {
+    let binding = Binding::new(&inputs)?;
+    let required = validate(review, checks, &inputs)?;
     let findings: Vec<_> = required
         .into_iter()
         .map(|(id, check)| finding(id, check, &review.case_id, &binding, records.get(id)))
@@ -327,7 +368,7 @@ fn plan_matches(
 fn validate<'c>(
     review: &DeliveryReview,
     checks: &'c [Check],
-    inputs: &Bytes<'_>,
+    inputs: &PlanBytes<'_>,
 ) -> Result<BTreeMap<&'c str, &'c Check>> {
     if review.case_id.trim().is_empty()
         || review.revision.trim().is_empty()
@@ -336,15 +377,6 @@ fn validate<'c>(
         return Err(Error::new(
             "missing delivery case, revision or required checks",
         ));
-    }
-    for (key, expected, bytes) in [
-        ("instruction", review.instruction, inputs.instruction),
-        ("ripSettings", review.rip_settings, inputs.rip_settings),
-        ("reference", review.reference, inputs.reference),
-    ] {
-        if digest(bytes) != expected {
-            return Err(Error::new(format!("delivery plan does not match {key}")));
-        }
     }
     let names: BTreeSet<_> = inputs.files.iter().map(|file| file.name).collect();
     let mut by_id = BTreeMap::new();
@@ -478,7 +510,13 @@ fn finding(
             result.fields.push(field);
         }
     }
-    if !files_match(evidence, binding) {
+    if !file_hashes_match(
+        evidence,
+        binding
+            .files
+            .iter()
+            .map(|((page, name), digest)| (*page, name.as_slice(), Some(*digest))),
+    ) {
         result.fields.push("files");
     }
     if !result.fields.is_empty() {
@@ -516,19 +554,22 @@ fn finding(
     result
 }
 
-fn files_match(evidence: &json::Object, binding: &Binding) -> bool {
+pub(crate) fn file_hashes_match<'a>(
+    evidence: &json::Object,
+    expected: impl ExactSizeIterator<Item = (NonZeroU32, &'a [u8], Option<Digest>)>,
+) -> bool {
     let Some(files) = evidence.get("files").and_then(json::Value::array) else {
         return false;
     };
-    files.len() == binding.files.len()
+    files.len() == expected.len()
         && files
             .iter()
-            .zip(&binding.files)
-            .all(|(value, ((page, name), sha))| {
+            .zip(expected)
+            .all(|(value, (page, name, sha))| {
                 let Some(file) = read_file(value) else {
                     return false;
                 };
-                file.page == *page && file.name == *name && file.sha256 == *sha
+                file.page == page && file.name == name && Some(file.sha256) == sha
             })
 }
 

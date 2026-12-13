@@ -550,6 +550,11 @@ enum ResultValue {
     Actual(Value),
     Unverified(String),
     Unsupported(String),
+    Assessed {
+        status: Status,
+        actual: Option<Value>,
+        reason: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -579,6 +584,17 @@ impl Observation {
             result: ResultValue::Unsupported(reason.into()),
         }
     }
+
+    fn assessed(id: &str, status: Status, actual: Option<Value>, reason: Option<String>) -> Self {
+        Self {
+            id: id.to_owned(),
+            result: ResultValue::Assessed {
+                status,
+                actual,
+                reason,
+            },
+        }
+    }
 }
 
 pub struct Finding {
@@ -605,6 +621,11 @@ impl Finding {
             ),
             ResultValue::Unverified(reason) => (Status::Unverified, None, Some(reason.clone())),
             ResultValue::Unsupported(reason) => (Status::Unsupported, None, Some(reason.clone())),
+            ResultValue::Assessed {
+                status,
+                actual,
+                reason,
+            } => (*status, actual.clone(), reason.clone()),
         };
         Self {
             id: check.id.clone(),

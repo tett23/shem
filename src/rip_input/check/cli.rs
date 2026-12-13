@@ -1,5 +1,7 @@
 //! Read-only RIP verification of a fixed production job.
 
+mod press;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -535,6 +537,7 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
     let plan = Plan::read(&plan_bytes)?;
     let job = Job::parse(&job_bytes)?;
     let instructions = PlateFile::parse(&plate_bytes)?;
+    let measurement_targets = press::Measurements::from_plan(&plan)?;
     let press = conditions(&plan)?;
     let screen_targets = if press.is_some() {
         Some(offset_screens(&plan)?)
@@ -618,30 +621,45 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("evidence");
+    let records = press::read(&records, &plan, &mut inputs);
     let mut observations = Vec::new();
     for check in &plan.checks {
-        if matches!(check.stage, Stage::External | Stage::Press) {
-            let reason = match std::fs::read(records.join(format!("{}.json", check.id))) {
-                Ok(evidence) => {
-                    inputs.insert(format!("evidence/{}.json", check.id), digest(&evidence));
-                    "evidence present; this comparison is not confirmed"
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => "missing evidence",
-                Err(_) => "cannot read evidence",
-            };
-            observations.push(Observation::unverified(&check.id, reason));
-        } else if let Some(reading) = observe_check(
-            check,
-            &measured,
-            generated.as_ref(),
-            &tiff,
-            &actual,
-            stopped,
-            plan.plates.len(),
-        ) {
+        if !matches!(check.stage, Stage::External | Stage::Press)
+            && let Some(reading) = observe_check(
+                check,
+                &measured,
+                generated.as_ref(),
+                &tiff,
+                &actual,
+                stopped,
+                plan.plates.len(),
+            )
+        {
             observations.push(reading);
         }
     }
+
+    let inputs_confirmed = plan.checks.iter().filter(|check| check.stage == Stage::Input).all(|check| {
+        observations.iter().any(|observation| observation.id == check.id
+            && matches!(&observation.result, super::ResultValue::Actual(value) if *value == check.expected))
+    });
+    let ready = stopped.is_none()
+        && inputs_confirmed
+        && tiff.findings.iter().all(|item| item.status == Status::Pass);
+    let press::PressResult {
+        observations: press_observations,
+        delivery,
+        measurements,
+    } = press::assess(
+        &plan,
+        &plan_bytes,
+        &actual.plates,
+        &records,
+        &inputs,
+        &measurement_targets,
+        ready,
+    )?;
+    observations.extend(press_observations);
 
     let mut report = assemble(&plan, inputs, &observations)?;
     report.findings.extend(tiff.findings);
@@ -663,17 +681,11 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
     if let Some(targets) = screen_targets {
         add_screens(&mut report, &job, &targets, stopped.is_none())?;
     }
-    if plan
-        .json
-        .object()
-        .is_some_and(|obj| obj.contains_key("delivery"))
-    {
-        report.findings.push(builtin(
-            "delivery-evidence".into(),
-            Stage::Press,
-            Status::Unverified,
-            Some("delivery evidence has not been confirmed".into()),
-        ));
+    if let Some(delivery) = delivery {
+        report.findings.push(delivery);
+    }
+    if let Some(Json::Object(offset)) = &mut report.offset {
+        offset.insert("measurements".into(), Json::Object(measurements));
     }
     uniquify_builtins(&plan, &mut report.findings);
     sort_findings(&plan, &mut report.findings);
@@ -782,14 +794,6 @@ fn add_ink(report: &mut Report<'_>, ink: Option<CompleteInk>, press: Option<Pres
         }
     }
     report.findings.push(finding);
-    if press.is_some() && !offset_pending(report.plan, "measurements").is_empty() {
-        report.findings.push(builtin(
-            "offset-evidence".into(),
-            Stage::Press,
-            Status::Unverified,
-            Some("specified measurement conditions have not been confirmed".into()),
-        ));
-    }
 }
 
 fn offset_screens(plan: &Plan) -> Result<BTreeMap<Vec<u8>, offset::ScreenTarget>> {

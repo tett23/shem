@@ -156,3 +156,206 @@ fn adr0093_a1_report_checks_the_job_screen_ruling_and_phase() {
     assert_eq!(report.findings.last().unwrap().status, Status::Mismatch);
     assert!(report.to_json().contains(r#""screens":{"C":"mismatch"}"#));
 }
+
+struct EvidenceFixture {
+    root: std::path::PathBuf,
+    pdf: Vec<u8>,
+    manifest: String,
+    job: String,
+    files: Vec<PlateTiff>,
+}
+
+impl EvidenceFixture {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("shem-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("evidence")).unwrap();
+        let pdf = fixture_pdf();
+        let manifest = format!(
+            r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
+            hex(&digest(&pdf))
+        );
+        let job = fixture_job();
+        let spec = Job::parse(job.as_bytes()).unwrap();
+        let files = spec
+            .tiff
+            .render_pdf(&pdf, Some(manifest.as_bytes()), PdfRipOptions::default())
+            .unwrap()
+            .pop()
+            .unwrap()
+            .plates;
+        for plate in &files {
+            let path = root.join("output").join(&plate.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &plate.tiff).unwrap();
+        }
+        for (name, bytes) in [
+            ("input.pdf", pdf.as_slice()),
+            ("plates.json", manifest.as_bytes()),
+            ("job.json", job.as_bytes()),
+        ] {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        Self {
+            root,
+            pdf,
+            manifest,
+            job,
+            files,
+        }
+    }
+
+    fn run(&self, plan: &str) -> (i32, Json) {
+        let path = |file| self.root.join(file).into_os_string().into_string().unwrap();
+        let paths = [
+            path("input.pdf"),
+            path("plates.json"),
+            path("job.json"),
+            path("plan.json"),
+            path("output"),
+        ];
+        std::fs::write(&paths[3], plan).unwrap();
+        let args = Args {
+            pdf: &paths[0],
+            plates: &paths[1],
+            job: &paths[2],
+            plan: &paths[3],
+            output: &paths[4],
+        };
+        let mut out = Vec::new();
+        let code = execute(&args, &mut out).unwrap();
+        (code, json::parse(&out).unwrap())
+    }
+
+    fn record(&self, plan: &str, id: &str, extra_fields: &str) -> String {
+        let mut files: Vec<_> = self.files.iter().collect();
+        files.sort_by_key(|a| &a.path);
+        let files = files
+            .into_iter()
+            .map(|file| {
+                let (page, name) = file.path.split_once('/').unwrap();
+                let name = name.strip_suffix(".tiff").unwrap();
+                format!(
+                    r#"{{"page":{page},"plateHex":"{name}","sha256":"{}"}}"#,
+                    hex(&digest(&file.tiff))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"checkId":"{id}","plan":"{}","job":"{}","pdf":"{}","plates":"{}","profile":"{}","files":[{files}],{extra_fields}}}"#,
+            hex(&digest(plan.as_bytes())),
+            hex(&digest(self.job.as_bytes())),
+            hex(&digest(&self.pdf)),
+            hex(&digest(self.manifest.as_bytes())),
+            hex(&digest(&crate::color::fixture_proof_profile())),
+        )
+    }
+}
+
+impl Drop for EvidenceFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn finding<'a>(report: &'a Json, id: &str) -> &'a json::Object {
+    report.object().unwrap()["findings"]
+        .array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::object)
+        .find(|item| item["id"].text() == Some(id))
+        .unwrap()
+}
+
+#[test]
+fn adr0094_i1_i2_cli_requires_a_matching_receipt_and_case() {
+    let fixture = EvidenceFixture::new("rip-receipt");
+    let fixed = hex(&digest(b"approved material"));
+    let plan = format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "delivery":{{"caseId":"case-a","revision":"rev-1","instruction":"{fixed}","ripSettings":"{fixed}","reference":"{fixed}",
+            "required":["approval"],"exclusions":[]}},
+        "checks":[{{"id":"approval","kind":"visual","stage":"press","expected":"accepted"}}]
+    }}"#
+    );
+    let receipt = b"synthetic acceptance receipt";
+    let fields = format!(
+        r#""caseId":"case-a","receipt":"{}","decision":"accepted","judge":"synthetic reviewer""#,
+        hex(&digest(receipt))
+    );
+    let json_file = fixture.root.join("evidence/approval.json");
+    let receipt_file = fixture.root.join("evidence/approval.receipt");
+    std::fs::write(&json_file, fixture.record(&plan, "approval", &fields)).unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    assert_eq!(
+        finding(&report, "approval")["status"].text(),
+        Some("unverified")
+    );
+    std::fs::write(receipt_file, receipt).unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 0);
+    assert_eq!(finding(&report, "approval")["status"].text(), Some("pass"));
+    let inputs = report.object().unwrap()["inputs"].object().unwrap();
+    assert!(inputs.contains_key("evidence/approval.receipt"));
+    std::fs::write(
+        json_file,
+        fixture.record(&plan, "approval", &fields.replace("case-a", "case-b")),
+    )
+    .unwrap();
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    let approval = finding(&report, "approval");
+    assert_eq!(approval["status"].text(), Some("unverified"));
+    assert!(approval["reason"].text().unwrap().contains("caseId"));
+}
+
+#[test]
+fn adr0093_i4_cli_checks_bound_measurements_with_matching_basis() {
+    let fixture = EvidenceFixture::new("rip-measurement");
+    let reference = hex(&digest(b"measurement reference"));
+    let basis = format!(
+        r#"{{"reference":"{reference}","patch":"solid","paper":"fixture sheet","mode":"M1",
+        "light":"D50","observer":"2deg","geometry":"45:0","polarizer":false,"backing":"white"}}"#
+    );
+    let target = format!(
+        r#"{{"basis":{basis},"aim":{{"l":[50,1],"a":[0,1],"b":[0,1]}},"tolerance":[1,1]}}"#
+    );
+    let plan = format!(
+        r#"{{"version":1,"mode":"pdf","plates":["C","M","Y","K"],"tacPercent":100,
+        "offset":{{"stock":"coated","paper":"fixture sheet","press":"sheet","inkSet":"fixture ink","order":["C","M","Y","K"],
+            "screens":{{}},"measurements":{{"lab":{target}}}}},
+        "checks":[{{"id":"lab","kind":"measure","stage":"press","expected":{target}}}]
+    }}"#
+    );
+    let path = fixture.root.join("evidence/lab.json");
+    let (code, report) = fixture.run(&plan);
+    assert_eq!(code, 1);
+    assert_eq!(finding(&report, "lab")["status"].text(), Some("unverified"));
+    for (actual, observed_basis, decision, result, code) in [
+        (51, basis.clone(), "", "pass", 0),
+        (52, basis.clone(), "", "mismatch", 1),
+        (51, basis.replace("white", "black"), "", "unverified", 1),
+        (
+            51,
+            basis.clone(),
+            r#","decision":"rejected""#,
+            "mismatch",
+            1,
+        ),
+    ] {
+        let fields = format!(
+            r#""basis":{observed_basis},"measured":{{"l":[{actual},1],"a":[0,1],"b":[0,1]}}{decision}"#
+        );
+        std::fs::write(&path, fixture.record(&plan, "lab", &fields)).unwrap();
+        let (status, report) = fixture.run(&plan);
+        assert_eq!(status, code);
+        assert_eq!(finding(&report, "lab")["status"].text(), Some(result));
+        let offset = report.object().unwrap()["offsetResult"].object().unwrap();
+        assert_eq!(
+            offset["measurements"].object().unwrap()["lab"].text(),
+            Some(result)
+        );
+    }
+}
