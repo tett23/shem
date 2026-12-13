@@ -7,6 +7,8 @@ const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE -
   --job FILE     出力領域、解像度と版ごとの出力条件を持つ JSON
   --output DIR   ページ別の TIFF を書き出すディレクトリ
   -h, --help  このヘルプを表示する
+
+shem rip verifies the supported PDF/X-4 input rules before publishing TIFFs.
 ";
 
 fn shem(args: &[&str]) -> (i32, String, String) {
