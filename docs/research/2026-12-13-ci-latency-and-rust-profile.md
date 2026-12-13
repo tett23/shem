@@ -4,7 +4,7 @@
 
 2026-12-13 の計測では、直近 20 件のプルリクエストの CI の第 95 百分位が 347 秒だった。[ADR 0056](../adr/0056-budget-ci-latency.md) の 300 秒を超えた 9 件では、すべて macOS の Rust ジョブが最後に終わった。第 95 百分位に当たる試行では、ワークフローの作成から Rust ジョブの開始までに 64 秒、ジョブ自体に 283 秒かかった。
 
-Rust の描画経路を 1 ワーカーで測ると、5 周すべてで PNG エンコードが最も時間を要した。Golem の 129 ページを 150 dpi で処理したとき、PNG エンコードの中央値は 16.85 秒、描画の中央値は 11.43 秒だった。
+Rust の描画経路を 1 ワーカーで測ると、5 周すべてで PNG エンコードが最も時間を要した。Golem の 129 ページを 150 dpi で処理したとき、並行ビルド中は PNG エンコードの中央値が 16.85 秒、描画が 11.43 秒だった。ビルドが終わってから同じバイナリで測り直すと、PNG は 571 ms、描画は 374 ms だった。スタック採取では 3,720 標本のうち 2,075 標本に `encode_png` が含まれた。
 
 ## 測定経路
 
@@ -95,7 +95,7 @@ gh api 'repos/tett23/shem/actions/runs/49054027028/attempts/1/jobs?per_page=100'
 | 5 | 5.903 | 453.822 | 1,956.606 | 9,010.556 | 16,852.840 | 28,279.728 |
 | 1〜5 の中央値 | 1.006 | 450.523 | 1,956.606 | 11,426.621 | 16,852.840 | 28,279.728 |
 
-計測中は同じホストで複数の Rust ビルドが動いており、全体の経過時間は 22.82〜62.79 秒にばらついた。この結果で比較できるのは同じ周で測った工程の時間である。ホストを占有できる条件での処理時間と、他の入力や解像度での内訳は未計測である。
+計測中は同じホストで複数の Rust ビルドが動いており、全体の経過時間は 22.82〜62.79 秒にばらついた。この結果で比較できるのは同じ周で測った工程の時間である。ホストを占有できる条件での処理時間と、他の入力や解像度での内訳は未計測である。並行ビルドの終了後に同じ条件で再計測した結果を後述する。
 
 ### Rust の手順
 
@@ -172,9 +172,50 @@ fn main() {
 
 </details>
 
+### 並行ビルドの終了後に再計測
+
+この作業の Rust ビルドを終えてから、初回と同じ計測用バイナリを同じ引数で実行した。入力と全周の出力バイト数は初回と一致した。全体の中央値は 1,005 ms で、全体に占める PNG エンコードの比率の中央値は 57.1% だった。
+
+| 周 | PDF 解析 | ページ読み込みと準備 | 検査 | 描画 | PNG エンコード | 全体 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0（ウォームアップ） | 2.062 | 9.840 | 54.917 | 371.457 | 571.366 | 1,009.641 |
+| 1 | 0.099 | 7.901 | 49.839 | 373.053 | 570.488 | 1,001.381 |
+| 2 | 0.091 | 7.992 | 49.503 | 377.064 | 570.219 | 1,004.869 |
+| 3 | 0.072 | 7.731 | 48.776 | 373.994 | 575.215 | 1,005.789 |
+| 4 | 0.088 | 7.791 | 47.880 | 369.130 | 571.418 | 996.308 |
+| 5 | 0.080 | 7.766 | 48.290 | 375.595 | 574.271 | 1,006.002 |
+| 1〜5 の中央値 | 0.088 | 7.791 | 48.776 | 373.994 | 571.418 | 1,004.869 |
+
 ### スタックサンプリング
 
-過去の Linux 計測では `perf record` を使っていた。今回は macOS の `sample` も試したが、`pid_for_task` が失敗してスタックを取得できなかった。Instruments の Time Profiler では 8 秒の記録開始と終了要求まで確認した。関数ごとのサンプル数は未確認で、上の表は Rust API の工程ごとに `Instant` で測った結果である。
+過去の Linux 計測では `perf record` を使っていた。macOS では最初の `sample` が `pid_for_task` で失敗し、Instruments の Time Profiler は記録を開始したが出力を確認できなかった。計測用バイナリの複製だけをデバッグ用に署名して再実行すると、`sample` がスタックを取得できた。
+
+間隔 2 ms を指定し、処理の繰り返し中に 10 秒間採取した。メインスレッドで得た 3,720 標本のうち、呼び出し元も含めて `shem::png::encode_png` が現れたのは 2,075 標本（55.8%）だった。下表は最上位フレームの回数で、サンプリングの比率は経過時間の計測とは別に扱う。
+
+| 最上位フレーム | 標本数 |
+| --- | ---: |
+| `shem::png::zlib` | 1,475 |
+| `shem::raster::render_row_piece` | 381 |
+| `shem::raster::Canvas::fill` | 328 |
+| `shem::png::choose_kind` | 230 |
+| `shem::png::match_length` | 156 |
+
+同じバイナリを使って macOS で再現するには、上の手順のあとに次を実行する。
+
+```sh
+cp "$profile_dir/measure" "$profile_dir/measure-sample"
+cat > "$profile_dir/debug.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>
+PLIST
+codesign --force --sign - --entitlements "$profile_dir/debug.plist" "$profile_dir/measure-sample"
+"$profile_dir/measure-sample" tests/fixtures/golem/kanikosen.pdf 30 > "$profile_dir/sample-stages.csv" &
+sample_target_pid=$!
+sleep 1
+sample "$sample_target_pid" 10 2 -file "$profile_dir/stack.txt"
+kill "$sample_target_pid" 2>/dev/null || true
+wait "$sample_target_pid" 2>/dev/null || true
+```
 
 ## RIP プレビューの計測
 
@@ -209,6 +250,6 @@ shem の `ba08a461ccbccbc0b9df81de825cd077386a3b16` を Chrome 158 のヘッド�
 ## 参考文献
 
 - CI の対象と集計規則。決定を記録した [ADR 0056](../adr/0056-budget-ci-latency.md) と [ADR 0059](../adr/0059-measure-the-ci-budget-after-its-implementation.md)、この計測で使った [集計スクリプト](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/scripts/ci/ci-latency.sh)。
-- Rust で測った経路。[描画 CLI](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/src/cli.rs#L271) と [PNG エンコード](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/src/png.rs#L796)。
+- Rust で測った経路。[描画 CLI](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/src/cli.rs#L271) と [PNG エンコード](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/src/png.rs#L796)、[PNG の zlib 圧縮](https://github.com/tett23/shem/blob/2e936e9ea9b42d457b73c2968de1374043a90e93/src/png.rs#L647)。
 - 以前の Linux のプロファイリング手順。[ADR 0014](../adr/0014-thread-workspaces-and-faster-check-and-fill.md) と [ADR 0015](../adr/0015-faster-png-render-and-decoding.md)。
 - RIP の [ブラウザ試験](https://github.com/tett23/shem/blob/ba08a461ccbccbc0b9df81de825cd077386a3b16/wasm/relief_browser_test.ts#L144)（`ba08a46`）。
