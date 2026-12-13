@@ -1,0 +1,102 @@
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG010_CMYK_OP_x3.pdf
+shem: input.pdf: page 1: offset 615: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG011_Overprint-Mode_x3.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG050_Font_Substitution_x3.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG051_Font_subset_PSnames_ident_x1a.pdf
+shem: input.pdf: page 1: offset 86: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG052_Font_subset_PSnames_diff_x1a.pdf
+shem: input.pdf: page 1: offset 86: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG060_Shading_x1a.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG061_Shading_x1a.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG082_DeviceN-Support_4c_x3.pdf
+shem: input.pdf: page 1: offset 422: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG090_Font-Support_x3.pdf
+shem: input.pdf: page 1: offset 304: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG091_FontSupport-OpenType_X4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG150_OptionalContent-OCCD_X4.pdf
+shem: input.pdf: page 1: offset 59: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG151_OptionalContent-RBGroup_X4.pdf
+shem: input.pdf: page 1: offset 59: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG152_OptionalContent-OCMD_X4.pdf
+shem: input.pdf: page 1: offset 59: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG160_Transp_Basic_BM_DeviceCMYK_Non-knockout_X4.pdf
+shem: input.pdf: page 1: offset 9: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG1610_Softmasks_Text_part1_X4.pdf
+shem: input.pdf: page 1: offset 49: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG1611_Softmasks_Text_part2_X4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG161_Transp_Basic_BM_DeviceCMYK_Knockout_X4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG162_Transp_Basic_BM_DeviceCMYK_Isolate_X4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG166_Softmasks_Images_DeviceCMYK_X4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG168_Softmasks_Vector_part1_X4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG169_Softmasks_Vector_part2_X4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG170_JPEG2000_compression_DeviceCMYK_X4.pdf
+shem: input.pdf: page 1: offset 38: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG173_JBIG2_compression_X4.pdf
+shem: input.pdf: page 1: offset 23: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG181_16Bit_DeviceCMYK_x4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG190_DeviceN_Overprint_Black_X1a.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG191_DeviceN_Overprint_Yellow_X1a.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/1-CMYK/Patches/GWG192_DeviceN_Overprint_White_X1a.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG020_CMYKSpot_OP_x1a.pdf
+shem: input.pdf: page 1: offset 80: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG030_Gray_K_black_OP_X1.pdf
+shem: input.pdf: page 1: offset 222: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG031_Gray Image Overprint_CMYK+Spot_X1a.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG040_White_OP_x1a.pdf
+shem: input.pdf: page 1: offset 42: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG041_White_OP_x3.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG080_DeviceN-Support_6c_x3.pdf
+shem: input.pdf: page 1: offset 430: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG081_DeviceN-Support_5c_X1a.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/2-SPOT/Patches/GWG120_White_OP-KO_X1.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG130_ICC_Source_Profile_x4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG132_ICCbasedCMYK_OverPrint_x4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG133_ICCbasedRGB_OverPrint_x4.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG161_Transp_Basic_BM_ICCBasedRGB_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG164_Transp_Basic_BM_ICCbasedCMYK_x4.pdf
+shem: input.pdf: page 1: offset 17: wrong operands of scn
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG167_Softmasks_Images_ICCBasedRGB_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG172_JPEG2000_compression_ICCBasedRGB_x4.pdf
+shem: input.pdf: page 1: offset 16: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG180_16Bit_Images_ICCbasedRGB_x4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG182_16Bit_Images_ICCbasedGray_x4.pdf
+shem: input.pdf: page 1: offset 20: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG183_16Bit_Images_DeviceGray_x4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG184_16Bit_Images_ICCbasedCMYK_x4.pdf
+shem: input.pdf: page 1: offset 8: unsupported operator gs
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG205_ICC-V4-CMYK-Image_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG206_ICC_V4-RGB-Image_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG220_ColorConversionIndicator_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG221_OutputIntentChangeIndicator_x4.pdf
+shem: input.pdf: page 1: offset 52: unsupported operator SCN
+error Ghent_PDF_Output_Suite_V50_Patches/Categories/3-ICC-CMS/Patches/GWG230_Four_different Grays_x1a.pdf
+shem: input.pdf: page 1: offset 47: unsupported operator gs
