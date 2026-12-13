@@ -138,6 +138,10 @@ Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Ma
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
+A browser app can use `preparePaperProofCanvas` from [wasm/proof.ts](wasm/proof.ts) to select the paper's output ICC profile and simulate its white.
+An explicit paper color in normalized CIE XYZ (D50) gives an approximate color on screen and in the proof PNG.
+The paper setting also provides a measured, specified, or estimated sheet thickness for 3D previews.
+
 The Rust library provides `rip_preview::PreviewSource` for preparing total-ink warnings and a tiled relief mesh from existing separations.
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 

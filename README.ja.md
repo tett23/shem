@@ -139,6 +139,10 @@ CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力�
 ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
 `image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
 
+ブラウザでは [wasm/proof.ts](wasm/proof.ts) の `preparePaperProofCanvas` で用紙の出力 ICC と紙白を選べる。
+正規化した CIE XYZ（D50）で指定した用紙色は、近似として画面とソフトプルーフの PNG に反映する。
+用紙設定は3D プレビュー用に紙1枚の厚みと、その値の由来も返す。
+
 Rust ライブラリの `rip_preview::PreviewSource` は、分版済みの画素から総インキ量の警告とタイルごとの高さメッシュを作る。
 Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
 

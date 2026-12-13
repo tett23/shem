@@ -9,9 +9,10 @@
 // docs/adr/0055 A2 fails without it.
 
 import "./relief_test.ts";
+import "./paper_test.ts";
 import { proofPdf, proofProfile } from "./proof-fixture.ts";
 import "./book_test.ts";
-import type { ProofExports } from "./proof.ts";
+import type { PaperProofExports } from "./proof.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 const wasmPath = Deno.env.get("SHEM_WASM") ??
@@ -20,7 +21,7 @@ const ppmDir = Deno.env.get("SHEM_PPM") ?? "";
 const opentypeDir = Deno.env.get("SHEM_OPENTYPE_PPM") ?? "";
 const kanikosen = `${root}tests/fixtures/golem/kanikosen.pdf`;
 
-type Exports = ProofExports & {
+type Exports = PaperProofExports & {
   memory: WebAssembly.Memory;
   shem_alloc(len: number): number;
   shem_free(ptr: number): void;
@@ -58,11 +59,13 @@ const names = [
   "shem_proof_bytes_len",
   "shem_proof_bytes_ptr",
   "shem_proof_encode",
+  "shem_proof_has_media_white",
   "shem_proof_manifest_len",
   "shem_proof_manifest_ptr",
   "shem_proof_plane_ptr",
   "shem_proof_prepare",
   "shem_proof_render",
+  "shem_proof_render_paper_xyz",
   "shem_render",
 ];
 
@@ -330,6 +333,106 @@ Deno.test("ADR 0086 I5, I7: Wasm returns fixed RGBA and a generation-matched PNG
     ex.shem_proof_bytes_len(doc, first, 0) === 0,
     "a prior generation is still available",
   );
+  ex.shem_free(mask);
+  ex.shem_close(doc);
+});
+
+Deno.test("ADR 0110 I1, I2: explicit paper white replaces the profile white and reuses the planes", async () => {
+  const ex = await instance();
+  const doc = open(ex, proofPdf(), 72);
+  assert(doc !== 0, error(ex));
+  const prepare = (profile: Uint8Array) => {
+    const ptr = ex.shem_alloc(profile.length);
+    new Uint8Array(ex.memory.buffer, ptr, profile.length).set(profile);
+    assert(ex.shem_proof_prepare(doc, 0, ptr, profile.length) === 1, error(ex));
+    ex.shem_free(ptr);
+  };
+  const snapshot = (generation: number, png: number) => {
+    assert(generation !== 0, error(ex));
+    if (png) assert(ex.shem_proof_encode(doc, generation) === 1, error(ex));
+    return new Uint8Array(
+      ex.memory.buffer,
+      ex.shem_proof_bytes_ptr(doc, generation, png),
+      ex.shem_proof_bytes_len(doc, generation, png),
+    ).slice();
+  };
+
+  const profile = proofProfile();
+  prepare(profile);
+  assert(ex.shem_proof_has_media_white(doc) === 1, "fixture media white");
+  const mask = ex.shem_alloc(4);
+  new Uint8Array(ex.memory.buffer, mask, 4).fill(1);
+  const xyz = ex.shem_alloc(24);
+  const channels = [0xc000, 0xd000, 0x8000];
+  for (const [index, channel] of channels.entries()) {
+    new DataView(ex.memory.buffer, xyz, 24).setBigInt64(
+      index * 8,
+      BigInt(channel) << 16n,
+      true,
+    );
+  }
+  const planes = () =>
+    Array.from({ length: 4 }, (_, index) => {
+      const ptr = ex.shem_proof_plane_ptr(doc, index);
+      return [ptr, ...new Uint16Array(ex.memory.buffer, ptr, 2)];
+    });
+  const before = planes();
+  const colors = [0, 1].map((space) => {
+    const old = snapshot(ex.shem_proof_render(doc, mask, 4, 1, space), 0);
+    const generation = ex.shem_proof_render_paper_xyz(
+      doc,
+      mask,
+      4,
+      1,
+      space,
+      xyz,
+    );
+    const rgba = snapshot(generation, 0);
+    const png = snapshot(generation, 1);
+    assert(String(old) !== String(rgba), "different papers look the same");
+    assert(
+      String(planes()) === String(before),
+      "changing paper white changed a plate",
+    );
+    return { rgba, png };
+  });
+
+  const equivalent = new DataView(profile.buffer);
+  const wtpt = equivalent.getUint32(160);
+  for (const [index, channel] of channels.entries()) {
+    equivalent.setInt32(wtpt + 8 + index * 4, channel);
+  }
+  prepare(profile);
+  for (const [space, { rgba, png }] of colors.entries()) {
+    const expected = ex.shem_proof_render(doc, mask, 4, 1, space);
+    assert(
+      String(snapshot(expected, 0)) === String(rgba),
+      "paper white was applied twice",
+    );
+    assert(
+      String(snapshot(expected, 1)) === String(png),
+      "PNG did not use the chosen paper white",
+    );
+  }
+
+  equivalent.setInt32(wtpt + 8, 0);
+  prepare(profile);
+  assert(
+    ex.shem_proof_has_media_white(doc) === 0,
+    "zero channel is not a paper white",
+  );
+  const explicit = ex.shem_proof_render_paper_xyz(doc, mask, 4, 1, 0, xyz);
+  assert(
+    String(snapshot(explicit, 0)) === String(colors[0].rgba),
+    "valid explicit white should work without wtpt",
+  );
+  new DataView(ex.memory.buffer, xyz, 24).setBigInt64(0, 0n, true);
+  assert(
+    ex.shem_proof_render_paper_xyz(doc, mask, 4, 1, 0, xyz) === 0,
+    "zero explicit white was accepted",
+  );
+  assert(error(ex).includes("positive"), error(ex));
+  ex.shem_free(xyz);
   ex.shem_free(mask);
   ex.shem_close(doc);
 });
