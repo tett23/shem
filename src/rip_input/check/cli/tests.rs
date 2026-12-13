@@ -7,6 +7,10 @@ fn fixture_pdf() -> Vec<u8> {
 }
 
 fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
+    fixture_pdf_with_intent(ops, "")
+}
+
+fn fixture_pdf_with_intent(ops: &str, identifier: &str) -> Vec<u8> {
     let profile = crate::color::fixture_proof_profile();
     let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
     stream.extend(profile);
@@ -19,7 +23,8 @@ fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
                 .to_vec(),
             contents.into_bytes(),
-            b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 6 0 R >>".to_vec(),
+            format!("<< /Type /OutputIntent /S /GTS_PDFX {identifier} /DestOutputProfile 6 0 R >>")
+                .into_bytes(),
             stream,
         ],
         "",
@@ -482,4 +487,89 @@ fn adr0093_a1_cli_reproduces_changed_order_limit_for_the_same_plates() {
     assert_eq!(code, 2);
     assert!(out.is_empty());
     assert!(err.contains("unknown offset field dnp"));
+}
+
+#[test]
+fn adr0101_i3_a3_rip_and_check() {
+    // The legacy fixture has a usable profile, but lacks OutputConditionIdentifier.
+    let fixture = EvidenceFixture::new("x4-rule-report");
+    let plan = |mode| {
+        format!(
+            r#"{{"version":1,"mode":"{mode}","plates":["C","M","Y","K"],"tacPercent":400,"checks":[{{"id":"input","stage":"input","kind":"plateSet","expected":4}}]}}"#
+        )
+    };
+    let (code, report) = fixture.run(&plan("pdf"));
+    assert_eq!(code, 0);
+    assert!(!report.object().unwrap().contains_key("inputConformance"));
+    let (code, report) = fixture.run(&plan("pdfx4"));
+    assert_eq!(code, 1);
+    let report = report.object().unwrap();
+    assert_eq!(
+        report["inputConformance"].object().unwrap()["aggregate"].text(),
+        Some("violation")
+    );
+    // Rejection by an input rule tells us nothing about RIP capability.
+    assert_eq!(
+        report["production"].object().unwrap()["ripCapability"].text(),
+        Some("unverified")
+    );
+    let job = Job::parse(fixture.job.as_bytes()).unwrap();
+    let result = job.tiff.render_pdf(
+        &fixture.pdf,
+        Some(fixture.manifest.as_bytes()),
+        PdfRipOptions {
+            mode: crate::rip::RipMode::PdfX4,
+            ..PdfRipOptions::default()
+        },
+    );
+    let Some(error) = result.err() else {
+        panic!("a PDF/X-4 input violation did not stop RIP")
+    };
+    assert!(error.to_string().contains("PDF/X-4 input violation"));
+}
+
+#[test]
+fn adr0101_i3_reports_an_embedded_screen_requirement_as_delivery() {
+    let fixture = EvidenceFixture::with_pdf(
+        "x4-delivery-separation",
+        fixture_pdf_with_intent(
+            "1 0 0 0 k 0 0 1 1 re f",
+            "/OutputConditionIdentifier (Fixture)",
+        ),
+    );
+    let plan = r#"{"version":1,"mode":"pdfx4","plates":["C","M","Y","K"],"tacPercent":400,"checks":[{"id":"input","stage":"input","kind":"plateSet","expected":4}]}"#;
+    let (code, original) = fixture.run(plan);
+    assert_eq!(code, 0, "{original:?}");
+    let required = fixture.job.replace(
+        r#""embeddedScreenRequired":false"#,
+        r#""embeddedScreenRequired":true"#,
+    );
+    std::fs::write(fixture.root.join("job.json"), required).unwrap();
+    for mode in ["pdfx4", "pdf"] {
+        let current = plan.replace("pdfx4", mode);
+        let (code, report) = fixture.run(&current);
+        assert_eq!(code, 1);
+        let report = report.object().unwrap();
+        if mode == "pdfx4" {
+            assert_eq!(
+                report["inputConformance"],
+                original.object().unwrap()["inputConformance"]
+            );
+        } else {
+            assert!(!report.contains_key("inputConformance"));
+        }
+        let production = report["production"].object().unwrap();
+        assert_eq!(production["ripCapability"].text(), Some("unverified"));
+        assert!(
+            production["deliveryChecks"]
+                .array()
+                .unwrap()
+                .iter()
+                .any(|check| {
+                    let fields = check.object().unwrap();
+                    fields["id"].text() == Some("delivery-input")
+                        && fields["status"].text() == Some("mismatch")
+                })
+        );
+    }
 }

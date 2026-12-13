@@ -1,0 +1,14 @@
+path	observation
+fixtures/colorants.pdf	Rendered { pages: 10 }
+fixtures/complete.pdf	Rendered { pages: 48 }
+fixtures/grid.pdf	Rendered { pages: 1 }
+fixtures/mixed.pdf	Rendered { pages: 1 }
+fixtures/pages.pdf	Rendered { pages: 48 }
+fixtures/pair-full.pdf	Rendered { pages: 1 }
+fixtures/pair.pdf	Rendered { pages: 1 }
+fixtures/process.pdf	Rendered { pages: 1 }
+fixtures/rgb-image.pdf	Rendered { pages: 1 }
+fixtures/sampled-bare.pdf	Rendered { pages: 1 }
+fixtures/sampled.pdf	Rendered { pages: 1 }
+fixtures/shuffle.pdf	Rendered { pages: 48 }
+fixtures/single.pdf	Rendered { pages: 1 }
