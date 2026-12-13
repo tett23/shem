@@ -1,6 +1,6 @@
 # ADR 0110: 用紙の色と紙厚をプレビューに反映する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
