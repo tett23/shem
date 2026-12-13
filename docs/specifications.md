@@ -133,6 +133,54 @@ Rust API の `shem::text::extract` は CLI と同じ抽出器を使う。
 描画矩形を写した範囲の外では、画像内の切り上げによる余白を含めて `None` を返す。
 行列が特異か、座標の計算で桁があふれる場合はエラーを返す。
 
+### 版別の連続階調
+
+`Session::render_separations(page, profile)` は、16 ビットの版別画素と `PageGeometry` を返す（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)、[ADR 0088](adr/0088-page-coordinate-map.md)）。
+版は C、M、Y、K の順に並び、その後に特色を PDF 名のエスケープを復号したバイト列の順に並べる。
+画素は左上から行順に並び、値 0 は無着色、65535 はインキ量 100% を表す。
+
+印刷条件は、呼び出し側が渡す CMYK の ICC 出力プロファイル、ページの PDF/X の出力インテント、文書の PDF/X の出力インテントの順に探す。
+選んだ階層に複数の PDF/X の出力インテントがあるか、使える出力プロファイルを読めなければエラーを返す。
+プロファイルには ICC v2 または v4 の `A2B1` と `B2A1` を求める。
+分版経路の色変換では、格子の頂点を単体補間し、通常の RGB 描画では従来の補間を使う。
+
+分版経路はパスと文字の輪郭の塗りと線、ステンシルマスクを扱う。
+線には `OP`、塗りには `op` を使い、`op` のない辞書が `OP` を指定した場合、その値を両方に使う。
+ノックアウトでは指定外の版を抜き、オーバープリントでは指定外の版を残す。
+現在色を DeviceCMYK で指定してオーバープリントするときは、`OPM` が 1 なら値が 0 の成分の版も残す。
+Separation の `All` は全版に適用し、`None` は描かない。
+標本画像、パターン、シェーディング、透明グループ、ソフトマスクと Normal 以外のブレンドモードに出会うとエラーを返す。
+
+### ソフトプルーフ
+
+`Session::render_proof_page` は印刷条件と分版を保持した `ProofPage` を返す。`ProofPage::image` は版ごとの表示設定、紙白と黒インキの設定、表示色空間を受け取り、表示条件に合わせた不透明な RGBA を返す。
+版の表示を切り替えたときは、分版済みの画素を保持したまま、非表示の版を濃度 0 として合成する。
+特色を表示する場合は、PDF の代替色で濃度ごとの見え方を近似する（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)）。
+
+プロセス版は出力プロファイルの `A2B1` を通して評価し、インキ量がすべて 0 なら PCS の D50 を使う。
+特色の濃度から求めた XYZ を濃度 0 の XYZ で成分ごとに割り、0 から 1 に収めてプロセス版の XYZ に掛ける。
+紙白のシミュレーションを選べば、出力プロファイルの媒体白点を反映して黒点を保つ。
+黒インキだけを選べば媒体相対の白点と推定した黒点を保ち、両方とも選ばなければ D50 を保ちながら推定した黒点をゼロへ写す。
+
+`ProofPage::lookup_table` はプレビュー用の版 1 の変換表を返す。CMYK から XYZ への表は 17 点ずつで K が最内周、XYZ から CMYK への表は 33 点ずつで Z が最内周とする。
+確定画素には表を使わず、プロファイルの元の格子を使う。
+PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
+
+### PDF からの製版
+
+`rip::TiffJob::render_pdf` は、PDF、必要な場合は Golem の `plates.json`、ページボックス、検査モードと CMYK 出力プロファイルの指定を受け取り、各ページの TIFF を返す（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
+プロファイルを省略した場合は、分版経路の規則で PDF/X 出力インテントを選ぶ。
+一つでもエラーがあれば、文書の TIFF を返さない。
+
+特色のある PDF では、版 1 の `plates.json` を必須とする。
+PDF の SHA-256、復号した特色名のバイト列の集合、各色材の DeviceCMYK 代替色を照合する。
+同名の Separation は同じ代替空間と濃度変換を持たなくてはならず、DeviceN では各特色の `Colorants` にその Separation が要る。
+版の用途は `plates.json` の指定を使い、高さ版では正の整数の `maxUm` を求める。
+加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
+
+PDF/X-4 モードでは、製版前に共通の転送関数と網点辞書の検査を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
+許容した埋め込み網点を無視したことを、TIFF と一緒に返す。
+
 ### 分版済みデータの TIFF 出力
 
 `rip::TiffJob::encode_page` は、分版済みの連続階調から一ページ分の Classic TIFF を作る（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
@@ -230,6 +278,7 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 
 ## wasm のモジュール
 
+
 ブラウザ（Web Worker）と Deno で動かすために、ライブラリを `wasm32-unknown-unknown` で `shem.wasm` にビルドする（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
 
 - import はない。`WebAssembly.instantiate(module, {})` で読み込める。エクスポートは下の関数と `memory` だけである。ビルドには `rust-toolchain.toml` の版の stable の Rust を使う（古い nightly のリンカーは、ほかに二つのグローバルをエクスポートする）。
@@ -244,6 +293,11 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
+| `shem_proof_prepare` | `doc`、`page`、`profile_ptr`、`len` | 成功なら 1、失敗なら 0 | 0 始まりのページを分版する。プロファイルを渡さないときはポインタと長さを 0 にする |
+| `shem_proof_manifest_ptr`、`shem_proof_manifest_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 幅と高さ、ページ、dpi、PDF と ICC の SHA-256 と、版名のバイト列の小文字十六進表記 |
+| `shem_proof_render` | `doc`、`ptr`、`len`、`flags`、`space` | 確定画像の世代、失敗なら 0 | 表示する版は入力の 0 か 1 のバイト、設定のビットは紙白が 1、黒インキが 2。色空間は sRGB が 0、Display P3 が 1 |
+| `shem_proof_encode` | `doc`、`generation` | 成功なら 1、失敗なら 0 | 現在の世代を PNG にする |
+| `shem_proof_bytes_ptr`、`shem_proof_bytes_len` | `doc`、`generation`、`png` | 画像のポインタとバイト長 | `png` が 0 なら RGBA、1 なら PNG。画像が無ければ 0 |
 | `shem_close` | `doc` | なし | 文書と画像を解放する |
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの文の先頭のポインタと、バイト数 | UTF-8 |
 
@@ -255,7 +309,12 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 - パニックはトラップ（`WebAssembly.RuntimeError`）になり、エラーとしては返せない。トラップしたインスタンスは捨てて、読み込みなおす。壊れた PDF 5,000 個でパニックしないことを、ネイティブのテストで確かめる。
 - 描く画素は、ネイティブの shem と同じである。CI の `wasm` のジョブは、Deno で `shem.wasm` を読み込み、kanikosen を 144 DPI で描いた 129 ページ（どれも 726 × 1032）の RGB が、ネイティブの PPM の画素とバイト単位で一致することを確かめる。
 
+[Canvas アダプター](../wasm/proof.ts) は、確定した RGBA を WebGL2 のテクスチャとして描画バッファに送る。
+描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
+PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
+
 ## 読む PDF の部分集合
+
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。

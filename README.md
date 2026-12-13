@@ -130,6 +130,13 @@ The library of the crate (`shem::render::Session`, `shem::parallel::run`) may ch
 With the Rust library, use `Session::render_geometry_v1` to get a page image and its placement in the same call.
 The result includes the initial transformation matrix and lets you map image positions back to PDF coordinates with `PageGeometry::pixel_to_pdf`.
 
+The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
+Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
+The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
+
+For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
+Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
+
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
 The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
@@ -154,7 +161,11 @@ The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and com
 
 The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
 
+For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+
 ### System fonts
+
+
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
 It never uses a system font for what a bundled substitute can draw, so a PDF that the bundled fonts can draw renders to the same bytes on every machine.
@@ -169,6 +180,10 @@ The library uses system fonts only when given the directories (`Session::with_sy
 `shem.wasm` renders pages to RGBA in a browser (a Web Worker) or in Deno.
 It has no imports: `WebAssembly.instantiate(module, {})` loads it.
 Its functions take and return 32-bit integers: pointers into its memory, lengths and numbers.
+
+The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
+`prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
+The Canvas adapter uses WebGL2 to display the confirmed RGBA pixels produced by Rust. The program needs a browser with support for the requested drawing-buffer color space.
 
 | Function | Arguments | Returns |
 |---|---|---|
