@@ -43,6 +43,15 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 - 画像：JPEG の算術符号の可逆（SOF11）。[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md) で読むと決めたが、確かめに使える符号化器が無い（libjpeg-turbo 3.2.0 の `cjpeg -lossless -arithmetic` は `arithmetic coding is not implemented` で止まる）ため、まだ入れていない。
 
+## RIP の検査に向けた規格調査（時期未定）
+
+分版、網点、TIFF 6.0 の検査と、印刷所と合意した条件での実機照合は、次の規格の購入を待たずに進める。
+
+- **TIFF/IT の網点済みデータ**：[ISO 12639:2004](https://www.iso.org/standard/34342.html) の完全版を購入し、プレビュー版に収録されていない 7.9 節と関連表を調べる。
+  TIFF/IT-SD の必須タグと版ごとの画素の格納方法を確認し、通常の 1 ビット TIFF に加えて必要な検査を整理する。
+- **オフセット印刷の工程管理**：[ISO 12647-2:2013](https://www.iso.org/standard/57833.html) を購入し、印刷条件ごとの測定方法と許容差を調べる。
+  規格に基づく判定と印刷所ごとの受け入れ条件を区別し、実機で記録する測定項目を整理する。
+
 ## 目視検査の項目
 
 自動のテストでは確かめられない項目を置く。
