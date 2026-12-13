@@ -341,6 +341,20 @@ DNP の案件全体を検査済みとするには、製版ジョブの検査コ�
 この集約には対応する入力規則の範囲が付き、製版可否や納品条件は `production` に記録する。
 `mode: pdf` では `inputConformance` を省く（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 
+PDF/X-4 の入力規則の根拠は、どれも ISO 15930-7:2010 の条項である。
+Acrobat の観測を根拠にした規則はない。
+各規則の ID、条項と、同じ対象のうち製版（`production.ripCapability`）または入稿（`production.deliveryChecks`）で判定する事項を次の表に示す。
+回帰の試料は `docs/research/fixtures/` の下のパスで示す。
+
+| 対象 | 規則 ID（条項） | 製版と入稿で判定する事項 | 回帰の試料 |
+| --- | --- | --- | --- |
+| Separation、DeviceN、Colorants | `devicen.colorants`、`separation.definition`（6.4.3.4） | 版を選べるか、代替 CMYK が `plates.json` と一致するか | `2026-12-13-preflight/colorants.pdf` と、手で組んだ PDF |
+| OP、op、OPM | `icc-overprint-mode`、`icc-profile-use`（6.4.3.3） | 版ごとの重ね刷りと抜き | `2026-12-13-preflight-graphics/shem-op-icc-groups.pdf` |
+| 透明グループ | `transparency-group-color-space`、`transparency-blend-mode`（6.20） | 分版できないグループは RIP 未対応 | `2026-12-13-preflight-graphics/shem-op-icc-groups.pdf`、`shem-op-icc-groups-unisolated.pdf` |
+| ICC、OutputIntent | `output-intents`、`output-condition-identifier`、`output-profile-reference`、`output-profile-icc`（6.4.2.1）、`iccbased-profile-icc`、`iccbased-output-profile-identity`（6.4.3.3） | CMYK 出力変換の有無。明示したプロファイルが Catalog と異なれば RIP 未対応 | `2026-12-13-preflight-graphics/shem-catalog-present.pdf`、`shem-catalog-missing.pdf`、`shem-catalog-class.pdf` |
+| 特色と加工版 | `devicen.colorants`、`separation.definition`（6.4.3.4） | 版の用途、高さ、極性、TAC、網点、証跡を `plates.json`、`job.json` と検査計画で照合する | `2026-12-13-books.pdf`（同じ代替色の特色版）と、手で組んだ PDF |
+| ExtGState、網点 | `extgstate.TR`、`extgstate.TR2`、`extgstate.HTP`、`halftone.name`、`halftone.type`（6.13） | 埋め込み網点を無視できるか、発注条件が埋め込み網点を求めるか | 手で組んだ PDF |
+
 ジョブの JSON には `dpi`、`box`、版別の `plates` と `delivery` を指定する。
 出力プロファイルは PDF/X の出力インテントから選ぶ。
 `shem::rip::Job::parse` は同じ設定を Rust API で読み取る。
