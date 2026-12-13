@@ -3,8 +3,9 @@
 //! The decoder reads baseline (SOF0), extended sequential (SOF1) and
 //! progressive (SOF2) frames with Huffman coding, the sequential and
 //! progressive frames with arithmetic coding (SOF9, SOF10), 8 or 12 bits,
-//! and the lossless frames with Huffman coding (SOF3) of 2 to 16 bits
-//! (docs/adr/0068); 1, 3 or 4 components, sampling factors 1 to 4 (1 for
+//! and the lossless frames with Huffman (SOF3) or arithmetic coding
+//! (SOF11) of 2 to 16 bits (docs/adr/0068 and 0085); 1, 3 or 4
+//! components, sampling factors 1 to 4 (1 for
 //! the lossless frames), restart intervals, and the height of a DNL
 //! marker. The inverse
 //! DCT is the integer one of libjpeg's `jidctint.c` (`jpeg_idct_islow`),
@@ -489,9 +490,6 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
         Coding::Huffman
     };
     let lossless = matches!(marker, 0xC3 | 0xCB);
-    if marker == 0xCB {
-        return Err(unsupported("SOF11"));
-    }
     let [precision, h1, h0, w1, w0, count, rest @ ..] = body else {
         return Err(corrupt("SOF segment too short"));
     };
@@ -1241,7 +1239,12 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 let scan = parse_sos(body, frame, &tables)?;
                 let ri = restart_interval;
                 pos = match (frame.lossless, frame.coding) {
-                    (true, _) => lossless::decode_scan(data, pos, frame, &tables, &scan, ri)?,
+                    (true, Coding::Huffman) => {
+                        lossless::decode_scan(data, pos, frame, &tables, &scan, ri)?
+                    }
+                    (true, Coding::Arithmetic) => {
+                        arith::decode_lossless_scan(data, pos, frame, &conditioning, &scan, ri)?
+                    }
                     (false, Coding::Huffman) => decode_scan(data, pos, frame, &tables, &scan, ri)?,
                     (false, Coding::Arithmetic) => {
                         arith::decode_scan(data, pos, frame, &conditioning, &scan, ri)?
@@ -1477,7 +1480,7 @@ fn decode_lossless(frame: &Frame, transform: Transform) -> Result<Image> {
     let pixels = frame.width as usize * frame.height as usize;
     let sample = |k: usize, i: usize| {
         let c = &frame.components[k];
-        (u32::from(c.plane[i]) << c.point_transform).min(u32::from(max)) as u16
+        restore_point_transform(c.plane[i], c.point_transform, max)
     };
     let samples = (0..pixels)
         .flat_map(|i| {
@@ -1504,6 +1507,32 @@ fn decode_lossless(frame: &Frame, transform: Transform) -> Result<Image> {
         precision,
         samples,
     })
+}
+
+fn restore_point_transform(value: u16, shift: u32, max: u16) -> u16 {
+    (u32::from(value) << shift).min(u32::from(max)) as u16
+}
+
+#[cfg(test)]
+fn lossless_samples(data: &[u8]) -> Result<Vec<Vec<u16>>> {
+    let frame = parse(data)?.frame;
+    if !frame.lossless {
+        return Err(corrupt("expected a lossless frame"));
+    }
+    let max = ((1u32 << frame.precision) - 1) as u16;
+    frame
+        .components
+        .into_iter()
+        .map(|c| {
+            if !c.scanned {
+                return Err(corrupt(format!("component {} has no scan", c.id)));
+            }
+            Ok(c.plane
+                .into_iter()
+                .map(|v| restore_point_transform(v, c.point_transform, max))
+                .collect())
+        })
+        .collect()
 }
 
 mod arith;
