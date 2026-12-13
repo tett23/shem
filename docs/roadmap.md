@@ -86,6 +86,9 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 - **CTP**：対象の製版機で同じ版の極性と解像度を確認し、見当を合意した許容差と照合する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
 - **加工機**：対象の加工機で同じ版の高さ 0、半量と全量の標本を作り、高さの測定値を合意した許容差と照合する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
 - **DNP の入稿案件**：受け付ける形式と版名を先に確認し、同じ試料の版数、濃度、抜き、見当、網点と極性を照合する。DNP から返った記録と受領書原本を使い、判定者と受領範囲を当該案件に結び付ける。不一致は修正後に再検査する（[ADR 0094](adr/0094-delivery-evidence.md)）。
+- **GWG の参照画像**：固定した GWG Output Suite 5.0 の個別パッチと六枚の組み合わせページを分版し、手引きの十字と参照画像で各パッチを判定する。未実行と不一致を別々に記録する（[ADR 0092](adr/0092-verify-rip-output.md) の A2）。
+- **Acrobat の出力プレビュー**：[グラフィックスと ICC の試料](research/2026-12-13-acrobat-pdf-x4-graphics-and-icc.md)を Acrobat の出力プレビューで開き、ページごとの版値を記録する（[ADR 0104](adr/0104-test-acrobat-graphics-and-icc-fixtures.md)）。
+- **Aleph の加工面の表示部**：[Aleph ADR 0243](https://github.com/tett23/aleph/blob/4343638/docs/adr/0243-soft-proof-controls.md) の表示部が使えるようになったら、shem の照明の入力例を両方の表示部で描いて照合する。それまでは照合していない（[ADR 0097](adr/0097-share-relief-lighting-rules-with-aleph.md) の A2）。
 
 ## 未決事項
 
