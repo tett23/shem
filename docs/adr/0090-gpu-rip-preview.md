@@ -1,6 +1,6 @@
 # ADR 0090: RIP の分版を GPU で表示し加工面を立体で検査する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A1 の実機照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"},{"part":"加工面プレビューで使う Aleph の表示部","by":["docs/adr/0097-share-relief-lighting-rules-with-aleph.md"],"kind":"replace"}]
 
 ## 文脈
 

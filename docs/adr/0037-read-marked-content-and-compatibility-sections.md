@@ -1,6 +1,6 @@
 # ADR 0037: マーク付き内容と互換セクションを読む
 
-Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"PDF 2.0 のテキストオブジェクト内の q/Q"},{"part":"OC のマーク付き区間の画素","by":["docs/adr/0074-optional-content.md"],"kind":"replace"}]
+Status: superseded [{"by":["docs/adr/0040-position-text-and-render-its-outlines.md"],"part":"PDF 2.0 のテキストオブジェクト内の q/Q"},{"part":"OC のマーク付き区間の画素","by":["docs/adr/0074-optional-content.md"],"kind":"replace"},{"part":"PDF 1.6 と 1.7 のグラフィックス状態とマーク付き内容の相互入れ子","by":["docs/adr/0095-read-legacy-crossed-marked-content.md"],"kind":"replace"}]
 
 ## 文脈
 
