@@ -10,13 +10,17 @@ use crate::content::RenderingIntent;
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, round_shift};
 use crate::function::{self, Function, interpolate};
-use crate::pdf::{Document, Object};
+use crate::pdf::{Dict, Document, Object};
 use std::sync::Arc;
 
 mod cie;
 mod icc;
 
-pub use cie::{Cie, srgb_encode};
+pub use cie::{Cie, DisplaySpace, srgb_encode};
+pub(crate) use cie::{DisplayTransform, display_p3_profile_data};
+#[cfg(test)]
+pub(crate) use icc::proof::tests::fixture_profile as fixture_proof_profile;
+pub use icc::proof::{ProofDirection, ProofProfile, ProofSample, ProofTable, Simulation};
 pub use icc::{Icc, MAX_PROFILE_BYTES};
 
 /// How the colors of ICC profiles are rendered: the rendering intent and
@@ -146,8 +150,7 @@ pub struct Indexed {
     hival: u8,
     /// The RGB of each entry of the table, under the default rendering.
     palette: Vec<[u8; 3]>,
-    /// The components of each entry when the base takes the rendering
-    /// (docs/adr/0066); empty otherwise.
+    /// The components of each entry, in the base color space.
     components: Vec<Fixed>,
 }
 
@@ -164,7 +167,7 @@ impl Indexed {
 
     /// The RGB of an entry under a rendering (docs/adr/0066).
     pub fn entry_with(&self, index: usize, rendering: Rendering) -> Result<[u8; 3]> {
-        if self.components.is_empty() || rendering == Rendering::DEFAULT {
+        if !self.base.takes_rendering() || rendering == Rendering::DEFAULT {
             return Ok(self.palette[index]);
         }
         let n = self.base.components();
@@ -193,13 +196,33 @@ enum Colorants {
 /// alternate space (8.6.6.4, 8.6.6.5).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Tint {
-    inputs: usize,
+    names: Vec<Vec<u8>>,
+    attributes: Option<Dict>,
     colorants: Colorants,
     alternate: ColorSpace,
     function: Arc<Function>,
 }
 
 impl Tint {
+    pub(crate) fn names(&self) -> &[Vec<u8>] {
+        &self.names
+    }
+
+    pub(crate) fn attributes(&self) -> Option<&Dict> {
+        self.attributes.as_ref()
+    }
+    pub(crate) fn proof_component(
+        &self,
+        component: usize,
+        amount: Fixed,
+        profile: &ProofProfile,
+    ) -> Result<[Fixed; 3]> {
+        let mut values = vec![Fixed::ZERO; self.names.len()];
+        values[component] = amount;
+        self.alternate
+            .proof_xyz(&self.function.eval(&values)?, profile)
+    }
+
     fn rgb(&self, values: &[Fixed], rendering: Rendering) -> Result<[u8; 3]> {
         if self.colorants == Colorants::All {
             return Ok(gray(
@@ -261,7 +284,7 @@ impl ColorSpace {
             ColorSpace::Cie(c) => c.components(),
             ColorSpace::Icc(p) => p.components(),
             ColorSpace::Indexed(_) => 1,
-            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.inputs,
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.names.len(),
         }
     }
 
@@ -317,7 +340,7 @@ impl ColorSpace {
             ColorSpace::Icc(p) if p.is_cmyk() => {
                 vec![Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE]
             }
-            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => vec![Fixed::ONE; t.inputs],
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => vec![Fixed::ONE; t.names.len()],
             _ => vec![Fixed::ZERO; self.components()],
         }
     }
@@ -339,6 +362,34 @@ impl ColorSpace {
                 i.entry_with(index as usize, rendering)
             }
             ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => t.rgb(values, rendering),
+        }
+    }
+
+    /// Media-relative XYZ for a proofing color. The RGB renderer uses its
+    /// existing color transformations (docs/adr/0066).
+    pub(crate) fn proof_xyz(&self, values: &[Fixed], profile: &ProofProfile) -> Result<[Fixed; 3]> {
+        match self {
+            ColorSpace::Device(Device::Gray) => {
+                let g = values[0].clamp(Fixed::ZERO, Fixed::ONE);
+                let [x, y, z] = icc::D50.map(|v| v.checked_mul(g));
+                Ok([x?, y?, z?])
+            }
+            ColorSpace::Device(Device::Cmyk) => {
+                let v = [0, 1, 2, 3].map(|i| crate::transparency::from_fixed(values[i]));
+                profile.cmyk_to_xyz(v)
+            }
+            ColorSpace::Device(Device::Rgb) => cie::srgb_xyz([values[0], values[1], values[2]]),
+            ColorSpace::Cie(c) => c.proof_xyz(values),
+            ColorSpace::Icc(p) => p.proof_xyz(values),
+            ColorSpace::Indexed(i) => {
+                let index = values[0].round().clamp(0, i64::from(i.hival)) as usize;
+                let n = i.base.components();
+                i.base
+                    .proof_xyz(&i.components[index * n..(index + 1) * n], profile)
+            }
+            ColorSpace::Separation(t) | ColorSpace::DeviceN(t) => {
+                t.alternate.proof_xyz(&t.function.eval(values)?, profile)
+            }
         }
     }
 
@@ -520,11 +571,6 @@ fn indexed(
         .chunks_exact(n)
         .map(|values| base.rgb(values))
         .collect::<Result<Vec<_>>>()?;
-    let components = if base.takes_rendering() {
-        components
-    } else {
-        Vec::new()
-    };
     Ok(ColorSpace::Indexed(Arc::new(Indexed {
         base,
         hival,
@@ -538,15 +584,13 @@ fn indexed(
 fn tint(doc: &Document, items: &[Object], cache: &mut function::Cache) -> Result<ColorSpace> {
     let device_n = items[0].as_name() == Some(b"DeviceN");
     let family = if device_n { "DeviceN" } else { "Separation" };
-    let (names, alternate, function) = match items {
-        [_, names, alternate, function] => (names, alternate, function),
+    let (names, alternate, function, attributes) = match items {
+        [_, names, alternate, function] => (names, alternate, function, None),
         [_, names, alternate, function, attributes] if device_n => {
-            // The attributes (Colorants, Process, MixingHints) are read
-            // and not used.
-            if !matches!(doc.resolve(attributes)?, Object::Dict(_)) {
+            let Object::Dict(attributes) = doc.resolve(attributes)? else {
                 return Err(malformed(family));
-            }
-            (names, alternate, function)
+            };
+            (names, alternate, function, Some(attributes))
         }
         _ => return Err(malformed(family)),
     };
@@ -592,7 +636,8 @@ fn tint(doc: &Document, items: &[Object], cache: &mut function::Cache) -> Result
         ));
     }
     let space = Arc::new(Tint {
-        inputs: names.len(),
+        names,
+        attributes,
         colorants,
         alternate,
         function,

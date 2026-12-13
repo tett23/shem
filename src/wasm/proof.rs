@@ -1,0 +1,223 @@
+//! The browser ABI for a selected soft-proof page (docs/adr/0086).
+
+use super::Module;
+use crate::color::{DisplaySpace, Simulation};
+use crate::render::{PageGeometry, ProofImage, ProofPage, Session};
+use std::fmt::Write;
+
+pub(super) struct Prepared {
+    page: ProofPage,
+    manifest: String,
+    frame: Option<Frame>,
+}
+
+struct Frame {
+    generation: u32,
+    image: ProofImage,
+    png: Option<Vec<u8>>,
+}
+
+impl Prepared {
+    fn new(page: ProofPage, geometry: PageGeometry) -> Self {
+        let mut manifest = format!(
+            "{{\"width\":{},\"height\":{},\"page\":{},\"dpi\":{},\"pdfSha256\":\"{}\",\"profileSha256\":\"",
+            geometry.width, geometry.height, geometry.page, geometry.dpi, geometry.pdf_sha256
+        );
+        for byte in page.profile_sha256() {
+            let _ = write!(&mut manifest, "{byte:02x}");
+        }
+        manifest.push_str("\",\"plates\":[");
+        for (index, plane) in page.planar().planes.iter().enumerate() {
+            if index != 0 {
+                manifest.push(',');
+            }
+            manifest.push('"');
+            for byte in &plane.name {
+                let _ = write!(&mut manifest, "{byte:02x}");
+            }
+            manifest.push('"');
+        }
+        manifest.push_str("]}");
+        Self {
+            page,
+            manifest,
+            frame: None,
+        }
+    }
+}
+
+impl Module {
+    /// Stores the separations of a page. Returns 1 on success.
+    pub fn proof_prepare(&mut self, doc: u32, page: u32, profile_ptr: usize, len: usize) -> u32 {
+        let profile = if profile_ptr == 0 && len == 0 {
+            None
+        } else {
+            match self.bytes(profile_ptr, len) {
+                Ok(bytes) => Some(bytes),
+                Err(message) => return self.fail(message),
+            }
+        };
+        let Some(opened) = self.docs.get(&doc) else {
+            return self.fail(format!("no such document: {doc}"));
+        };
+        let session = Session::from_pages(&opened.doc, &opened.pages, opened.dpi);
+        match session.render_proof_page(page as usize, profile) {
+            Ok((proof, geometry)) => {
+                let opened = self.docs.get_mut(&doc).expect("the opened document");
+                opened.proof = Some(Prepared::new(proof, geometry));
+                1
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+
+    pub fn proof_manifest(&self, doc: u32) -> Option<&str> {
+        Some(&self.docs.get(&doc)?.proof.as_ref()?.manifest)
+    }
+
+    /// Composes on the CPU. The flags are paper (1) and black (2). The
+    /// returned generation pins the corresponding RGBA or PNG until next render.
+    pub fn proof_render(
+        &mut self,
+        doc: u32,
+        visible_ptr: usize,
+        len: usize,
+        flags: u32,
+        space: u32,
+    ) -> u32 {
+        let visible = match self.bytes(visible_ptr, len) {
+            Ok(bytes) if bytes.iter().all(|&byte| byte <= 1) => {
+                bytes.iter().map(|&byte| byte != 0).collect::<Vec<_>>()
+            }
+            Ok(_) => return self.fail("each plate visibility value must be 0 or 1"),
+            Err(message) => return self.fail(message),
+        };
+        let Some(opened) = self.docs.get_mut(&doc) else {
+            return self.fail(format!("no such document: {doc}"));
+        };
+        let Some(proof) = &mut opened.proof else {
+            return self.fail("there is no separated page to proof");
+        };
+        let space = match space {
+            0 => DisplaySpace::Srgb,
+            1 => DisplaySpace::DisplayP3,
+            _ => return self.fail("invalid soft-proof display color space"),
+        };
+        if flags > 3 {
+            return self.fail("invalid soft-proof simulation flags");
+        }
+        let simulation = Simulation {
+            paper_white: flags & 1 != 0,
+            black_ink: flags & 2 != 0,
+        };
+        let Some(generation) = opened.generation.checked_add(1) else {
+            return self.fail("soft-proof generation limit reached");
+        };
+        match proof.page.image(&visible, simulation, space) {
+            Ok(image) => {
+                opened.generation = generation;
+                proof.frame = Some(Frame {
+                    generation,
+                    image,
+                    png: None,
+                });
+                generation
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+
+    pub fn proof_bytes(&self, doc: u32, generation: u32, png: bool) -> Option<&[u8]> {
+        let frame = self.docs.get(&doc)?.proof.as_ref()?.frame.as_ref()?;
+        if frame.generation != generation {
+            return None;
+        }
+        if png {
+            frame.png.as_deref()
+        } else {
+            Some(&frame.image.rgba)
+        }
+    }
+
+    pub fn proof_encode(&mut self, doc: u32, generation: u32) -> u32 {
+        let frame = self
+            .docs
+            .get_mut(&doc)
+            .and_then(|opened| opened.proof.as_mut())
+            .and_then(|proof| proof.frame.as_mut())
+            .filter(|frame| generation == frame.generation);
+        let Some(frame) = frame else {
+            return self.fail("the requested soft-proof generation is unavailable");
+        };
+        if frame.png.is_some() {
+            return 1;
+        }
+        match frame.image.png() {
+            Ok(png) => {
+                frame.png = Some(png);
+                1
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0086_i5_the_browser_abi_pins_one_confirmed_generation() {
+        let mut profile = crate::color::fixture_proof_profile();
+        let tag = u32::from_be_bytes(profile[148..152].try_into().unwrap()) as usize;
+        profile[tag + 64..tag + 72].copy_from_slice(&[32, 0, 32, 0, 32, 0, 32, 0]);
+        let pdf = crate::render::tests::page_pdf(
+            "0 0 2 1",
+            "",
+            ".125 .125 .125 .125 k 0 0 1 1 re f",
+            &[],
+        );
+        let mut module = Module::new();
+        let pdf_input = module.alloc(pdf.len());
+        module.input_mut(pdf_input).unwrap().copy_from_slice(&pdf);
+        let doc = module.open(pdf_input, pdf.len(), 72);
+        assert_ne!(doc, 0, "{}", module.error());
+        let profile_input = module.alloc(profile.len());
+        module
+            .input_mut(profile_input)
+            .unwrap()
+            .copy_from_slice(&profile);
+        assert_eq!(
+            module.proof_prepare(doc, 0, profile_input, profile.len()),
+            1,
+            "{}",
+            module.error()
+        );
+        assert!(
+            module
+                .proof_manifest(doc)
+                .unwrap()
+                .contains("\"plates\":[\"43\",\"4d\",\"59\",\"4b\"]")
+        );
+
+        let mask = module.alloc(4);
+        module.input_mut(mask).unwrap().fill(1);
+        let first = module.proof_render(doc, mask, 4, 0, 0);
+        assert_ne!(first, 0, "{}", module.error());
+        assert_eq!(
+            module.proof_bytes(doc, first, false).unwrap(),
+            [0, 0, 0, 255, 255, 255, 255, 255]
+        );
+        assert_eq!(module.proof_encode(doc, first), 1);
+        assert_eq!(
+            &module.proof_bytes(doc, first, true).unwrap()[..8],
+            b"\x89PNG\r\n\x1a\n"
+        );
+
+        let second = module.proof_render(doc, mask, 4, 2, 1);
+        assert!(second > first, "{}", module.error());
+        assert_eq!(module.proof_encode(doc, first), 0);
+        assert!(module.proof_bytes(doc, first, false).is_none());
+        assert_eq!(module.proof_encode(doc, second), 1);
+    }
+}

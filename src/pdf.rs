@@ -626,6 +626,13 @@ impl Document {
             .ok_or_else(|| Error::new("Root is not a dictionary"))
     }
 
+    pub(crate) fn page_dictionary(&self, page: &Page) -> Result<Dict> {
+        match self.read_object(page.object, &mut Vec::new())? {
+            Object::Dict(dict) => Ok(dict),
+            _ => Err(Error::new("the page object is not a dictionary")),
+        }
+    }
+
     /// The decoded bytes of a PDF stream.
     pub fn stream_data(&self, stream: &Stream) -> Result<Vec<u8>> {
         self.stream_data_with_limit(stream, MAX_STREAM_BYTES)
