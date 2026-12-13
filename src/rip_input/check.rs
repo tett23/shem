@@ -1,6 +1,7 @@
 //! Plans and deterministic reports for RIP verification (ADR 0092).
 
 mod cli;
+mod delivery_scope;
 
 pub(crate) use cli::run;
 
@@ -8,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::num::NonZeroU32;
 
+use crate::delivery_evidence::PlateKey;
 use crate::error::{Error, Result};
 use crate::json::{self, Value as Json};
 use crate::rip::RipMode;
@@ -91,10 +93,14 @@ pub enum Value {
     Digest(Digest),
     Reject { code: String, location: String },
     Structured(Structured),
+    PlateSet(BTreeSet<PlateKey>),
 }
 
 impl Value {
     fn from_json(kind: Kind, expected: &Json) -> Option<Self> {
+        if kind == Kind::PlateSet && expected.array().is_some() {
+            return PlateKey::read_set(expected).map(Self::PlateSet);
+        }
         if kind == Kind::Digest {
             return expected.text().and_then(read_digest).map(Self::Digest);
         }
@@ -135,6 +141,7 @@ impl Value {
                 out.push('}');
             }
             Self::Structured(Structured(value)) => json::write(out, value),
+            Self::PlateSet(keys) => json::write(out, &PlateKey::set_json(keys)),
         }
     }
 }
@@ -204,6 +211,14 @@ impl Check {
             return None;
         }
         let expected = Value::from_json(kind, fields.get("expected")?)?;
+        let stage = Stage::parse(fields.get("stage")?.text()?)?;
+        if let Value::PlateSet(keys) = &expected
+            && (stage != Stage::Press
+                || point.is_some()
+                || keys.iter().any(|key| !plates.contains_key(&key.name)))
+        {
+            return None;
+        }
         match kind {
             Kind::Tint16 | Kind::Sample if !matches!(expected, Value::UInt(n) if n <= u64::from(u16::MAX)) =>
             {
@@ -215,7 +230,7 @@ impl Check {
         Some(Self {
             id: id.to_owned(),
             kind,
-            stage: Stage::parse(fields.get("stage")?.text()?)?,
+            stage,
             point,
             expected,
         })
@@ -227,6 +242,7 @@ pub struct Plan {
     plates: BTreeMap<Vec<u8>, usize>,
     tac_percent: u16,
     checks: Vec<Check>,
+    delivery: Option<delivery_scope::DeliveryPlan>,
     json: Json,
 }
 
@@ -302,14 +318,17 @@ impl Plan {
         if let Some(offset) = fields.get("offset").and_then(Json::object) {
             validate_offset(offset, &plates, &checks)?;
         }
-        if let Some(delivery) = fields.get("delivery").and_then(Json::object) {
-            validate_delivery(delivery, &plates, &checks)?;
-        }
+        let delivery = fields
+            .get("delivery")
+            .and_then(Json::object)
+            .map(|raw| delivery_scope::DeliveryPlan::read(raw, &plates, &checks))
+            .transpose()?;
         Ok(Self {
             mode,
             plates,
             tac_percent,
             checks,
+            delivery,
             json,
         })
     }
@@ -451,97 +470,6 @@ fn validate_offset(
     Ok(())
 }
 
-fn validate_delivery(
-    delivery: &json::Object,
-    plates: &BTreeMap<Vec<u8>, usize>,
-    checks: &[Check],
-) -> Result<()> {
-    let keys = [
-        "caseId",
-        "revision",
-        "instruction",
-        "ripSettings",
-        "reference",
-        "required",
-        "exclusions",
-    ];
-    if let Some(field) = delivery
-        .keys()
-        .find(|field| !keys.contains(&field.as_str()))
-    {
-        return Err(bad(&format!("unknown delivery field {field}")));
-    }
-    for field in ["caseId", "revision"] {
-        if delivery
-            .get(field)
-            .and_then(Json::text)
-            .and_then(nonempty)
-            .is_none()
-        {
-            return Err(bad(&format!("missing delivery {field}")));
-        }
-    }
-    for field in ["instruction", "ripSettings", "reference"] {
-        if delivery
-            .get(field)
-            .and_then(Json::text)
-            .and_then(read_digest)
-            .is_none()
-        {
-            return Err(bad(&format!("invalid delivery {field} digest")));
-        }
-    }
-    let ids = delivery
-        .get("required")
-        .and_then(Json::array)
-        .filter(|ids| !ids.is_empty())
-        .ok_or_else(|| bad("delivery required must be a nonempty array"))?;
-    let mut seen = BTreeSet::new();
-    let mut receipt = false;
-    for id in ids {
-        let id = id
-            .text()
-            .ok_or_else(|| bad("required delivery ID must be text"))?;
-        let check = checks
-            .iter()
-            .find(|check| check.id == id && check.stage == Stage::Press)
-            .ok_or_else(|| bad("required delivery ID must refer to a press check"))?;
-        if !seen.insert(id) {
-            return Err(bad("duplicate required delivery ID"));
-        }
-        receipt |= check.kind == Kind::Visual
-            && matches!(&check.expected, Value::Text(s) if s == "accepted");
-    }
-    if !receipt {
-        return Err(bad(
-            "delivery requires a visual press check expecting accepted",
-        ));
-    }
-    let exclusions = delivery
-        .get("exclusions")
-        .and_then(Json::array)
-        .ok_or_else(|| bad("delivery exclusions must be an array"))?;
-    let mut excluded = BTreeSet::new();
-    for item in exclusions {
-        let fields = json::fields(item, &["plateHex", "check", "clause"])
-            .ok_or_else(|| bad("delivery exclusion requires plateHex, check and clause"))?;
-        let plate = fields["plateHex"]
-            .text()
-            .and_then(json::hex_bytes)
-            .filter(|name| plates.contains_key(name))
-            .ok_or_else(|| bad("invalid excluded plate name"))?;
-        let check = fields["check"]
-            .text()
-            .and_then(nonempty)
-            .ok_or_else(|| bad("missing excluded check"))?;
-        if fields["clause"].text().and_then(nonempty).is_none() || !excluded.insert((plate, check))
-        {
-            return Err(bad("missing exclusion clause or duplicate exclusion"));
-        }
-    }
-    Ok(())
-}
-
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -672,6 +600,7 @@ pub struct Report<'a> {
     inputs: BTreeMap<String, Digest>,
     findings: Vec<Finding>,
     offset: Option<Json>,
+    delivery: Option<Json>,
     conformance: Option<super::pdfx4::InputReport>,
     rip_capability: Option<Status>,
 }
@@ -726,6 +655,7 @@ pub fn assemble<'a>(
         inputs,
         findings,
         offset,
+        delivery: None,
         conformance: None,
         rip_capability: None,
     })
@@ -817,6 +747,10 @@ impl Report<'_> {
             out.push('}');
         }
         out.push(']');
+        if let Some(delivery) = &self.delivery {
+            out.push_str(",\"delivery\":");
+            json::write(&mut out, delivery);
+        }
         if let Some(offset) = &self.offset {
             out.push_str(",\"offsetResult\":");
             json::write(&mut out, offset);

@@ -1,6 +1,6 @@
 //! Read-only verification of the press evidence named by the plan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -11,7 +11,8 @@ use crate::offset::{Basis, MeasurementCheck, Metric, Observation as Measured, Ra
 use crate::rip_input::{Digest, Status, digest};
 
 use super::{FileKey, Finding, Kind, Observation, Plan, Stage, Value, builtin};
-use crate::rip_input::check::{Structured, bad, read_digest, status_name};
+use crate::rip_input::check::delivery_scope::{DeliveryPlan, Policy, Scope, is_receipt};
+use crate::rip_input::check::{Check, Structured, bad, read_digest, status_name};
 
 struct Record {
     bytes: Vec<u8>,
@@ -118,7 +119,7 @@ impl Measurements {
         let Some(raw) = raw.object() else {
             return Ok(Observation::unverified(id, "invalid measurement evidence"));
         };
-        let delivery = known_delivery(plan);
+        let delivery = plan.delivery.as_ref();
         let mut unequal = Vec::new();
         for field in ["plan", "job", "pdf", "plates", "profile"] {
             let required = delivery.is_some() || matches!(field, "plan" | "job");
@@ -138,7 +139,7 @@ impl Measurements {
             unequal.push("checkId");
         }
         if let Some(delivery) = delivery
-            && raw.get("caseId").and_then(Json::text) != delivery.get("caseId").and_then(Json::text)
+            && raw.get("caseId").and_then(Json::text) != Some(delivery.case_id.as_str())
         {
             unequal.push("caseId");
         }
@@ -283,6 +284,7 @@ fn rational(value: &Json) -> Option<Rational> {
 pub(super) struct PressResult {
     pub(super) observations: Vec<Observation>,
     pub(super) delivery: Option<Finding>,
+    pub(super) delivery_result: Option<Json>,
     pub(super) measurements: json::Object,
 }
 
@@ -295,7 +297,15 @@ pub(super) fn assess(
     measurements: &Measurements,
     ready: bool,
 ) -> Result<PressResult> {
-    let (receipt, delivery) = check_delivery(plan, plan_bytes, files, records, inputs, ready)?;
+    let reviewed = check_delivery(
+        plan,
+        plan_bytes,
+        files,
+        records,
+        inputs,
+        measurements,
+        ready,
+    )?;
     let mut observations = Vec::new();
     let mut observed_measurements = BTreeMap::new();
     for check in &plan.checks {
@@ -303,11 +313,8 @@ pub(super) fn assess(
             continue;
         }
         let target = measurements.targets.get(&check.id);
-        let observation = if receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.id == check.id)
-        {
-            receipt.clone().unwrap()
+        let observation = if let Some(observation) = reviewed.observations.get(&check.id) {
+            observation.clone()
         } else if !ready {
             Observation::unverified(
                 &check.id,
@@ -341,13 +348,31 @@ pub(super) fn assess(
     }
     Ok(PressResult {
         observations,
-        delivery,
+        delivery: reviewed.summary,
+        delivery_result: reviewed.report,
         measurements: observed_measurements,
     })
 }
 
-fn known_delivery(plan: &Plan) -> Option<&json::Object> {
-    plan.json.object()?.get("delivery")?.object()
+#[derive(Default)]
+struct DeliveryResult {
+    observations: BTreeMap<String, Observation>,
+    summary: Option<Finding>,
+    report: Option<Json>,
+}
+
+impl DeliveryResult {
+    fn summarize(&mut self, review: &DeliveryPlan, status: Status, reason: Option<String>) {
+        self.summary = Some(builtin(
+            "delivery-evidence".into(),
+            Stage::Press,
+            status,
+            reason,
+        ));
+        if review.policy != Policy::Legacy || review.scopes.is_some() {
+            self.report = Some(review.to_json(status == Status::Pass));
+        }
+    }
 }
 
 fn check_delivery(
@@ -356,69 +381,30 @@ fn check_delivery(
     files: &BTreeMap<FileKey, Vec<u8>>,
     records: &Records,
     inputs: &BTreeMap<String, Digest>,
+    measurements: &Measurements,
     ready: bool,
-) -> Result<(Option<Observation>, Option<Finding>)> {
-    let Some(raw) = known_delivery(plan) else {
-        return Ok((None, None));
+) -> Result<DeliveryResult> {
+    let mut result = DeliveryResult::default();
+    let Some(plan_review) = &plan.delivery else {
+        return Ok(result);
     };
-    let summary = |status, reason| {
-        Some(builtin(
-            "delivery-evidence".into(),
-            Stage::Press,
-            status,
-            reason,
-        ))
-    };
-    let pending = |reason: &str| Ok((None, summary(Status::Unverified, Some(reason.into()))));
     if !ready {
-        return pending("delivery inputs or TIFF verification are incomplete");
+        result.summarize(
+            plan_review,
+            Status::Unverified,
+            Some("delivery inputs or TIFF verification are incomplete".into()),
+        );
+        return Ok(result);
     }
     let Some(profile) = inputs.get("profile") else {
-        return pending("delivery requires one bound output profile");
+        result.summarize(
+            plan_review,
+            Status::Unverified,
+            Some("delivery requires one bound output profile".into()),
+        );
+        return Ok(result);
     };
-    // A single job-wide visual check expecting accepted identifies a receipt.
-    // The plan format has no role mapping for the other required press checks.
-    let [required] = raw["required"].array().expect("validated IDs") else {
-        return pending("required press roles cannot be determined from the plan");
-    };
-    let id = required.text().expect("validated ID");
-    let check = plan
-        .checks
-        .iter()
-        .find(|check| check.id == id)
-        .expect("validated press ID");
-    if check.point.is_some()
-        || !raw["exclusions"]
-            .array()
-            .expect("validated exclusions")
-            .is_empty()
-    {
-        return pending("receipt and plate-specific exclusions require explicit press roles");
-    }
-    let text = |name| {
-        raw.get(name)
-            .and_then(Json::text)
-            .expect("validated delivery data")
-    };
-    let hash = |name| read_digest(text(name)).expect("validated digest");
-    let review = delivery::DeliveryReview {
-        case_id: text("caseId").into(),
-        revision: text("revision").into(),
-        instruction: hash("instruction"),
-        rip_settings: hash("ripSettings"),
-        reference: hash("reference"),
-        required: vec![id.into()],
-        exclusions: Vec::new(),
-        dnp: false,
-    };
-    let required = delivery::Check {
-        id: id.into(),
-        press: true,
-        category: delivery::Category::Receipt,
-        plate: None,
-        expected: delivery::Expected::Accepted,
-    };
-    let files: Vec<_> = files
+    let input_files: Vec<_> = files
         .iter()
         .map(|(key, bytes)| delivery::Plate {
             page: key.page,
@@ -426,62 +412,191 @@ fn check_delivery(
             bytes,
         })
         .collect();
-    let evidence = records
-        .present
-        .get(id)
-        .map(|record| delivery::EvidenceFiles {
+    let binding = delivery::Binding::new(&delivery::PlanBytes {
+        pdf: inputs["pdf"],
+        plates: inputs["plates"],
+        job: inputs["job"],
+        profile: *profile,
+        plan: plan_bytes,
+        files: &input_files,
+    })?;
+    let actual_plates: BTreeSet<_> = files
+        .keys()
+        .map(|key| delivery::PlateKey {
+            page: key.page,
+            name: key.plate.clone(),
+        })
+        .collect();
+    let mut statuses = Vec::new();
+    let mut legacy_receipt_only = false;
+    for id in &plan_review.required {
+        let check = plan
+            .checks
+            .iter()
+            .find(|check| check.id == *id)
+            .expect("validated press ID");
+        let record = records.present.get(id);
+        let scope = plan_review
+            .scopes
+            .as_ref()
+            .and_then(|scopes| scopes.get(id));
+        let implicit_receipt = plan_review.policy == Policy::Legacy
+            && scope.is_none()
+            && is_receipt(check)
+            && (plan_review.required.len() == 1 || record.is_some_and(|r| r.receipt.is_some()));
+        legacy_receipt_only |=
+            implicit_receipt && plan_review.required.len() == 1 && !plan_review.has_exclusions();
+        let category = match scope {
+            Some(Scope::Receipt) => delivery::Category::Receipt,
+            Some(Scope::PlateSet) => delivery::Category::NamesAndCount,
+            Some(Scope::Plates(role, _)) => *role,
+            None if implicit_receipt => delivery::Category::Receipt,
+            None => delivery::Category::NamesAndCount,
+        };
+        let local_measurement = measurements.targets.get(id);
+        let expected = match (&check.kind, &check.expected) {
+            (Kind::Visual, Value::Text(text))
+                if text == "accepted"
+                    && (scope.is_some()
+                        || implicit_receipt
+                        || plan_review.policy == Policy::General) =>
+            {
+                delivery::Expected::Accepted
+            }
+            (Kind::PlateSet, Value::PlateSet(_)) => delivery::Expected::Accepted,
+            (Kind::Measure, _) if local_measurement.is_some() => delivery::Expected::Accepted,
+            (Kind::Measure, Value::Structured(Structured(raw))) => {
+                measurement_expectation(raw).unwrap_or(delivery::Expected::Unsupported)
+            }
+            _ => delivery::Expected::Unsupported,
+        };
+        let requirements = delivery::Check {
+            id: id.clone(),
+            press: true,
+            category,
+            plate: None,
+            expected,
+        };
+        let evidence = record.map(|record| delivery::EvidenceFiles {
             json: &record.bytes,
             receipt: record.receipt.as_deref(),
         });
-    let result = delivery::evaluate_plan(
-        &review,
-        &[required],
-        delivery::PlanBytes {
-            pdf: inputs["pdf"],
-            plates: inputs["plates"],
-            job: inputs["job"],
-            profile: *profile,
-            plan: plan_bytes,
-            files: &files,
-        },
-        &evidence.into_iter().map(|record| (id, record)).collect(),
-    )?;
-    let finding = result
-        .findings
-        .into_iter()
-        .next()
-        .expect("one required receipt");
+        let finding = delivery::finding(
+            id,
+            &requirements,
+            &plan_review.case_id,
+            &binding,
+            evidence.as_ref(),
+        );
+        let observation = if let (Status::Pass, Some(target), Some(record)) =
+            (finding.status, local_measurement, record)
+        {
+            measurements.observe(id, target, record, plan, inputs, files)?
+        } else {
+            delivery_observation(check, finding, &actual_plates, plan_review)
+        };
+        let resolved = super::super::Finding::from_check(check, &observation.result);
+        statuses.push((resolved.status, resolved.reason));
+        result.observations.insert(id.clone(), observation);
+    }
+    let legacy_ambiguous = plan_review.policy == Policy::Legacy && !legacy_receipt_only;
+    let first_failure = statuses.iter().find(|(status, _)| *status != Status::Pass);
+    let (status, reason) = if legacy_ambiguous {
+        (
+            Status::Unverified,
+            Some(
+                "legacy delivery does not declare a verification policy and complete press scopes"
+                    .into(),
+            ),
+        )
+    } else if let Some((status, reason)) = first_failure {
+        let summary = if plan_review.policy == Policy::Dnp {
+            Status::Unverified
+        } else {
+            *status
+        };
+        (summary, reason.clone())
+    } else {
+        (
+            Status::Pass,
+            statuses.into_iter().find_map(|(_, reason)| reason),
+        )
+    };
+    result.summarize(plan_review, status, reason);
+    Ok(result)
+}
+
+fn measurement_expectation(value: &Json) -> Option<delivery::Expected> {
+    let fields = json::fields(value, &["unit", "conditions", "value", "tolerance"])?;
+    let unit = fields["unit"].text()?;
+    let tolerance = delivery::read_rational(&fields["tolerance"])?;
+    if unit.trim().is_empty() || tolerance.0 < 0 {
+        return None;
+    }
+    Some(delivery::Expected::Measurement {
+        unit: unit.into(),
+        conditions: read_digest(fields["conditions"].text()?)?,
+        value: delivery::read_rational(&fields["value"])?,
+        tolerance,
+    })
+}
+
+fn delivery_observation(
+    check: &Check,
+    finding: delivery::Finding,
+    plates: &BTreeSet<delivery::PlateKey>,
+    review: &DeliveryPlan,
+) -> Observation {
     let reason = if finding.fields.is_empty() {
         finding.reason.map(str::to_owned)
     } else {
         Some(format!(
             "{}: {}",
-            finding.reason.unwrap_or("unconfirmed receipt"),
+            finding.reason.unwrap_or("unconfirmed evidence"),
             finding.fields.join(", ")
         ))
     };
-    let actual = match finding.status {
-        Status::Pass => Some(Value::Text("accepted".into())),
-        Status::Mismatch => Some(Value::Text("rejected".into())),
-        _ => None,
-    };
-    let details = if finding.status == Status::Pass {
-        finding.judge.map(|judge| {
+    if finding.status == Status::Pass {
+        if let Value::PlateSet(expected) = &check.expected {
+            let (status, reason) = if expected == plates {
+                (Status::Pass, None)
+            } else {
+                (
+                    Status::Mismatch,
+                    Some("evidence plate set differs from expected".into()),
+                )
+            };
+            return Observation::assessed(
+                &check.id,
+                status,
+                Some(Value::PlateSet(plates.clone())),
+                reason,
+            );
+        }
+        let details = finding.judge.map(|judge| {
             format!(
                 "{} ({}) accepted by {judge}",
-                result.case_id, result.revision
+                review.case_id, review.revision
             )
-        })
-    } else {
-        reason
-    };
-    Ok((
-        Some(Observation::assessed(
-            id,
-            finding.status,
-            actual,
-            details.clone(),
-        )),
-        summary(finding.status, details),
-    ))
+        });
+        let actual = (check.kind == Kind::Visual).then(|| Value::Text("accepted".into()));
+        return Observation::assessed(&check.id, Status::Pass, actual, details);
+    }
+    if review.policy == Policy::Legacy && finding.status == Status::Unsupported {
+        return Observation::unverified(
+            &check.id,
+            if finding.evidence.is_some() {
+                "evidence present; this comparison is not confirmed"
+            } else {
+                "missing evidence"
+            },
+        );
+    }
+    let rejected = finding.reason == Some("rejected") && check.kind == Kind::Visual;
+    Observation::assessed(
+        &check.id,
+        finding.status,
+        rejected.then(|| Value::Text("rejected".into())),
+        reason,
+    )
 }

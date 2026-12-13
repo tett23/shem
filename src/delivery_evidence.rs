@@ -37,7 +37,7 @@ const PLATE_CHECKS: [Category; 4] = [
 ];
 
 impl Category {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::NamesAndCount => "namesAndCount",
             Self::Density => "density",
@@ -92,6 +92,44 @@ impl Rational {
         delta
             .checked_mul(u128::from(tolerance.1.get()))
             .is_some_and(|value| value <= max)
+    }
+}
+
+/// Identifies one output plate using the page and the decoded PDF name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlateKey {
+    pub page: NonZeroU32,
+    pub name: Vec<u8>,
+}
+
+impl PlateKey {
+    pub(crate) fn read_set(value: &json::Value) -> Option<BTreeSet<Self>> {
+        let values = value.array()?;
+        let mut keys = BTreeSet::new();
+        for value in values {
+            let fields = json::fields(value, &["page", "plateHex"])?;
+            let key = Self {
+                page: NonZeroU32::new(fields["page"].integer()?)?,
+                name: read_hex(fields["plateHex"].text()?)?,
+            };
+            if key.name.is_empty() || !keys.insert(key) {
+                return None;
+            }
+        }
+        (!keys.is_empty()).then_some(keys)
+    }
+
+    pub(crate) fn set_json(keys: &BTreeSet<Self>) -> json::Value {
+        json::Value::Array(
+            keys.iter()
+                .map(|key| {
+                    json::Value::Object(BTreeMap::from([
+                        ("page".into(), json::Value::Number(key.page.to_string())),
+                        ("plateHex".into(), json::Value::Text(hex(&key.name))),
+                    ]))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -163,7 +201,7 @@ struct FileHash {
     sha256: Digest,
 }
 
-struct Binding {
+pub(crate) struct Binding {
     plan: Digest,
     pdf: Digest,
     plates: Digest,
@@ -173,7 +211,7 @@ struct Binding {
 }
 
 impl Binding {
-    fn new(bytes: &PlanBytes<'_>) -> Result<Self> {
+    pub(crate) fn new(bytes: &PlanBytes<'_>) -> Result<Self> {
         let mut files = BTreeMap::new();
         for plate in bytes.files {
             if plate.name.is_empty()
@@ -253,7 +291,7 @@ pub(crate) fn evaluate_plan(
         .into_iter()
         .map(|(id, check)| finding(id, check, &review.case_id, &binding, records.get(id)))
         .collect();
-    let verified = findings.iter().all(|item| item.status == Status::Pass);
+    let verified = !review.dnp && findings.iter().all(|item| item.status == Status::Pass);
     let mut exclusions = review.exclusions.clone();
     exclusions.sort();
     Ok(Report {
@@ -284,6 +322,17 @@ fn plan_matches(
     let json = json::parse(bytes)?;
     let plan = json.object()?;
     let delivery = plan.get("delivery")?.object()?;
+    // This adapter accepts the original typed review. A scoped plan must
+    // not be evaluated by callers that have not declared its scopes.
+    if delivery.contains_key("policy")
+        || delivery.contains_key("scopes")
+        || delivery.get("exclusions")?.array()?.iter().any(|item| {
+            item.object()
+                .is_some_and(|item| item.contains_key("page") || item.contains_key("role"))
+        })
+    {
+        return None;
+    }
     for (field, value) in [("caseId", &review.case_id), ("revision", &review.revision)] {
         if delivery.get(field)?.text()? != value {
             return None;
@@ -471,7 +520,7 @@ fn unverified(id: &str) -> Finding {
     }
 }
 
-fn finding(
+pub(crate) fn finding(
     id: &str,
     check: &Check,
     case_id: &str,
@@ -640,7 +689,7 @@ fn compare(
     }
 }
 
-fn read_rational(value: &json::Value) -> Option<Rational> {
+pub(crate) fn read_rational(value: &json::Value) -> Option<Rational> {
     let [numerator, denominator] = value.array()? else {
         return None;
     };
