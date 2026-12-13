@@ -83,6 +83,7 @@ pub fn extract(doc: &Document, pages: Option<RangeInclusive<usize>>) -> Result<V
                 fonts: &mut fonts,
                 page_resources: &pdf.resources,
                 marks: Vec::new(),
+                active_actual: None,
                 previous: None,
                 new_line: false,
                 forms: 0,
@@ -182,6 +183,7 @@ struct Extractor<'d, 'f> {
     fonts: &'f mut BTreeMap<Ref, Arc<TextFont>>,
     page_resources: &'d Dict,
     marks: Vec<Mark>,
+    active_actual: Option<usize>,
     previous: Option<Baseline>,
     new_line: bool,
     forms: usize,
@@ -331,6 +333,7 @@ impl Extractor<'_, '_> {
                         self.show(&text, &state, &mut position, object, op.offset)?;
                     }
                     Do(name) => self.form(&objects[name.as_ref()], &state, depth)?,
+                    InlineImage(_) => self.actual_image(state.ctm)?,
                     BeginMarked | BeginOptional(_) => self.marks.push(Mark {
                         actual: None,
                         run: None,
@@ -363,11 +366,12 @@ impl Extractor<'_, '_> {
                                     None
                                 }
                             });
+                        if actual.is_some() && self.active_actual.is_none() {
+                            self.active_actual = Some(self.marks.len());
+                        }
                         self.marks.push(Mark { actual, run: None });
                     }
-                    EndMarked => {
-                        self.marks.pop();
-                    }
+                    EndMarked => self.end_mark(state.ctm),
                     _ => {}
                 }
                 Ok::<(), Error>(())
@@ -387,7 +391,7 @@ impl Extractor<'_, '_> {
             .as_ref()
             .and_then(Object::as_name)
         {
-            Some(b"Image") => return Ok(()),
+            Some(b"Image") => return self.actual_image(state.ctm),
             Some(b"Form") => {}
             _ => return Err(Error::new("unsupported or missing XObject Subtype")),
         }
@@ -471,7 +475,7 @@ impl Extractor<'_, '_> {
             .ok_or_else(|| Error::new("text-showing operator without a font"))?;
         let mut bytes = text.bytes();
         let mut previous_run = None;
-        let actual = self.marks.iter().position(|m| m.actual.is_some());
+        let actual = self.active_actual;
         while let Some(character) = font.next(&mut bytes)? {
             let width = fraction(font.width(character.cid), 1000)?;
             let (advance_em, shift_x, shift_y) = if font.vertical() {
@@ -511,13 +515,7 @@ impl Extractor<'_, '_> {
                 .concat(&matrix)?;
             let rect = rectangle(glyph, width)?;
             if let Some(index) = actual {
-                if let Some(run) = self.marks[index].run {
-                    merge(&mut self.page.runs[run].rect, rect);
-                } else {
-                    self.marks[index].run = Some(self.page.runs.len());
-                    let text = self.marks[index].actual.as_ref().unwrap().clone();
-                    self.push(text, rect, "ActualText", starts_line);
-                }
+                self.actual_run(index, rect, starts_line);
             } else {
                 let (text, source) = character.text.unwrap_or_else(|| {
                     self.page.diagnostics.push(Issue {
@@ -546,6 +544,40 @@ impl Extractor<'_, '_> {
             advance(position, state.horizontal, font.vertical(), step)?;
         }
         Ok(())
+    }
+
+    fn actual_run(&mut self, index: usize, rect: [Fixed; 4], starts_line: bool) {
+        let mark = &mut self.marks[index];
+        if let Some(run) = mark.run {
+            merge(&mut self.page.runs[run].rect, rect);
+        } else {
+            mark.run = Some(self.page.runs.len());
+            let text = mark.actual.as_ref().unwrap().clone();
+            self.push(text, rect, "ActualText", starts_line);
+        }
+    }
+
+    fn actual_image(&mut self, ctm: Matrix) -> Result<()> {
+        if let Some(index) = self.active_actual {
+            let rect = rectangle(ctm, Fixed::ONE)?;
+            self.actual_run(index, rect, self.new_line);
+            self.new_line = false;
+        }
+        Ok(())
+    }
+
+    fn end_mark(&mut self, ctm: Matrix) {
+        let mark = self.marks.pop().expect("the parser checked BMC/BDC/EMC");
+        if self.active_actual == Some(self.marks.len()) {
+            self.active_actual = None;
+            if mark.run.is_none()
+                && let Some(text) = mark.actual
+            {
+                let rect = [ctm.e, ctm.f, ctm.e, ctm.f];
+                self.push(text, rect, "ActualText", self.new_line);
+                self.new_line = false;
+            }
+        }
     }
 
     fn push(&mut self, text: String, rect: [Fixed; 4], source: &'static str, starts_line: bool) {

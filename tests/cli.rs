@@ -2019,3 +2019,23 @@ fn adr0089_i1_extract_vertical_baselines_and_missing_mapping() {
     assert!(json.contains("unmapped_code"));
     assert!(json.contains("\"source\":\"replacement\""));
 }
+
+#[test]
+fn adr0089_i2_actual_replaces_a_graphic_without_glyphs() {
+    let dir = scratch("adr0089-actual-image");
+    for (name, content, expected) in [
+        (
+            "actual",
+            "/Span << /ActualText (image) >> BDC BI /W 1 /H 1 /BPC 8 /CS /G ID @ EI EMC",
+            "image",
+        ),
+        ("bare", "BI /W 1 /H 1 /BPC 8 /CS /G ID @ EI", ""),
+    ] {
+        let pdf = adr0089_pdf(content, "");
+        let path = write_pdf(&dir, &format!("{name}.pdf"), &pdf);
+        assert_eq!(
+            shem(&["text", &path, "--pages", "2-2"]),
+            (0, expected.into(), String::new())
+        );
+    }
+}
