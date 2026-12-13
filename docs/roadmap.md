@@ -81,7 +81,6 @@ shem の描いた結果が正しいことは、shem 自身のテストでは示�
 機材、入力のハッシュ、検査の条件と範囲を結果に添える（[ADR 0096](adr/0096-separate-software-acceptance-from-device-qualification.md)）。
 
 - **Display P3 の物理ディスプレイ**：対応するディスプレイとブラウザを用意し、sRGB と Display P3 の切り替え、および各色空間で書き出した PNG の表示を確認する（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)）。
-- **操作時の GPU 性能**：同じ端末のブラウザ画面で同じ版を切り替え、CPU と GPU の初回転送時間、更新時間の中央値、PDF の再解釈回数を測る。試料と測定条件は[ヘッドレスでの計測](research/2026-12-13-ci-latency-and-rust-profile.md#rip-プレビューの計測)を参照する（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 - **Acrobat**：製版に使う同じジョブで版を確認し、Acrobat のバージョンと確認できた範囲を記録する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。
 - **商用 RIP**：同じジョブを対象の RIP に渡し、製品名、バージョン、確認できた版と項目を記録する（[ADR 0092](adr/0092-verify-rip-output.md)）。
 - **CTP**：対象の製版機で同じ版の極性と解像度を確認し、見当を合意した許容差と照合する（[ADR 0087](adr/0087-planar-rip-and-tiff.md)、[ADR 0092](adr/0092-verify-rip-output.md)）。

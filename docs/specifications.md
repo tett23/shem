@@ -1334,7 +1334,7 @@ README.md と CONTRIBUTING.md は英語を正とし、README.ja.md と CONTRIBUT
 | --- | --- |
 | [ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md) | [ブラウザでの色空間の切り替えと PNG の確認](https://github.com/tett23/shem/pull/117)、[確定 PNG の寸法、画素順、値と色空間のテスト](../src/png/proof.rs) |
 | [ADR 0087](adr/0087-planar-rip-and-tiff.md) | [網点と加工版の出力テスト](../src/rip/tests.rs)、[独立した TIFF 読取器による見当、極性、解像度と標本の照合](../tests/rip_tiff.rs) |
-| [ADR 0090](adr/0090-gpu-rip-preview.md) | [CPU の高さメッシュのテスト](../src/rip_preview/tests.rs)、[WebGL2 操作と分版の再利用のテスト](../wasm/relief_browser_test.ts)、[操作前後の PNG、分版と TIFF の照合記録](research/2026-12-13-ci-latency-and-rust-profile.md#rip-プレビューの計測) |
+| [ADR 0090](adr/0090-gpu-rip-preview.md) | [CPU の高さメッシュのテスト](../src/rip_preview/tests.rs)、[WebGL2 操作と分版の再利用のテスト](../wasm/relief_browser_test.ts)、[操作前後の PNG、分版と TIFF の照合記録](research/2026-12-13-ci-latency-and-rust-profile.md#rip-プレビューの計測)、[同じ Apple M1 Max での CPU と GPU の版切り替えの計測](research/2026-12-13-ci-latency-and-rust-profile.md#apple-m1-max-の-gpu) |
 | [ADR 0092](adr/0092-verify-rip-output.md) | [同じジョブで TIFF と受領証跡の判定を個別に確かめる CLI テスト](../src/rip_input/check/cli/tests.rs) |
 | [ADR 0094](adr/0094-delivery-evidence.md) | [合成証跡を使った案件、入力、版、測定条件および受領書原本の照合テスト](../tests/delivery_evidence.rs) |
 
