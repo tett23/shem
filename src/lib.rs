@@ -22,6 +22,7 @@ pub mod jbig2;
 pub mod jpeg;
 pub mod jpx;
 pub mod mq;
+pub mod offset;
 pub mod optional;
 pub mod parallel;
 pub mod pdf;
