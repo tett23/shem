@@ -102,6 +102,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       RUNNER_LABEL: ubuntu-24.04
+      NATIVE_DEBUG_CACHE_PROFILE: native-debug
     steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,13 +115,18 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-native-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-${{ env.NATIVE_DEBUG_CACHE_PROFILE }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-native-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}-${{ env.NATIVE_DEBUG_CACHE_PROFILE }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/ci.yml') }}-
       - run: sh scripts/ci/check-no-float.sh
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - name: Run cargo test --locked
+        run: |
+          if [ "$RUNNER_LABEL" = macos-15 ]; then
+            export CARGO_PROFILE_TEST_DEBUG=0
+          fi
+          cargo test --locked
       - name: Test the change classifier
         if: env.RUNNER_LABEL == 'ubuntu-24.04'
         run: sh scripts/ci/test-classify-changes.sh
@@ -160,6 +166,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     env:
       RUNNER_LABEL: ubuntu-24.04-arm
+      NATIVE_DEBUG_CACHE_PROFILE: native-debug
     steps: *rust-steps
 
   rust-macos:
@@ -169,6 +176,7 @@ jobs:
     runs-on: macos-15
     env:
       RUNNER_LABEL: macos-15
+      NATIVE_DEBUG_CACHE_PROFILE: native-debug-test-debug0
     steps: *rust-steps
 
   # Retain the existing check names. The reusable workflow runs the
