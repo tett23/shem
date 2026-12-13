@@ -341,3 +341,27 @@ fn adr0087_i3_incomplete_or_overlapping_tiles_reject_the_set() {
         .unwrap_err();
     assert_eq!(failure.message(), "arithmetic overflow");
 }
+
+#[test]
+fn adr0087_i1_screen_measurements_are_fixed() {
+    use crate::fixed::Fixed;
+
+    let screen = Screen {
+        p: 5,
+        q: 0,
+        m: 1,
+        dx: 0,
+        dy: 0,
+    };
+    let (angle, ruling) = screen.measurements(1016).unwrap();
+    assert_eq!(angle, Fixed::ZERO);
+    assert_eq!(ruling, Fixed::parse(b"203.2").unwrap());
+
+    let screen = Screen {
+        p: 1,
+        q: -1,
+        ..screen
+    };
+    let (angle, _) = screen.measurements(1200).unwrap();
+    assert!(angle.raw().abs_diff(Fixed::from_int(-45).unwrap().raw()) <= 16);
+}

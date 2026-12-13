@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::fixed::{Fixed, div_round, math::atan_degrees};
 
 /// An integer lattice, phase and ruling multiplier for Rational Tangent screening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,12 +61,25 @@ impl Screen {
 
     /// The effective angle in degrees and ruling in lines per inch.
     /// These display values are independent of the integer pixel decisions.
-    pub fn measurements(self, dpi: u32) -> (f64, f64) {
-        let (p, q) = (f64::from(self.p), f64::from(self.q));
-        (
-            q.atan2(p).to_degrees(),
-            f64::from(dpi) * f64::from(self.m) / p.hypot(q),
-        )
+    pub fn measurements(self, dpi: u32) -> Result<(Fixed, Fixed)> {
+        if self.p == 0 || self.m == 0 || dpi == 0 {
+            return Err(Error::new("screen p, m and dpi must be positive"));
+        }
+        let (p, q) = (i64::from(self.p), i64::from(self.q));
+        // Scale both terms by one half to represent the largest p exactly.
+        let mut angle = atan_degrees(Fixed::from_raw(q << 31), Fixed::from_raw(p << 31))?;
+        if q < 0 && angle > Fixed::from_int(180)? {
+            angle = angle.checked_sub(Fixed::from_int(360)?)?;
+        }
+        // The lattice length in units of 2^-31, with enough headroom for
+        // every u32 p and i32 q before taking the square root.
+        let norm = (i128::from(p) * i128::from(p) + i128::from(q) * i128::from(q)) as u128;
+        let length = (norm << 62).isqrt() as i128;
+        let ruling = Fixed::from_wide(div_round(
+            (i128::from(dpi) * i128::from(self.m)) << 63,
+            length,
+        ))?;
+        Ok((angle, ruling))
     }
 }
 
