@@ -1,0 +1,44 @@
+%PDF-1.6
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [3 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 710 360] /Resources << /ExtGState << /On << /OP true /op true /OPM 1 >> /Off << /OP false /op false /OPM 1 >> >> /ColorSpace << /S3 [/Separation /White_Ink /DeviceCMYK 5 0 R] /S0 [/Separation /Varnish /DeviceCMYK 5 0 R] /S1 [/Separation /Foil /DeviceCMYK 5 0 R] /S2 [/Separation /Emboss /DeviceCMYK 5 0 R] >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 514 >>
+stream
+1 0 0 0 k 10 10 690 340 re f
+/Off gs /S0 cs 1 scn 25 250 150 90 re f
+/On gs /S0 cs 1 scn 25 135 150 90 re f
+/On gs /S0 cs 0.5 scn 25 20 150 90 re f
+/Off gs /S1 cs 1 scn 195 250 150 90 re f
+/On gs /S1 cs 1 scn 195 135 150 90 re f
+/On gs /S1 cs 0.5 scn 195 20 150 90 re f
+/Off gs /S2 cs 1 scn 365 250 150 90 re f
+/On gs /S2 cs 1 scn 365 135 150 90 re f
+/On gs /S2 cs 0.5 scn 365 20 150 90 re f
+/Off gs /S3 cs 1 scn 535 250 150 90 re f
+/On gs /S3 cs 1 scn 535 135 150 90 re f
+/On gs /S3 cs 0.5 scn 535 20 150 90 re f
+endstream
+endobj
+5 0 obj
+<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000505 00000 n 
+0000001069 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1153
+%%EOF

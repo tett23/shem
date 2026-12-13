@@ -1,0 +1,52 @@
+file	rc11_diagnostic	rc12_status	rc12_diagnostic_or_ppm_sha256
+GWG010_CMYK_OP_x3.pdf	offset 615: unsupported operator gs	error	offset 14922: EMC crosses another section
+GWG011_Overprint-Mode_x3.pdf	offset 47: unsupported operator gs	error	offset 1041: unsupported sc with a Separation color space
+GWG050_Font_Substitution_x3.pdf	offset 52: unsupported operator SCN	ok	ec184f05efbe5f248e32945b6543494d418ddca29f7ec499a63b100f9845dfaf
+GWG051_Font_subset_PSnames_ident_x1a.pdf	offset 86: unsupported operator gs	error	offset 4164: EMC crosses another section
+GWG052_Font_subset_PSnames_diff_x1a.pdf	offset 86: unsupported operator gs	error	offset 4353: EMC crosses another section
+GWG060_Shading_x1a.pdf	offset 47: unsupported operator gs	ok	1236052093e75d424f451df5fb8f120dc21f487781e25dc9ce9ddc567047b041
+GWG061_Shading_x1a.pdf	offset 47: unsupported operator gs	ok	265cad81392bd07e5dea3cdad2c98bb9f9787787765885ccb5458f6907a748e4
+GWG082_DeviceN-Support_4c_x3.pdf	offset 422: unsupported operator gs	error	offset 2380: EMC crosses another section
+GWG090_Font-Support_x3.pdf	offset 304: unsupported operator gs	ok	6128d97748ebaccfd7b4beb1b7f77c001885b960b027ca109a326776899544a9
+GWG091_FontSupport-OpenType_X4.pdf	offset 47: unsupported operator gs	error	offset 1771: Q crosses another section
+GWG150_OptionalContent-OCCD_X4.pdf	offset 59: unsupported operator gs	error	offset 121: Q crosses another section
+GWG151_OptionalContent-RBGroup_X4.pdf	offset 59: unsupported operator gs	error	offset 121: Q crosses another section
+GWG152_OptionalContent-OCMD_X4.pdf	offset 59: unsupported operator gs	error	offset 121: Q crosses another section
+GWG160_Transp_Basic_BM_DeviceCMYK_Non-knockout_X4.pdf	offset 9: unsupported operator gs	ok	bf559f9eea07bcaebd1d91b65fd3cc5baf0731de14dcd7967563bdc5999f4ac9
+GWG1610_Softmasks_Text_part1_X4.pdf	offset 49: unsupported operator gs	ok	825e110b6307a13bdf579724258715a70fbc9d66206000d293893770f9db2213
+GWG1611_Softmasks_Text_part2_X4.pdf	offset 47: unsupported operator gs	ok	393338492ef8acdb2f626560d610b8b9aa023f8b34398ef6f5273c179f75418b
+GWG161_Transp_Basic_BM_DeviceCMYK_Knockout_X4.pdf	offset 8: unsupported operator gs	ok	9aa3dc29e5ba29af1bf5622deb5e120d2d134d9e67410c5cc2f6394a1ca66214
+GWG162_Transp_Basic_BM_DeviceCMYK_Isolate_X4.pdf	offset 8: unsupported operator gs	ok	c8a8bcb1f19b35c9a9dda0c8c8e3dd5c010d9777402e2abda38f4601c8c3d2d5
+GWG166_Softmasks_Images_DeviceCMYK_X4.pdf	offset 47: unsupported operator gs	error	object 19: offset 1109: unsupported Intent RelativeColorimetric
+GWG168_Softmasks_Vector_part1_X4.pdf	offset 47: unsupported operator gs	ok	626a1fca22e70794e8317e1ec5c89535035c1ece3376513f88abeb2fc1ce6859
+GWG169_Softmasks_Vector_part2_X4.pdf	offset 47: unsupported operator gs	ok	dc48105fc53304b8e874ed41c4ee8e4a0f5ef2c6f6cd2a6f6f10b75568dad243
+GWG170_JPEG2000_compression_DeviceCMYK_X4.pdf	offset 38: unsupported operator gs	ok	15e28e7b4e497d955ef560b75af6bb862e703d1c97a4724c249160d70e9c80d2
+GWG173_JBIG2_compression_X4.pdf	offset 23: unsupported operator gs	ok	d2a22bd69bbae6958d18d5e4cb3f7083466c2a503e695e571b68eb06817b5147
+GWG181_16Bit_DeviceCMYK_x4.pdf	offset 8: unsupported operator gs	ok	d5984d4302b590b3d009e099e6cf9eba8445df9d6b4a192b9d519416093c72ea
+GWG190_DeviceN_Overprint_Black_X1a.pdf	offset 8: unsupported operator gs	ok	7756319e609bc025c2562030801b640c261275a8624e49cda3034614ddbf4259
+GWG191_DeviceN_Overprint_Yellow_X1a.pdf	offset 8: unsupported operator gs	ok	116b14b4884c19fbcac3d03521fd05c5fccc04ed33e19b422ffeb2f8dc115db2
+GWG192_DeviceN_Overprint_White_X1a.pdf	offset 8: unsupported operator gs	ok	7f9895607e6f7719fabed614cd044662f376fa731a154a7535fee2843687667a
+GWG020_CMYKSpot_OP_x1a.pdf	offset 80: unsupported operator SCN	error	offset 4595: EMC crosses another section
+GWG030_Gray_K_black_OP_X1.pdf	offset 222: unsupported operator gs	error	offset 413: Q crosses another section
+GWG031_Gray Image Overprint_CMYK+Spot_X1a.pdf	offset 52: unsupported operator SCN	error	offset 1379: EMC crosses another section
+GWG040_White_OP_x1a.pdf	offset 42: unsupported operator gs	ok	db3dcf8be5edbeef3c14790dedfc1620b7bd2e210709fc8b515d05da69ecbf64
+GWG041_White_OP_x3.pdf	offset 52: unsupported operator SCN	ok	5afb1b6d2f29688168093843298c747313342cbea37a4102cf4d031be72910ab
+GWG080_DeviceN-Support_6c_x3.pdf	offset 430: unsupported operator gs	error	offset 2385: EMC crosses another section
+GWG081_DeviceN-Support_5c_X1a.pdf	offset 47: unsupported operator gs	error	offset 2786: Q crosses another section
+GWG120_White_OP-KO_X1.pdf	offset 47: unsupported operator gs	error	offset 3968: unsupported CFF FontMatrix other than [0.001 0 0 0.001 0 0]
+GWG130_ICC_Source_Profile_x4.pdf	offset 47: unsupported operator gs	ok	f1aef4cb43700297b7ab8fddc417549d8b3d4314708abaffcefc35d916f6906b
+GWG132_ICCbasedCMYK_OverPrint_x4.pdf	offset 47: unsupported operator gs	ok	c35c067e1667f018f6689ed74451eed664b5da95082c9b9d0a050e6406ddbe3d
+GWG133_ICCbasedRGB_OverPrint_x4.pdf	offset 47: unsupported operator gs	ok	003162ea3933d7f89b06b14f8c4c6feba8e29d9aadbce72487e8e4e469b71a71
+GWG161_Transp_Basic_BM_ICCBasedRGB_x4.pdf	offset 52: unsupported operator SCN	error	object 46: offset 16765: unsupported DecodeParms of FlateDecode
+GWG164_Transp_Basic_BM_ICCbasedCMYK_x4.pdf	offset 17: wrong operands of scn	ok	4696f4f99108fa17063134611cc270f0eb700f035444a902c1066ff865f43be5
+GWG167_Softmasks_Images_ICCBasedRGB_x4.pdf	offset 52: unsupported operator SCN	error	object 20: offset 892: unsupported Intent RelativeColorimetric
+GWG172_JPEG2000_compression_ICCBasedRGB_x4.pdf	offset 16: unsupported operator gs	ok	dad5d95f1fe3705d2a49bc09586a391ad18e951045d0214492df084cb5b19d09
+GWG180_16Bit_Images_ICCbasedRGB_x4.pdf	offset 8: unsupported operator gs	ok	ef1d072220db1568573aee8344c58a7d6466f92e170fc1911a99d8c3704a8530
+GWG182_16Bit_Images_ICCbasedGray_x4.pdf	offset 20: unsupported operator gs	ok	5c04ba3ee19a081d1a48737bf46abad31e1a3e9289a9f23294bcdb243cafe257
+GWG183_16Bit_Images_DeviceGray_x4.pdf	offset 8: unsupported operator gs	ok	ed3d90d3e865c6bf87908c3616e3b94938ffe1a2222b506e52344c5275a2ac3a
+GWG184_16Bit_Images_ICCbasedCMYK_x4.pdf	offset 8: unsupported operator gs	ok	e0dd5dd4c9d63f3204048e4aaaee0eed34b3ee38065074706f10b89598ce0a17
+GWG205_ICC-V4-CMYK-Image_x4.pdf	offset 52: unsupported operator SCN	ok	332b88f72a5ff69369c4ed81a01445d8ac23308e28d163bad53e0db24098ac22
+GWG206_ICC_V4-RGB-Image_x4.pdf	offset 52: unsupported operator SCN	ok	2e66566437cdeb716fb34e7c4434eae522f7efbb34ea0d5d5d214a88f624ff33
+GWG220_ColorConversionIndicator_x4.pdf	offset 52: unsupported operator SCN	ok	af36796872b03b78703d81e9fe9cf952bcd37affba256a0df83f82562194d1b9
+GWG221_OutputIntentChangeIndicator_x4.pdf	offset 52: unsupported operator SCN	ok	9a89f113ccd58068ec183ff00d705d53716f175c49956b223e16c125e396a035
+GWG230_Four_different Grays_x1a.pdf	offset 47: unsupported operator gs	error	object 36: offset 1481: unsupported ImageName Adobe Photoshop CS69238474761807

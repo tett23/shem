@@ -37,6 +37,15 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 静的な PDF の描画は [ADR 0034](adr/0034-sequence-static-pdf-rendering.md) の順に対応する。
 実装単位ごとの対応範囲と、v1 のリリースに含める範囲は、個別の ADR で決める。
 
+### DNP に検査を依頼する特色と加工版
+
+- **版別の描画**：[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md) の分版で、DIC・PANTONE の特色、白インク、ニス、箔、エンボスを個別に確認する。
+  [Illustrator の比較試料](research/2026-12-13-illustrator-spot-names.md) で同じ代替色の版を区別し、抜きと重ね刷りを確かめる。
+- **製版と出力の検査**：[ADR 0087](adr/0087-planar-rip-and-tiff.md) の連続階調、網点と版別 TIFF を [ADR 0092](adr/0092-verify-rip-output.md) で照合する。
+  [ADR 0093](adr/0093-offset-print-conditions.md) に従い、総インキ量の上限は発注条件ごとに検査する。
+- **DNP の実機照合**：受け付ける形式と版名を先に確認し、同じ試料の版数、濃度、抜き、見当、網点と極性を照合する。
+  [ADR 0094](adr/0094-delivery-evidence.md) に従って結果を案件ごとに記録し、不一致を修正して再検査する。
+
 ### 第 2 段以降
 
 後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
