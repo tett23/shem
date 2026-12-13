@@ -132,6 +132,8 @@ The library of the crate (`shem::render::Session`, `shem::parallel::run`) may ch
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
 
+The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
