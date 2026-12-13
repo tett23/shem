@@ -624,16 +624,13 @@ fn merge(a: &mut [Fixed; 4], b: [Fixed; 4]) {
 
 fn actual_text(bytes: Vec<u8>) -> Option<String> {
     if let Some(utf16) = bytes.strip_prefix(&[0xfe, 0xff]) {
-        if !utf16.len().is_multiple_of(2) {
+        let (words, remainder) = utf16.as_chunks::<2>();
+        if !remainder.is_empty() {
             return None;
         }
-        return char::decode_utf16(
-            utf16
-                .chunks_exact(2)
-                .map(|w| u16::from_be_bytes([w[0], w[1]])),
-        )
-        .collect::<std::result::Result<String, _>>()
-        .ok();
+        return char::decode_utf16(words.iter().copied().map(u16::from_be_bytes))
+            .collect::<std::result::Result<String, _>>()
+            .ok();
     }
     if let Some(utf8) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         return std::str::from_utf8(utf8).ok().map(str::to_owned);
