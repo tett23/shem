@@ -130,7 +130,12 @@ The library of the crate (`shem::render::Session`, `shem::parallel::run`) may ch
 With the Rust library, use `Session::render_geometry_v1` to get a page image and its placement in the same call.
 The result includes the initial transformation matrix and lets you map image positions back to PDF coordinates with `PageGeometry::pixel_to_pdf`.
 
+The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
+Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
+The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
+
 ### System fonts
+
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
 It never uses a system font for what a bundled substitute can draw, so a PDF that the bundled fonts can draw renders to the same bytes on every machine.

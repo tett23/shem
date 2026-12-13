@@ -23,7 +23,7 @@ pub const MAX_PROFILE_BYTES: usize = 1 << 24;
 const MAX_GRID_POINTS: usize = 1 << 24;
 
 /// The D50 illuminant of the PCS as ICC.1 encodes it (s15Fixed16).
-const D50: [Fixed; 3] = [
+pub(super) const D50: [Fixed; 3] = [
     Fixed::from_raw(0xf6d6 << 16),
     Fixed::ONE,
     Fixed::from_raw(0xd32d << 16),
@@ -471,6 +471,14 @@ impl Lut {
 
     /// The PCS XYZ of the inputs of `[0, 1]`.
     fn eval(&self, x: &[Fixed]) -> Result<[Fixed; 3]> {
+        self.eval_with(x, Clut::eval)
+    }
+
+    fn eval_with(
+        &self,
+        x: &[Fixed],
+        interpolate: impl FnOnce(&Clut, &[Fixed]) -> Result<[Fixed; 3]>,
+    ) -> Result<[Fixed; 3]> {
         let mut v = [Fixed::ZERO; 4];
         for (i, out) in v.iter_mut().enumerate().take(x.len()) {
             *out = match self.a.get(i) {
@@ -479,7 +487,7 @@ impl Lut {
             };
         }
         let mut o = match &self.clut {
-            Some(clut) => clut.eval(&v[..x.len()])?,
+            Some(clut) => interpolate(clut, &v[..x.len()])?,
             None => [v[0], v[1], v[2]],
         };
         if !self.m.is_empty() {
@@ -796,6 +804,23 @@ impl Icc {
             .expect("a readable profile has a pipeline")
     }
 
+    pub(super) fn proof_xyz(&self, values: &[Fixed]) -> Result<[Fixed; 3]> {
+        let pipeline = &self.path(RenderingIntent::RelativeColorimetric).pipeline;
+        match pipeline {
+            Pipeline::Lut(lut) => {
+                let input;
+                let values = if self.space == Space::Lab {
+                    input = lut.encode_lab(values.try_into().expect("three Lab components"))?;
+                    &input[..]
+                } else {
+                    values
+                };
+                lut.eval_with(values, |clut, x| proof::simplex(&clut.grid, &clut.data, x))
+            }
+            _ => pipeline.eval(values, self.space),
+        }
+    }
+
     /// The 8-bit sRGB of the components (docs/adr/0066).
     pub fn rgb(&self, values: &[Fixed], rendering: Rendering) -> Result<[u8; 3]> {
         let path = self.path(rendering.intent);
@@ -916,3 +941,5 @@ mod tests {
         assert_eq!(v, [ratio(1, 4), ratio(1, 2), ratio(1, 8)]);
     }
 }
+
+pub(super) mod proof;

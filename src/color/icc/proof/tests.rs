@@ -1,0 +1,138 @@
+use super::*;
+use crate::fixed::Fixed;
+
+const UNIT: i64 = Fixed::ONE.raw();
+
+#[test]
+fn adr0086_i7_simplex_all_axis_orders() {
+    let samples: Vec<u16> = (0..16).map(|corner| (corner * corner + 1) * 257).collect();
+    let fractions = [UNIT / 8, UNIT * 3 / 8, UNIT * 5 / 8, UNIT * 7 / 8];
+    for a in 0..4 {
+        for b in (0..4).filter(|&b| b != a) {
+            for c in (0..4).filter(|&c| c != a && c != b) {
+                let d = 6 - a - b - c;
+                let mut coordinates = [Fixed::ZERO; 4];
+                for (axis, fraction) in [a, b, c, d].into_iter().zip(fractions) {
+                    coordinates[axis] = Fixed::from_raw(fraction);
+                }
+                let bit = |axis: usize| 1 << (3 - axis);
+                let corners = [0, bit(d), bit(d) | bit(c), 15 - bit(a), 15];
+                let weighted: u64 = corners
+                    .into_iter()
+                    .zip([1, 2, 2, 2, 1])
+                    .map(|(corner, weight)| u64::from(samples[corner]) * weight)
+                    .sum();
+                let expected = (weighted * (UNIT as u64 / 8) + 32767) / 65535;
+                let actual = simplex::<1>(&[2; 4], &samples, &coordinates).unwrap();
+                assert_eq!(actual[0].raw(), expected as i64, "{:?}", [a, b, c, d]);
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0086_i7_simplex_ties_endpoints_and_adjacent_fractions() {
+    let mut samples = vec![u16::MAX; 16];
+    samples[0] = 0;
+    samples[15] = 32768;
+    let eval = |input: [Fixed; 4]| simplex::<1>(&[2; 4], &samples, &input).unwrap()[0].raw();
+    assert_eq!(eval([Fixed::ZERO; 4]), 0);
+    assert_eq!(eval([Fixed::ONE; 4]), (32768 * UNIT + 32767) / 65535);
+    let half = Fixed::from_raw(UNIT / 2);
+    assert_eq!(eval([half; 4]), (32768 * (UNIT / 2) + 32767) / 65535);
+    assert_eq!(
+        eval([half, half, half, Fixed::from_raw(half.raw() + 1)]),
+        (32768 * (UNIT / 2 - 1) + 65535 + 32767) / 65535
+    );
+}
+
+fn fixture_lut(forward: bool) -> Vec<u8> {
+    let (input, output) = if forward { (4, 3) } else { (3, 4) };
+    let mut tag = vec![0; 52];
+    tag[..4].copy_from_slice(b"mft2");
+    tag[8..11].copy_from_slice(&[input, output, 2]);
+    for at in [12, 28, 44] {
+        tag[at..at + 4].copy_from_slice(&65536u32.to_be_bytes());
+    }
+    tag[48..52].copy_from_slice(&[0, 2, 0, 2]);
+    for _ in 0..input {
+        tag.extend([0, 0, 255, 255]);
+    }
+    for vertex in 0..(1 << input) {
+        for channel in 0..output {
+            let high = vertex & (1 << (input - 1 - channel % input)) != 0;
+            tag.extend(if high { [255, 255] } else { [0, 0] });
+        }
+    }
+    for _ in 0..output {
+        tag.extend([0, 0, 255, 255]);
+    }
+    tag
+}
+
+pub(crate) fn fixture_profile() -> Vec<u8> {
+    let tags = [
+        (b"A2B1", fixture_lut(true)),
+        (b"B2A1", fixture_lut(false)),
+        (
+            b"wtpt",
+            b"XYZ \0\0\0\0\0\0\xf0\0\0\x01\0\0\0\0\xc0\0".to_vec(),
+        ),
+    ];
+    let mut profile = vec![0; 132 + tags.len() * 12];
+    profile[8] = 4;
+    profile[12..24].copy_from_slice(b"prtrCMYKXYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    profile[128..132].copy_from_slice(&(tags.len() as u32).to_be_bytes());
+    for (i, (signature, tag)) in tags.into_iter().enumerate() {
+        let at = 132 + i * 12;
+        let offset = profile.len() as u32;
+        profile[at..at + 4].copy_from_slice(signature);
+        profile[at + 4..at + 8].copy_from_slice(&offset.to_be_bytes());
+        profile[at + 8..at + 12].copy_from_slice(&(tag.len() as u32).to_be_bytes());
+        profile.extend(tag);
+        profile.resize(profile.len().next_multiple_of(4), 0);
+    }
+    let size = profile.len() as u32;
+    profile[..4].copy_from_slice(&size.to_be_bytes());
+    profile
+}
+
+#[test]
+fn adr0086_i7_xyz_uses_both_relative_transforms() {
+    let bytes = fixture_profile();
+    let profile = ProofProfile::parse(&bytes).unwrap();
+    let white = [
+        Fixed::from_raw(0xf000 << 16),
+        Fixed::ONE,
+        Fixed::from_raw(0xc000 << 16),
+    ];
+    assert_eq!(profile.media_white, Some(white));
+    let color = [1000, 21000, 44000, 65535];
+    let xyz = profile.cmyk_to_xyz(color).unwrap();
+    for (actual, sample) in xyz.into_iter().zip([1000, 21000, 44000]) {
+        assert!(actual.raw().abs_diff(i64::from(sample) << 17) <= 1);
+    }
+    assert_eq!(
+        profile.xyz_to_cmyk(xyz).unwrap(),
+        [1000, 21000, 44000, 1000]
+    );
+    assert_eq!(profile.cmyk_to_xyz([0; 4]).unwrap(), D50);
+}
+
+#[test]
+fn adr0086_i6_malformed_output_profiles_are_rejected() {
+    let valid = fixture_profile();
+    for (offset, replacement) in [
+        (0, b"\0\0\0\0" as &[u8]),
+        (12, b"mntr"),
+        (36, b"----"),
+        (144, b"A2B1"),
+        (148, b"\0\0\0\x01"),
+        (148, b"\0\0\0\xac"),
+    ] {
+        let mut changed = valid.clone();
+        changed[offset..offset + replacement.len()].copy_from_slice(replacement);
+        assert!(ProofProfile::parse(&changed).is_err(), "offset {offset}");
+    }
+}

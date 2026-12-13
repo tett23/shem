@@ -104,8 +104,12 @@ fn product(a: &Matrix3, b: &Matrix3) -> Result<Matrix3> {
 /// The matrix from XYZ under `white` to linear sRGB: the Bradford
 /// adaptation to D65, then the matrix of sRGB.
 pub(super) fn to_srgb(white: [Fixed; 3]) -> Result<Matrix3> {
+    product(&SRGB_FROM_XYZ, &adapt(white, D65)?)
+}
+
+fn adapt(white: [Fixed; 3], destination: [Fixed; 3]) -> Result<Matrix3> {
     let source = apply(&BRADFORD, white)?;
-    let target = apply(&BRADFORD, D65)?;
+    let target = apply(&BRADFORD, destination)?;
     let scale = [0, 1, 2].map(|i| target[i].checked_div(source[i]));
     let [s0, s1, s2] = scale;
     let (s0, s1, s2) = (s0?, s1?, s2?);
@@ -120,8 +124,38 @@ pub(super) fn to_srgb(white: [Fixed; 3]) -> Result<Matrix3> {
         Fixed::ZERO,
         s2,
     ];
-    let adaptation = product(&BRADFORD_INVERSE, &product(&diagonal, &BRADFORD)?)?;
-    product(&SRGB_FROM_XYZ, &adaptation)
+    product(&BRADFORD_INVERSE, &product(&diagonal, &BRADFORD)?)
+}
+
+/// Decodes sRGB to the D50 media-relative PCS used for proofing.
+pub(super) fn srgb_xyz(input: [Fixed; 3]) -> Result<[Fixed; 3]> {
+    const XYZ_FROM_SRGB: Matrix3 = [
+        ratio(4124564, 10_000_000),
+        ratio(3575761, 10_000_000),
+        ratio(1804375, 10_000_000),
+        ratio(2126729, 10_000_000),
+        ratio(7151522, 10_000_000),
+        ratio(721750, 10_000_000),
+        ratio(193339, 10_000_000),
+        ratio(1191920, 10_000_000),
+        ratio(9503041, 10_000_000),
+    ];
+    let decode = |value: Fixed| {
+        let value = value.clamp(Fixed::ZERO, Fixed::ONE);
+        if value <= ratio(4045, 100_000) {
+            value.checked_div(ratio(1292, 100))
+        } else {
+            let base = value
+                .checked_add(ratio(55, 1000))?
+                .checked_div(ratio(1055, 1000))?;
+            math::pow(base, ratio(12, 5))
+        }
+    };
+    let [r, g, b] = input.map(decode);
+    apply(
+        &adapt(D65, super::icc::D50)?,
+        apply(&XYZ_FROM_SRGB, [r?, g?, b?])?,
+    )
 }
 
 /// The XYZ of `L*a*b*` under `white` (CIE 15).
@@ -278,6 +312,10 @@ impl Cie {
                 lab_xyz([l, a, b], self.white)
             }
         }
+    }
+
+    pub(super) fn proof_xyz(&self, values: &[Fixed]) -> Result<[Fixed; 3]> {
+        apply(&adapt(self.white, super::icc::D50)?, self.xyz(values)?)
     }
 
     /// The 8-bit sRGB of the components.

@@ -212,6 +212,17 @@ impl Renderer<'_> {
         if !self.paints() {
             return f(self);
         }
+        if let Some(separation) = self.separation.as_mut() {
+            if self.state.blend != BlendMode::Normal || self.state.soft_mask.is_some() {
+                return Err(super::separation::unsupported(
+                    "the selected transparency composition",
+                ));
+            }
+            let previous = std::mem::replace(&mut separation.stroke, stroke);
+            let result = f(self);
+            self.separation.as_mut().expect("the planar target").stroke = previous;
+            return result;
+        }
         let params = self.params(stroke);
         let text = self.text.is_some() && self.state.knockout_text;
         if self
@@ -365,6 +376,11 @@ impl Renderer<'_> {
     ) -> Result<Option<Layer>> {
         if group.is_none() && mask.is_none() {
             return f(self).map(|()| None);
+        }
+        if self.separation.is_some() && self.paints() {
+            return Err(super::separation::unsupported(
+                "a transparency group or soft mask",
+            ));
         }
         check_nesting(self.group_depth + 1)?;
         self.group_depth += 1;

@@ -32,6 +32,7 @@ mod group;
 mod measure;
 mod mesh;
 mod pattern;
+mod separation;
 mod shading;
 mod text_context;
 
@@ -39,6 +40,8 @@ pub(crate) use fallback::FallbackNotice;
 use fallback::{Marking, Plan};
 pub use geometry::PageGeometry;
 pub(crate) use geometry::PageLayout;
+use separation::{Ink, Overprint, Separation};
+pub use separation::{Planar, Plane};
 
 /// The largest number of pixels of a page (docs/adr/0007).
 const MAX_PIXELS: u128 = 1 << 28;
@@ -288,6 +291,7 @@ struct GraphicsState {
     // that a new intent converts them again (docs/adr/0066).
     fill_values: Option<Components>,
     stroke_values: Option<Components>,
+    overprint: Overprint,
     // The rendering intent and the black point compensation
     // (docs/adr/0066).
     rendering: Rendering,
@@ -326,6 +330,7 @@ struct GraphicsState {
 #[derive(Clone, Debug)]
 enum Paint {
     Rgb([u8; 3]),
+    Ink(Arc<Ink>),
     Pattern(Arc<pattern::Fill>),
 }
 
@@ -365,6 +370,14 @@ impl Space {
 }
 
 impl GraphicsState {
+    fn separation(ctm: Matrix) -> Result<Self> {
+        let mut state = Self::initial(ctm)?;
+        let black = Arc::new(Ink::black());
+        state.fill = Some(Paint::Ink(black.clone()));
+        state.stroke = Some(Paint::Ink(black));
+        Ok(state)
+    }
+
     /// The initial graphics state under a CTM (ISO 32000-2 8.4.1).
     fn initial(ctm: Matrix) -> Result<GraphicsState> {
         Ok(GraphicsState {
@@ -382,6 +395,7 @@ impl GraphicsState {
             stroke_space: Space::Color(ColorSpace::Device(Device::Gray)),
             fill_values: None,
             stroke_values: None,
+            overprint: Overprint::default(),
             rendering: Rendering::DEFAULT,
             stroke_alpha: crate::transparency::ONE,
             fill_alpha: crate::transparency::ONE,
@@ -433,6 +447,7 @@ struct Renderer<'a> {
     resources: Cow<'a, Dict>,
     page_resources: &'a Dict,
     canvas: Canvas,
+    separation: Option<Separation>,
     // The opacities of the object being painted on `canvas` when it is
     // composited with transparency, the transparency of the content, the
     // levels of the groups that the content is within, and the pixels of
@@ -661,7 +676,14 @@ impl Renderer<'_> {
     fn fill_with(&mut self, path: &Path, rule: FillRule, paint: Option<Paint>) -> Result<()> {
         let rgb = match paint {
             None => return Ok(()),
+            Some(Paint::Ink(ink)) => return self.fill_ink(path, rule, &ink),
+            Some(Paint::Pattern(_)) if self.separation.is_some() => {
+                return Err(separation::unsupported("patterns"));
+            }
             Some(Paint::Pattern(fill)) => return self.fill_pattern(path, rule, &fill),
+            Some(Paint::Rgb(_)) if self.separation.is_some() => {
+                return Err(separation::unsupported("an RGB annotation placeholder"));
+            }
             Some(Paint::Rgb(rgb)) => rgb,
         };
         if !self.paints() {
@@ -1054,6 +1076,29 @@ impl Renderer<'_> {
     /// Sets the entries of a graphics state dictionary (docs/adr/0064).
     fn apply_ext_gstate(&mut self, dict: &Dict) -> Result<()> {
         let settings = ext_gstate::settings(self.doc, dict)?;
+        if self.separation.is_some() {
+            let overprint = &mut self.state.overprint;
+            if let Some(Object::Bool(value)) = self.doc.get(dict, "OP")? {
+                overprint.stroke = value;
+                overprint.fill = value;
+            }
+            if let Some(Object::Bool(value)) = self.doc.get(dict, "op")? {
+                overprint.fill = value;
+            }
+            match self.doc.get(dict, "OPM")? {
+                Some(Object::Int(0)) => overprint.nonzero = false,
+                Some(Object::Int(1)) => overprint.nonzero = true,
+                Some(_) => {
+                    return Err(separation::unsupported(
+                        "an overprint mode other than 0 or 1",
+                    ));
+                }
+                None => {}
+            }
+            if matches!(settings.transparency.soft_mask, Some(Some(_))) && self.paints() {
+                return Err(separation::unsupported("a graphics-state soft mask"));
+            }
+        }
         settings.ops.iter().try_for_each(|op| self.op(op))?;
         if let Some(on) = settings.black_point {
             self.state.rendering.black_point = on;
@@ -1738,7 +1783,12 @@ impl Renderer<'_> {
         // The appearance starts from the initial graphics state, outside
         // whatever the content left open, which is kept for the next
         // annotation.
-        let state = std::mem::replace(&mut self.state, GraphicsState::initial(ctm)?);
+        let state = if self.separation.is_some() {
+            GraphicsState::separation(ctm)?
+        } else {
+            GraphicsState::initial(ctm)?
+        };
+        let state = std::mem::replace(&mut self.state, state);
         let stack = std::mem::take(&mut self.stack);
         let text = self.text.take();
         let marked = (self.marked_depth, self.hidden_from);
@@ -1847,6 +1897,9 @@ impl Renderer<'_> {
         }
         if !self.paints() || !visible {
             return Ok(());
+        }
+        if self.separation.is_some() {
+            return Err(separation::unsupported("sampled images"));
         }
         let quad = std::mem::take(&mut self.quad);
         let drawn = self.painting(false, |r| {
@@ -2182,6 +2235,11 @@ impl Renderer<'_> {
         values: &[Fixed],
     ) -> Result<(Space, Option<Paint>, Option<Components>)> {
         let space = self.device_color_space(device)?;
+        if self.separation.is_some() {
+            let space = Space::Color(space);
+            let paint = self.color_of(&space, "scn", values)?;
+            return Ok((space, paint, None));
+        }
         let color = match &space {
             ColorSpace::Device(d) => Some(d.rgb(values)),
             other => other.paint(values, self.state.rendering)?,
@@ -2193,6 +2251,11 @@ impl Renderer<'_> {
     /// The color after a space is selected, and its components to keep:
     /// nothing for the Pattern space (ISO 32000-2 8.6.6.2).
     fn initial_color(&self, space: &Space) -> Result<(Option<Paint>, Option<Components>)> {
+        if self.separation.is_some()
+            && let Space::Color(color) = space
+        {
+            return Ok((self.color_of(space, "scn", &color.initial_values())?, None));
+        }
         match space {
             Space::Color(space) => Ok((
                 space.initial(self.state.rendering)?.map(Paint::Rgb),
@@ -2222,6 +2285,9 @@ impl Renderer<'_> {
     /// the rendering intent or the black point compensation changed
     /// (docs/adr/0066).
     fn convert_colors_again(&mut self) -> Result<()> {
+        if self.separation.is_some() {
+            return Ok(());
+        }
         let rendering = self.state.rendering;
         let again = |space: &Space, values: &Option<Components>| -> Result<Option<Option<Paint>>> {
             match (space, values) {
@@ -2457,24 +2523,28 @@ impl Renderer<'_> {
                 self.state.stroke_space = space;
             }
             Operator::FillComponents(c) => {
-                let (space, rendering) = (&self.state.fill_space, self.state.rendering);
-                self.state.fill = space.color("sc", c.as_slice(), rendering)?;
+                let space = &self.state.fill_space;
+                let paint = self.color_of(space, "sc", c.as_slice())?;
                 self.state.fill_values = space.kept(c.as_slice());
+                self.state.fill = paint;
             }
             Operator::StrokeComponents(c) => {
-                let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
-                self.state.stroke = space.color("SC", c.as_slice(), rendering)?;
+                let space = &self.state.stroke_space;
+                let paint = self.color_of(space, "SC", c.as_slice())?;
                 self.state.stroke_values = space.kept(c.as_slice());
+                self.state.stroke = paint;
             }
             Operator::FillColor(c) => {
-                let (space, rendering) = (&self.state.fill_space, self.state.rendering);
-                self.state.fill = space.color("scn", c.as_slice(), rendering)?;
+                let space = &self.state.fill_space;
+                let paint = self.color_of(space, "scn", c.as_slice())?;
                 self.state.fill_values = space.kept(c.as_slice());
+                self.state.fill = paint;
             }
             Operator::StrokeColor(c) => {
-                let (space, rendering) = (&self.state.stroke_space, self.state.rendering);
-                self.state.stroke = space.color("SCN", c.as_slice(), rendering)?;
+                let space = &self.state.stroke_space;
+                let paint = self.color_of(space, "SCN", c.as_slice())?;
                 self.state.stroke_values = space.kept(c.as_slice());
+                self.state.stroke = paint;
             }
             Operator::FillPattern(name, c) => {
                 let space = self.state.fill_space.clone();
@@ -2531,6 +2601,9 @@ impl Renderer<'_> {
             }
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => {
+                if self.separation.is_some() && self.paints() {
+                    return Err(separation::unsupported("shading"));
+                }
                 // No content is marked now: the tests mark meshes to try
                 // the substitutions (docs/adr/0053, 0072).
                 #[cfg(test)]
@@ -2633,6 +2706,7 @@ pub struct Workspace {
     outline: Path,
     path: Path,
     canvas: Canvas,
+    separation: Option<Separation>,
     segments: Vec<Segment>,
     strokes: StrokeScratch,
     dash: Vec<i64>,
@@ -2777,9 +2851,14 @@ fn interpret_ops<'c>(
         return Ok(layout);
     }
     let mut canvas = std::mem::take(&mut ws.canvas);
-    if paint {
+    if paint && ws.separation.is_none() {
         canvas.reset(width, height);
     }
+    let state = if ws.separation.is_some() {
+        GraphicsState::separation(ctm)?
+    } else {
+        GraphicsState::initial(ctm)?
+    };
     let mut renderer = Renderer {
         doc,
         cache,
@@ -2791,6 +2870,7 @@ fn interpret_ops<'c>(
         op_offset: 0,
         form_bounds: None,
         canvas,
+        separation: ws.separation.take(),
         capture: None,
         transparency: group::Context::default(),
         group_depth: 0,
@@ -2816,7 +2896,7 @@ fn interpret_ops<'c>(
         forms: 0,
         form_bytes: 0,
         quad: std::mem::take(&mut ws.quad),
-        state: GraphicsState::initial(ctm)?,
+        state,
         stack: std::mem::take(&mut ws.stack),
         path: std::mem::take(&mut ws.path),
         text: None,
@@ -2853,6 +2933,7 @@ fn interpret_ops<'c>(
         renderer.marking.finish(width, height)
     })();
     ws.canvas = renderer.canvas;
+    ws.separation = renderer.separation;
     ws.glyph = renderer.glyph;
     ws.text_clip = renderer.text_clip;
     ws.outline = renderer.outline;
@@ -3024,6 +3105,26 @@ impl<'a> Session<'a> {
         let geometry = PageGeometry::new(self.doc, source, self.dpi, layout)
             .map_err(|error| error.at_page(source.index + 1))?;
         Ok((ws.canvas, geometry))
+    }
+
+    /// Renders a page into the separate process and spot planes (docs/adr/0086).
+    /// A supplied CMYK profile takes precedence over a PDF/X output intent.
+    pub fn render_separations(
+        &self,
+        page: usize,
+        profile: Option<&[u8]>,
+    ) -> Result<(Planar, PageGeometry)> {
+        let source = self.page(page)?;
+        let at_page = |e: Error| e.at_page(source.index + 1);
+        let profile = separation::profile(self.doc, source, profile).map_err(at_page)?;
+        let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
+        let mut ws = Workspace {
+            separation: Some(Separation::new(&layout, profile).map_err(at_page)?),
+            ..Workspace::default()
+        };
+        let layout = self.render_to_workspace(&mut ws, page)?;
+        let geometry = PageGeometry::new(self.doc, source, self.dpi, layout).map_err(at_page)?;
+        Ok((ws.separation.expect("the planar target").finish(), geometry))
     }
 
     /// Checks one page in the buffers of `ws`.
