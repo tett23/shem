@@ -185,7 +185,7 @@ impl ProofLut {
     fn read_v4(t: &[u8], forward: bool, inputs: usize, outputs: usize, lab: bool) -> Option<Self> {
         let offset = |at| {
             let value = u32_at(t, at)? as usize;
-            (value == 0 || (32..t.len()).contains(&value) && value % 4 == 0).then_some(value)
+            (value == 0 || (32..t.len()).contains(&value) && value.is_multiple_of(4)).then_some(value)
         };
         let (b, matrix, m, clut, a) = (
             offset(12)?,
@@ -266,11 +266,11 @@ fn strict_tags(d: &[u8]) -> Option<Tags<'_>> {
     let mut tags = Vec::with_capacity(count);
     let mut names = BTreeSet::new();
     let mut ranges = Vec::with_capacity(count);
-    for entry in table.chunks_exact(12) {
+    for entry in table.as_chunks::<12>().0 {
         let name = &entry[..4];
         let at = u32_at(entry, 4)? as usize;
         let len = u32_at(entry, 8)? as usize;
-        if at < table_end || at % 4 != 0 || len < 8 || !names.insert(name) {
+        if at < table_end || !at.is_multiple_of(4) || len < 8 || !names.insert(name) {
             return None;
         }
         let bytes = span(d, at, len, 1)?;
