@@ -1,6 +1,6 @@
 # ADR 0106: PDF の DCTDecode で階層 JPEG の差分フレームを復元する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
