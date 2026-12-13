@@ -13,6 +13,7 @@ mod tiff;
 
 pub use job::Job;
 pub(crate) use job::screen_cell;
+pub(crate) use pdf::ProductionFailure;
 pub use pdf::{PdfRipOptions, RipMode};
 pub use plates::{PlateFile, PlateInstruction, PlateRole};
 pub use screen::{Screen, ScreenCell};
@@ -125,6 +126,28 @@ pub struct PageTiffs {
 }
 
 impl TiffJob {
+    fn check_delivery(&self) -> Result<()> {
+        if self.plates.keys().ne(self.delivery.keys()) {
+            return Err(Error::new("output and delivery plate names must match"));
+        }
+        for (name, output) in &self.plates {
+            let rules = &self.delivery[name];
+            if rules.embedded_screen_required {
+                return Err(Error::new("delivery requires an embedded screen"));
+            }
+            if rules.compression == Compression::Group4 {
+                return Err(Error::new("delivery requires Group 4 compression"));
+            }
+            if !rules.accepted_bits.contains(&output.bits()) {
+                return Err(Error::new(format!(
+                    "delivery rejects {} bits per sample",
+                    output.bits()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Encodes every plane in input order using a shared page size and dpi.
     /// Returns only a complete set. Each plane must cover the page exactly.
     pub fn encode_page(
@@ -160,21 +183,7 @@ impl TiffJob {
                 "contone, output and delivery plate names must match",
             ));
         }
-        for (name, output) in &self.plates {
-            let rules = &self.delivery[name];
-            if rules.embedded_screen_required {
-                return Err(Error::new("delivery requires an embedded screen"));
-            }
-            if rules.compression == Compression::Group4 {
-                return Err(Error::new("delivery requires Group 4 compression"));
-            }
-            if !rules.accepted_bits.contains(&output.bits()) {
-                return Err(Error::new(format!(
-                    "delivery rejects {} bits per sample",
-                    output.bits()
-                )));
-            }
-        }
+        self.check_delivery()?;
         let plates = planes
             .iter()
             .map(|plane| {

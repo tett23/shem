@@ -17,7 +17,7 @@ mod cie;
 mod icc;
 
 pub use cie::{Cie, DisplaySpace, srgb_encode};
-pub(crate) use cie::{DisplayTransform, display_p3_profile_data};
+pub(crate) use cie::{DisplayTransform, display_p3_profile_data, srgb_decode};
 pub(crate) use icc::D50;
 #[cfg(test)]
 pub(crate) use icc::proof::tests::fixture_profile as fixture_proof_profile;

@@ -86,6 +86,10 @@ impl PageGeometry {
         [a, b, c, d, e, f].map(|coefficient| coefficient.raw().to_string())
     }
 
+    pub(crate) fn pdf_to_pixel(&self, x: Fixed, y: Fixed) -> Result<(Fixed, Fixed)> {
+        self.ctm.apply(x, y)
+    }
+
     /// Maps a point from image space, with its origin at the top-left outer
     /// edge, to PDF default user space. Pixel centers are half-integers.
     /// Points beyond the transformed rectangle, including the padding

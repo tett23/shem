@@ -284,7 +284,9 @@ export function prepareApproximation(
     if (settings.visible.length !== count) {
       throw new Error("One visibility setting is needed per plate.");
     }
-    const paper = calibrate.subarray(3, 6);
+    const paper = settings.paperColorXyzD50
+      ? Float32Array.from(settings.paperColorXyzD50)
+      : calibrate.subarray(3, 6);
     if (settings.paperWhite && !paper.every((point) => point > 0)) {
       throw new Error("The proof ICC profile has no usable media white.");
     }

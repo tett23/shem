@@ -1,5 +1,16 @@
 //! Input rules shared by PDF/X-4 verification and RIP output (ADR 0092).
 
+mod color;
+mod graphics;
+mod metadata;
+mod policy;
+mod tints;
+use tints::inspect_tints;
+
+pub use policy::{
+    AcrobatRecord, Ambiguity, InputReport, PdfRuleResult, Reading, Source, Trial, Verdict, decide,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -37,34 +48,115 @@ pub fn halftones(doc: &Document) -> Result<Vec<Issue>> {
 pub(crate) struct InputRules {
     pub(crate) issues: Vec<Issue>,
     pub(crate) embedded_halftone: bool,
+    unresolved_spots: BTreeMap<Vec<u8>, (usize, u32)>,
     pub(crate) spots: BTreeMap<Vec<u8>, Arc<Tint>>,
 }
 
 /// Scans the PDF page resources for shared production input rules.
-pub(crate) fn check_production(doc: &Document, pages: &[Page], pdfx4: bool) -> Result<InputRules> {
-    scan(doc, pages, pdfx4, true)
+pub(crate) fn check_production(doc: &Document, pages: &[Page]) -> Result<InputRules> {
+    let input = scan(doc, pages, false, true)?;
+    if let Some((name, (page, object))) = input
+        .unresolved_spots
+        .iter()
+        .find(|(name, _)| !input.spots.contains_key(*name))
+    {
+        return Err(Error::new(format!(
+            "RIP does not have an independent alternate for DeviceN plate {}",
+            String::from_utf8_lossy(name)
+        ))
+        .at_page(*page)
+        .at_object(*object));
+    }
+    Ok(input)
+}
+
+/// Tests the supported PDF/X-4 rules without imposing production settings.
+pub fn inspect(doc: &Document) -> Result<InputReport> {
+    Ok(inspect_pages(doc, &doc.pages()?))
+}
+
+pub(crate) fn inspect_pages(doc: &Document, pages: &[Page]) -> InputReport {
+    let mut rules = color::inspect(doc, pages);
+    rules.extend(graphics::inspect(doc, pages));
+    rules.extend(inspect_tints(doc, pages));
+    rules.extend(inspect_extgstate(doc, pages));
+    rules.extend(metadata::inspect(doc));
+    rules.sort_by_key(|rule| (rule.id, rule.page, rule.object));
+    InputReport { rules }
+}
+
+const EXTGSTATE_RULES: [Rule; 5] = [
+    Rule::Transfer,
+    Rule::Transfer2,
+    Rule::HalftonePhase,
+    Rule::HalftoneName,
+    Rule::HalftoneType,
+];
+
+impl Rule {
+    fn description(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Transfer => ("extgstate.TR", "transfer function TR is forbidden"),
+            Self::Transfer2 => ("extgstate.TR2", "TR2 must be Default"),
+            Self::HalftonePhase => ("extgstate.HTP", "halftone phase HTP is forbidden"),
+            Self::HalftoneName => ("halftone.name", "HalftoneName is forbidden"),
+            Self::HalftoneType => ("halftone.type", "HalftoneType must be 1 or 5"),
+        }
+    }
+}
+
+fn inspect_extgstate(doc: &Document, pages: &[Page]) -> Vec<PdfRuleResult> {
+    let mut rules = Vec::new();
+    let mut checker = Checker::new(doc, true, false);
+    for page in pages {
+        if let Err(error) = checker.page(page) {
+            // Keep both the already discovered violations and the coverage gap.
+            for rule in EXTGSTATE_RULES {
+                rules.push(PdfRuleResult::normative(
+                    rule.description().0,
+                    "6.13",
+                    Some(page.index + 1),
+                    error.object(),
+                    Verdict::Indeterminate,
+                    Some(error.message().into()),
+                ));
+            }
+        }
+    }
+    let mut known = BTreeSet::new();
+    for issue in checker.input.issues {
+        let (id, reason) = issue.rule.description();
+        if known.insert((id, issue.object)) {
+            rules.push(PdfRuleResult::normative(
+                id,
+                "6.13",
+                Some(issue.page),
+                Some(issue.object),
+                Verdict::Violation,
+                Some(reason.into()),
+            ));
+        }
+    }
+    for rule in EXTGSTATE_RULES {
+        let id = rule.description().0;
+        if !rules.iter().any(|result| result.id == id) {
+            rules.push(PdfRuleResult::normative(
+                id,
+                "6.13",
+                None,
+                None,
+                Verdict::Satisfied,
+                None,
+            ));
+        }
+    }
+    rules
 }
 
 fn scan(doc: &Document, pages: &[Page], pdfx4: bool, production: bool) -> Result<InputRules> {
-    let mut checker = Checker {
-        doc,
-        input: InputRules::default(),
-        visited: BTreeSet::new(),
-        pdfx4,
-        production,
-    };
+    let mut checker = Checker::new(doc, pdfx4, production);
     for page in pages {
-        let number = page.index + 1;
-        checker.resources(&page.resources, number, page.object)?;
-        for annotation in &page.annotations {
-            if production
-                && let Annotation::Appearance { dict, .. } = annotation
-                && let Some((appearance, object)) = doc.normal_appearance(dict)?
-                && let Some(resources) = doc.get_dict(&appearance.dict, "Resources")?
-            {
-                checker.resources(&resources, number, object.unwrap_or(page.object))?;
-            }
-        }
+        checker.page(page)?;
     }
     Ok(checker.input)
 }
@@ -96,7 +188,43 @@ impl Category {
     }
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    fn new(doc: &'a Document, pdfx4: bool, production: bool) -> Self {
+        Self {
+            doc,
+            input: InputRules::default(),
+            visited: BTreeSet::new(),
+            pdfx4,
+            production,
+        }
+    }
+
+    fn page(&mut self, page: &Page) -> Result<()> {
+        let number = page.index + 1;
+        self.resources(&page.resources, number, page.object)?;
+        for annotation in &page.annotations {
+            let Annotation::Appearance { dict, .. } = annotation else {
+                continue;
+            };
+            let print = || -> Result<_> {
+                Ok(matches!(
+                    self.doc
+                        .get(dict, "Subtype")?
+                        .as_ref()
+                        .and_then(Object::as_name),
+                    Some(b"TrapNet" | b"PrinterMark")
+                ))
+            };
+            if (self.production || (self.pdfx4 && print()?))
+                && let Some((appearance, object)) = self.doc.normal_appearance(dict)?
+                && let Some(resources) = self.doc.get_dict(&appearance.dict, "Resources")?
+            {
+                self.resources(&resources, number, object.unwrap_or(page.object))?;
+            }
+        }
+        Ok(())
+    }
+
     fn resources(&mut self, root: &Dict, page: usize, owner: u32) -> Result<()> {
         let mut pending = vec![(root.clone(), owner)];
         while let Some((resources, owner)) = pending.pop() {
@@ -104,7 +232,7 @@ impl Checker<'_> {
                 && let Some(spaces) = self.doc.get_dict(&resources, "ColorSpace")?
             {
                 for space in spaces.values() {
-                    self.colorants(space)
+                    self.colorants(space, page, owner)
                         .map_err(|e| e.at_page(page).at_object(owner))?;
                 }
             }
@@ -112,7 +240,7 @@ impl Checker<'_> {
                 && let Some(shadings) = self.doc.get_dict(&resources, "Shading")?
             {
                 for shading in shadings.values() {
-                    self.shading_color(shading)
+                    self.shading_color(shading, page, owner)
                         .map_err(|e| e.at_page(page).at_object(owner))?;
                 }
             }
@@ -144,7 +272,7 @@ impl Checker<'_> {
                             if self.production
                                 && let Some(shading) = dict.get(b"Shading".as_slice())
                             {
-                                self.shading_color(shading)
+                                self.shading_color(shading, page, object)
                                     .map_err(|e| e.at_page(page).at_object(object))?;
                             }
                             self.push_resources(&dict, object, &mut pending)?;
@@ -155,7 +283,7 @@ impl Checker<'_> {
                                 && category == Category::XObject
                                 && let Some(space) = dict.get(b"ColorSpace".as_slice())
                             {
-                                self.colorants(space)
+                                self.colorants(space, page, object)
                                     .map_err(|e| e.at_page(page).at_object(object))?;
                             }
                             if matches!(
@@ -173,22 +301,28 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn shading_color(&mut self, shading: &Object) -> Result<()> {
+    fn shading_color(&mut self, shading: &Object, page: usize, object: u32) -> Result<()> {
         let shading = self.doc.resolve(shading)?;
         if let Some(space) = shading
             .as_dict()
             .and_then(|dict| dict.get(b"ColorSpace".as_slice()))
         {
-            self.colorants(space)?;
+            self.colorants(space, page, object)?;
         }
         Ok(())
     }
 
-    fn colorants(&mut self, value: &Object) -> Result<()> {
-        self.colorants_at(value, 0)
+    fn colorants(&mut self, value: &Object, page: usize, object: u32) -> Result<()> {
+        self.colorants_at(value, 0, page, object)
     }
 
-    fn colorants_at(&mut self, value: &Object, depth: usize) -> Result<()> {
+    fn colorants_at(
+        &mut self,
+        value: &Object,
+        depth: usize,
+        page: usize,
+        object: u32,
+    ) -> Result<()> {
         if depth == 64 {
             return Err(Error::new(
                 "cyclic or too deeply nested color space in production input",
@@ -204,7 +338,7 @@ impl Checker<'_> {
         if kind == b"Indexed"
             && let Some(base) = items.get(1)
         {
-            return self.colorants_at(base, depth + 1);
+            return self.colorants_at(base, depth + 1, page, object);
         }
         if !matches!(kind, b"Separation" | b"DeviceN") {
             return Ok(());
@@ -239,12 +373,13 @@ impl Checker<'_> {
                     if reserved(name) || process.iter().any(|c| c.as_name() == Some(name)) {
                         continue;
                     }
-                    let value = colorants.get(name).ok_or_else(|| {
-                        Error::new(format!(
-                            "DeviceN Colorants is missing {}",
-                            String::from_utf8_lossy(name)
-                        ))
-                    })?;
+                    let Some(value) = colorants.get(name) else {
+                        self.input
+                            .unresolved_spots
+                            .entry(name.clone())
+                            .or_insert((page, object));
+                        continue;
+                    };
                     match ColorSpace::load(self.doc, value)? {
                         ColorSpace::Separation(tint) if tint.names()[0] == *name => {
                             self.add_spot(tint)?
@@ -343,10 +478,12 @@ impl Checker<'_> {
         if self.pdfx4 && dict.contains_key(b"HTP".as_slice()) {
             self.input.issues.push(issue(Rule::HalftonePhase, object));
         }
-        if self.pdfx4
-            && let Some(value) = dict.get(b"HT".as_slice())
-        {
-            self.halftone(value, object, &issue, &mut BTreeSet::new())?;
+        if let Some(value) = dict.get(b"HT".as_slice()) {
+            if self.pdfx4 {
+                self.halftone(value, object, &issue, &mut BTreeSet::new())?;
+            } else if self.doc.resolve(value)?.as_dict().is_some() {
+                self.input.embedded_halftone = true;
+            }
         }
         if let Some(Object::Dict(mask)) = self.doc.get(dict, "SMask")?
             && let Some(value) = mask.get(b"G".as_slice())

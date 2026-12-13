@@ -59,6 +59,22 @@ shem --help
 - PNG のバイト列は、同じ版の shem で同じ画素なら同じになる。版が違えば、画素が同じでも変わることがある。
 - PPM は `P6\n<幅> <高さ>\n255\n` の後に画素を並べたもので、バイト列は画素だけで決まる。
 
+## 表紙とブックカバーのプレビュー
+
+`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
+`--box` の既定は `trim`、`--dpi` の既定は 150 とする。
+
+加工指示は明示して渡す。
+版番号と PDF の SHA-256、ページ、PDF に明示された二つのページボックス、パネルの並びと包含、用紙・背の情報、加工種別を照合する。
+加工指示の異常は該当項目のパスを標準エラーに出し、終了値 1 を返す。
+使い方の誤りは終了値 64 を返す。
+設計用テンプレートを処理したときは、その旨を標準エラーに出す。
+
+`--guides` は実際の描画行列を使い、断裁線とパネルの境界を重ねる。
+`--pp` は仕上がり矩形内の画素に、指定された外面の PP の見え方を概算する。
+両オプションを独立して切り替えられる。
+製版と確定校正には、それぞれ既存の出力経路を使う。
+
 ## 差分の画像
 
 `shem diff [--format png|ppm] [--jobs <N>] <前> <後> <出力>` は、shem が書いた画像を比べ、違う画素に色を付けた差分の画像を書く（[ADR 0010](adr/0010-diff-images.md)）。
@@ -155,7 +171,10 @@ Separation の `All` は全版に適用し、`None` は描かない。
 画像のマスクとクリップは、標本を版に重ねるときの不透明度に反映する。
 
 分離とノックアウトを行わず、外側で不透明な Normal 合成をする CMYK の透明グループは、内部の内容を現在の版へ直接描く。
-特色の標本、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディング、別個の合成を要する透明グループとグラフィックス状態のソフトマスクではエラーを返す。
+DeviceCMYK を明示した隔離 Form は、ノックアウト、ソフトマスク、オーバープリントが無効で、Normal 合成をするプロセス4版のときに別のレイヤーへ描く（[ADR 0105](adr/0105-composite-isolated-cmyk-rip-groups.md)）。
+レイヤーは呼び出し元のクリップと Form の `BBox` に従い、透明から始める。各画素に CMYK の色材量と共通の不透明度を保持する。
+レイヤーを親と合成するときは `Do` の `ca` をレイヤーの不透明度に掛け、色材量と不透明度を固定小数点の Normal 合成で求める。
+特色の標本、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディング、そのほかの別個の合成を要する透明グループとグラフィックス状態のソフトマスクではエラーを返す。
 
 ### ソフトプルーフ
 
@@ -172,11 +191,24 @@ Separation の `All` は全版に適用し、`None` は描かない。
 確定画素には表を使わず、プロファイルの元の格子を使う。
 PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
 
+ブラウザの `preparePaperProofCanvas` は用紙の出力 ICC を分版時に使用し、用紙の指定がなければ現在の出力条件の選択順序に従う。
+`paperColorXyzD50` を指定すると、その色を媒体白点として一度だけ適用する。
+Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` である。
+用紙色だけの変更で版の値と名前は変わらず、画面と PNG は同じ紙白を使う。
+ブラウザは白点の由来を返し、指定色による表示を近似と示す。
+使用可能な ICC が見つからなければエラーを返し、ICC があっても使用可能な白点がなく用紙色も指定されていなければ、紙白の由来を未設定として紙白補正なしで表示する（[ADR 0110](adr/0110-preview-paper-color-and-thickness.md)）。
+
+ブラウザの `resolvePaperThickness` は紙厚とその由来を返す。
+実測または製品仕様の紙厚を使い、指定がなければ坪量にかさを掛けて紙厚を µm で推定する。
+かさの入力がなければプレビュー専用の1.0 cm³/gを使う。
+連量から坪量を算出する場合は、1,000枚の質量を kg、原紙の幅と高さを mm で指定する。
+紙厚も坪量も求まらないときは厚みを未設定として返す（[ADR 0110](adr/0110-preview-paper-color-and-thickness.md)）。
+
 ### 製版コマンド
 
 `shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
-製版前に PDF/X-4 の網点辞書と転送関数の規則を検査する。
+製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 
 出力先は新しいディレクトリを指定する。
 すべてのページの TIFF を同じ親ディレクトリに作った一時ディレクトリへ書き、成功したときに一度のリネームで指定先に公開する。
@@ -195,7 +227,14 @@ PDF の SHA-256、復号した特色名のバイト列の集合、各色材の D
 版の用途は `plates.json` の指定を使い、高さ版では正の整数の `maxUm` を求める。
 加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
 
-PDF/X-4 モードでは、製版前に共通の転送関数と網点辞書の検査を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
+PDF/X-4 モードでは、製版前に `shem::rip_input::pdfx4::inspect` と同じ入力規則を検査する（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+Catalog の XMP では、PDF/X-4 宣言（`pdfx4-declaration`）、文書の識別子、日付と題名を検査する。
+XMP のストリーム形式、名前空間接頭辞、パケットの開始属性と `Trapped` の値も確認する。
+Info に対応項目があれば文字・日付を XMP の値と照合し、トレーラーのファイル ID は `trailer-id` で独立して判定する（[ADR 0103](adr/0103-check-pdf-x4-document-identification.md)）。
+対応する RDF/XML 表現は文書の `rdf:Description` の属性と直接子要素、および対応する Alt と Seq の配列である。
+未対応の表現や 1 MiB の読み取り上限に達した場合は判定不能を返す。
+版指示、発注条件と分版能力の検査は入力規格の判定とは別に扱う。
+PDF/X-4 製版では Catalog の PDF/X 出力インテントを使う。異なるプロファイルを明示した製版は RIP 未対応となる。
 許容した埋め込み網点を無視したことを、TIFF と一緒に返す。
 
 ### 分版済みデータの TIFF 出力
@@ -296,6 +335,11 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 ### 製版ジョブの検査コマンド
 
 `shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --output plates` は、基になった PDF と設定から版 TIFF を再計算し、出力ディレクトリの TIFF を読み取り専用で検査する（[ADR 0092](adr/0092-verify-rip-output.md)）。
+計画の `mode: pdfx4` では、JSON の `inputConformance` が規則 ID、位置、根拠、各判定と集約を返す。
+集約は違反を優先し、違反がない状態で適用規則が判定不能、または適用規則が評価されなければ判定不能となる。
+この集約には対応する入力規則の範囲が付き、製版可否や納品条件は `production` に記録する。
+`mode: pdf` では `inputConformance` を省く（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+
 ジョブの JSON には `dpi`、`box`、版別の `plates` と `delivery` を指定する。
 出力プロファイルは PDF/X の出力インテントから選ぶ。
 `shem::rip::Job::parse` は同じ設定を Rust API で読み取る。
@@ -369,6 +413,9 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 | `shem_free` | `ptr` | なし | `shem_alloc` の場所を解放する |
 | `shem_open` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 入力の最初の `len` バイトを PDF として読み、ページの木と内容を読む |
 | `shem_open_with_password` | `ptr`、`len`、`dpi`、`password_ptr`、`password_len` | `shem_open` と同じ | `password_ptr` の入力の最初の `password_len` バイトを UTF-8 のパスワードとして、暗号化した PDF を開く。`shem_open` は空のパスワードと同じである（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)） |
+| `shem_open_book` | `ptr`、`len`、`dpi` | 文書の番号（1 以上）、失敗なら 0 | 製本用の仕上がり範囲で開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)） |
+| `shem_book_page_geometry` | `doc`、`page` | 成功なら 1、失敗なら 0 | 製本用に開いた文書の0始まりのページの座標情報を用意する |
+| `shem_book_geometry_ptr`、`shem_book_geometry_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 最後に用意した製本用の座標情報を返す |
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
@@ -397,6 +444,26 @@ K ごとに分かれたテクスチャから、一つの区間を描くたびに
 操作を確定すると、同じ世代を Rust が元の ICC の格子で評価し、確定した RGBA を無補間で描画バッファに送る。
 描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
 PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
+
+### ブラウザの製本プレビュー
+
+[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。
+`shem_open_book` で開いたハンドルの通常描画とソフトプルーフは、ネイティブの `trim` と同じ矩形を使う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
+`shem_book_page_geometry(doc, page)` は0始まりのページ番号で座標情報を準備し、成功時に1を返す。
+`shem_book_geometry_ptr(doc)` と `shem_book_geometry_len(doc)` はその JSON を指す。
+座標情報は [ADR 0088](adr/0088-page-coordinate-map.md) の実描画行列と採用したボックス名を含む。Wasm 上では矩形と `UserUnit` の値も行列と同じ Q32.32 の十進整数文字列とする。
+
+[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。
+本文の葉数はページ数を2で割って切り上げ、本文の厚みは紙1枚の厚みと葉数の積とする。
+奇数ページの最後にはプレビュー用の白面を表示する。
+指定された背幅は表紙に適用し、本文の厚みは別に表示する。
+表紙の絵柄は原寸比で配置し、期待寸法との差を表示する。
+
+綴じ方向に従って表1・表4と見開きの左右を決める。
+開いた表示では背を軸に二面を回し、平面表示では各ページの内側に指定したノド側の帯を重ねる。
+紙白指定に対応した Wasm では、ソフトプルーフで用紙設定に従ってページを描く。
+呼び出し側はソフトプルーフの描画処理を渡して差し替えられる。
+ソフトプルーフを表示できない場合は、同じ仕上がり範囲を通常描画する。
 
 ## 読む PDF の部分集合
 
@@ -1017,12 +1084,12 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 
 - ベースライン（SOF0）、拡張の順次（SOF1、ハフマン符号、8 ビットと 12 ビット）、プログレッシブ（SOF2、8 ビットと 12 ビット）を読む。算術符号の順次（SOF9）とプログレッシブ（SOF10）も読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。算術符号は ISO/IEC 10918-1 の付録 D の QM-coder で、DAC の条件づけ（既定は DC の `L` 0 と `U` 1、AC の `Kx` 5）を読み、libjpeg の `jdarith.c` と同じ手順で係数を求める。成分の数は 1、3、4、標本化の係数は 1 から 4 とし、リスタートの間隔（DRI と RSTn）を読む。
 - ハフマン符号の可逆（SOF3）と算術符号の可逆（SOF11）を同じ範囲で読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)、[ADR 0085](adr/0085-decode-jpeg-sof11-with-a-test-encoder.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
-- 階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
+- 階層 JPEG は、8 ビット一成分の順次ハフマンの基準フレーム（SOF0 または SOF1）と差分フレーム（SOF5）を読む（[ADR 0106](adr/0106-decode-hierarchical-jpeg.md)）。DHP で完成画像の寸法と成分を決める。EXP が指定した軸を水平、垂直の順に展開する。元の画素の間は切り捨て平均とし、右端と下端は端の画素を複製する。差分フレームの DC 値は直接読み、レベルシフトを省いた IDCT の結果を 2^16 を法として前段の画素に加える。各フレームは既存の標本数上限に従う。ほかの階層方式は対応外のエラーにする。
 - SOF の高さが 0 なら、最初の走査の後の DNL の印の高さを使う（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。最初の走査を読む前に、走査のデータの中の RST でない最初の印まで進み、それが DNL でなければ `corrupt JPEG data: no DNL marker after the first scan of a frame of height 0`、DNL の高さが 0 なら `corrupt JPEG data: DNL with height 0` のエラーにする。高さは 2^16 − 1 までである。高さのある SOF の後の DNL は `corrupt JPEG data: DNL marker in a frame with a height` のエラーにする。
 - 逆 DCT は、libjpeg の `jidctint.c` の整数の式（`CONST_BITS` 13、`PASS1_BITS` は 8 ビットで 2、12 ビットで 1）と同じ計算で、標本を 0 から `2^精度 − 1` に切り詰める。色差の補間は、標本化が 2×1 と 2×2 の成分では `jdsample.c` の fancy upsampling と同じ式、ほかの比は標本の繰り返しとする。
 - 色の変換は、APP14（Adobe）の `transform` が 1 なら YCbCr、2 なら YCCK、0 なら変換なしとする。APP14 がなければ、成分 3 は YCbCr、1 と 4 は変換なしとする。`transform` が 2 を超えれば、成分の数によらず `unsupported JPEG APP14 transform <t>` のエラーにする。成分 1 では、`transform` が 0、1、2 のどれでも変換をしない（[ADR 0031](adr/0031-corrections-to-image-range-and-app14.md)）。YCbCr から RGB への変換は、`jdcolor.c` の整数の表（`SCALEBITS` 16）と同じ式とする。YCCK は、YCbCr を RGB にした値を `2^精度 − 1` から引いて CMY とし、K はそのままとする。
 - 12 ビットの標本は、色の変換の後に `div_round(v × 255, 4095)` で 8 ビットにする。可逆の標本は上の式で 8 ビットにする。
-- 画像の辞書の `Width`、`Height`、`BitsPerComponent` が SOF と合わなければ `<キー> <辞書の値> of the image does not match the JPEG frame (<SOF の値>)`、色空間の成分の数が SOF と合わなければ `the color space of the image has <n> components but the JPEG frame <m>` のエラーにする。
+- 画像の辞書の `Width`、`Height`、`BitsPerComponent` が復号した JPEG の寸法と精度に合わなければ `<キー> <辞書の値> of the image does not match the JPEG frame (<SOF の値>)`、色空間の成分の数が SOF と合わなければ `the color space of the image has <n> components but the JPEG frame <m>` のエラーにする。
 - 壊れた JPEG（途中で切れたもの、表のない符号など）は `corrupt JPEG data: <内容>` のエラーにする。Adobe の反転した CMYK の JPEG は、`Decode [1 0 1 0 1 0 1 0]` で反転してから CMYK の変換に入れる。
 
 ### JPEG 2000
@@ -1140,7 +1207,7 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 
 ### 範囲の外
 
-- グループの `CS` による合成の色空間の切り替え（CMYK での合成）、分版を前提にしたオーバープリントと透明の組み合わせ、不透明度を持つ出力は扱わない。
+- RGB 描画では、グループの `CS` による合成の色空間の切り替えと、不透明度を持つ出力を扱わない。分版経路の隔離 CMYK Form は [ADR 0105](adr/0105-composite-isolated-cmyk-rip-groups.md) の範囲で合成し、オーバープリントと隔離グループの組み合わせは RIP 未対応とする。
 
 ## オプショナルコンテンツ
 
@@ -1345,6 +1412,10 @@ ADR の検査には adr-guard の v0.14.0 を使う（[ADR 0017](adr/0017-update
 予算一覧の変更は、ほかの変更の有無にかかわらず検査する。
 ビルドまたはテストの入力が変わった場合は、従来の環境で製品を検査する。
 PNG と Wasm の検査は、同じ CI がビルドした Linux x86-64 のネイティブバイナリを共用する。
+
+`rust (macos-15)` は、通常の `cargo test --locked` のステップだけに `CARGO_PROFILE_TEST_DEBUG=0` を渡す。
+テスト用ビルドには最適化レベル 1 を使い、デバッグアサーションと整数オーバーフローチェックを有効にする。
+macOS のネイティブ Rust キャッシュには、保存と復元の両方で `native-debug-test-debug0` の区分を使う（[ADR 0100](adr/0100-reduce-macos-ci-test-build-time.md)）。
 
 プルリクエストの CI は、開始待ちを含め、ワークフローの作成から最後の必須チェックの完了までを測る。
 取り消された試行を除き、作成時刻が 2026-12-06T02:54:33Z（実装を main に入れたマージの時刻）以降の初回試行を、作成時刻が新しい順に 20 件取る。
