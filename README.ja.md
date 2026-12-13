@@ -133,6 +133,18 @@ Rust ライブラリの `Session::render_geometry_v1` は、ページ画像と�
 
 Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
 
+### テキストの抽出
+
+現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
+`--pages` は 1 始まりの閉区間を選び、`--literal` は指定した文字列を含む行を出す。
+`--format json` は文字列の位置と復号の診断を出す。
+出力は内容ストリームに従うため、人が読む順と異なることがある。
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### システムフォント
 
 CLI は、同梱の代替で描けないものを、機械に入っているフォント（システムフォント）で描く。埋め込まない `Symbol`、`ZapfDingbats` とそのほかの記号のフォント、Tamil や Thai などの同梱のフォントに無い文字である。

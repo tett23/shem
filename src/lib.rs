@@ -30,6 +30,7 @@ pub mod png;
 pub mod raster;
 pub mod render;
 pub mod rip;
+pub mod text;
 pub mod transparency;
 pub mod wasm;
 

@@ -132,6 +132,17 @@ The result includes the initial transformation matrix and lets you map image pos
 
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
+### Extract text
+
+In builds from the current source, `shem text` extracts the PDF's text locally.
+Use `--pages` for a 1-based inclusive range, `--literal` to find lines containing a string, or `--format json` for run positions and decoding diagnostics.
+Text follows the order of the content stream, which can differ from reading order.
+
+```sh
+shem text book.pdf --pages 2-4 --literal 図版
+shem text book.pdf --format json
+```
+
 ### System fonts
 
 The CLI draws what the bundled substitutes cannot draw with the fonts installed on the machine (system fonts): `Symbol`, `ZapfDingbats` and other symbolic fonts that are not embedded, and characters that no bundled font has, such as Tamil and Thai.
