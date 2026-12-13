@@ -1,6 +1,6 @@
 # ADR 0087: 版別の連続階調から網点と加工用 TIFF を作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

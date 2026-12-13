@@ -1,6 +1,6 @@
 # ADR 0093: オフセット印刷の推奨値と発注先の受け入れ条件を分けて検査する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

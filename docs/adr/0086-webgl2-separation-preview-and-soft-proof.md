@@ -1,6 +1,6 @@
 # ADR 0086: WebGL2 の分版プレビューとソフトプルーフ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

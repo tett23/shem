@@ -1,6 +1,6 @@
 # ADR 0090: RIP の分版を GPU で表示し加工面を立体で検査する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

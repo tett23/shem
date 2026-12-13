@@ -1,6 +1,6 @@
 # ADR 0089: PDF の文字列をローカルで抽出する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

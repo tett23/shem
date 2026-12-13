@@ -1,6 +1,6 @@
 # ADR 0094: 入稿案件と実機の検査記録を照合する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

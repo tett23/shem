@@ -1,6 +1,6 @@
 # ADR 0092: RIP の入力、分版、網点、TIFF と実機の検査を分ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
