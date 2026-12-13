@@ -139,6 +139,7 @@ CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力�
 ソフトプルーフに使う場合は、`Session::render_proof_page` で分版結果を保持し、複数の設定で使い回す。
 `image` で表示する版、紙白と黒インキのシミュレーション、および表示色空間を選ぶ。返り値の `ProofImage::png()` で sRGB または Display P3 の PNG を書き出す。
 
+Rust ライブラリの `rip_preview::PreviewSource` は、分版済みの画素から総インキ量の警告とタイルごとの高さメッシュを作る。
 Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
 
 Rust ライブラリの `shem::offset` は、総インキ量、周期網点の線数と、測色条件が一致した記録を、指定されたオフセット印刷条件と照合する。
@@ -177,6 +178,14 @@ shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --o
 
 JSON 報告には入力のハッシュと検査ごとの判定を記す。
 不一致、未対応、未確認の検査があれば終了コードは 1 になる。
+
+### 製版 TIFF の出力
+
+```sh
+shem rip book.pdf --plates plates.json --job job.json --output plates
+```
+
+PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。
 
 ### システムフォント
 
@@ -234,6 +243,11 @@ shem.shem_close(doc);
 エラーの文は、`shem render` が書く文と同じである。
 画像は、その文書の次の `shem_render` か `shem_close` まで有効である。
 パニックはトラップ（`WebAssembly.RuntimeError`）になる。そのときは新しいインスタンスを読み込む。
+
+[高さ面アダプター](wasm/relief.ts) は、準備済みの分版に高さ版が指定されたときに、別の Canvas に立体を描く。
+`readProofRelief` は高さ版と、指定があればニス版を写す。`prepareReliefCanvas` ではドラッグで回転、ホイールで拡大し、正面と斜視を切り替えられる。
+状態の通知から高さの強調倍率と WebGL2 の利用可否を表示できる。
+
 
 ## 開発
 

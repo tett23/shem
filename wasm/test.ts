@@ -8,6 +8,7 @@
 // way, each in a directory of its name (docs/adr/0058); the test of
 // docs/adr/0055 A2 fails without it.
 
+import "./relief_test.ts";
 import { proofPdf, proofProfile } from "./proof-fixture.ts";
 import type { ProofExports } from "./proof.ts";
 

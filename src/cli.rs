@@ -11,9 +11,12 @@ use crate::pdf::{Document, PageBox};
 use crate::png::{encode_png, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
+mod rip;
+
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
-       shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]";
+       shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
+       shem rip INPUT.pdf --plates FILE --job FILE --output DIR";
 
 const HELP: &str =
     "shem: renders the pages of a PDF to PNG or PPM images, with the same bytes on every machine.
@@ -24,6 +27,7 @@ usage:
               [--password <password>] <input.pdf> <output directory>
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
+  shem rip INPUT.pdf --plates FILE --job FILE --output DIR
   shem --version
   shem --help
 
@@ -556,6 +560,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             },
         },
         Some("text") => crate::text::run(&args[1..], out, err),
+        Some("rip") => rip::run(&args[1..], out, err),
         Some("rip-check") => crate::rip_input::check::run(&args[1..], out, err),
         Some("diff") => match parse_diff(&args[1..]) {
             Err(message) => usage(err, &message),

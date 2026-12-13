@@ -138,6 +138,7 @@ Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Ma
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
+The Rust library provides `rip_preview::PreviewSource` for preparing total-ink warnings and a tiled relief mesh from existing separations.
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
 The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
@@ -171,6 +172,14 @@ shem rip-check book.pdf --plates plates.json --job job.json --plan plan.json --o
 ```
 
 The JSON report records the input digests and each check's status. Exit status 1 includes mismatches, unsupported checks, and unverified checks.
+
+### Produce plate TIFFs
+
+```sh
+shem rip book.pdf --plates plates.json --job job.json --output plates
+```
+
+The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory.
 
 ### System fonts
 
@@ -228,6 +237,11 @@ Here `message` reads `shem_error_len()` bytes at `shem_error_ptr()`.
 The messages of errors are those that `shem render` prints.
 The image stays valid until the next `shem_render` or `shem_close` of the document.
 A panic would be a trap (`WebAssembly.RuntimeError`); then load a new instance.
+
+Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an explicit height plate from the prepared proof.
+`readProofRelief` copies the height plate and the optional varnish plate. `prepareReliefCanvas` supports drag rotation, wheel zoom, and front or oblique views.
+The status callback reports the height multiplier and WebGL2 availability.
+
 
 ## Development
 
