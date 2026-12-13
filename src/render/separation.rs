@@ -1,6 +1,7 @@
 //! Planar output from the page interpreter (docs/adr/0086).
 
 use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate};
+use crate::clip::Clip;
 use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile, Tint};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
@@ -38,6 +39,36 @@ const PROCESS_LABELS: [u8; 4] = *b"CMYK";
 // All planes together are limited, including the backing plane used for All
 // before the first paint of a spot colorant.
 const MAX_SAMPLES: usize = 1 << 27;
+
+#[derive(Clone, Copy, Default)]
+struct ProcessPixel {
+    ink: [u16; 4],
+    alpha: u16,
+}
+
+/// A bounded isolated CMYK surface with straight ink amounts and shared alpha.
+struct ProcessLayer {
+    x0: usize,
+    y0: usize,
+    width: usize,
+    height: usize,
+    pixels: Vec<ProcessPixel>,
+}
+
+impl ProcessLayer {
+    fn compose_at(&mut self, x: usize, y: usize, ink: [u16; 4], opacity: u16) {
+        if opacity == 0
+            || x < self.x0
+            || y < self.y0
+            || x - self.x0 >= self.width
+            || y - self.y0 >= self.height
+        {
+            return;
+        }
+        let pixel = &mut self.pixels[(y - self.y0) * self.width + x - self.x0];
+        (pixel.ink, pixel.alpha) = alpha::composite_normal(pixel.ink, pixel.alpha, ink, opacity);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) enum Ink {
@@ -85,6 +116,8 @@ pub(super) struct Separation {
     profile: ProofProfile,
     production: Option<BTreeMap<Vec<u8>, Arc<Tint>>>,
     reject_all: bool,
+    process_layers: Vec<ProcessLayer>,
+    used_process_group: bool,
     pub(super) stroke: bool,
 }
 
@@ -109,6 +142,8 @@ impl Separation {
             profile,
             production: None,
             reject_all: false,
+            process_layers: Vec::new(),
+            used_process_group: false,
             stroke: false,
         })
     }
@@ -131,6 +166,68 @@ impl Separation {
         self.production = Some(policy.spots.clone());
         self.reject_all = policy.has_finishes;
         Ok(())
+    }
+
+    pub(super) fn in_process_group(&self) -> bool {
+        !self.process_layers.is_empty()
+    }
+
+    pub(super) fn begin_process_group(
+        &mut self,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) -> Result<()> {
+        if self.planes.len() != 4 || self.reject_all {
+            return Err(unsupported(
+                "an isolated CMYK group with non-process plates",
+            ));
+        }
+        let (width, height) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let count = width.checked_mul(height).ok_or_else(too_large)?;
+        let active_pixels: usize = self
+            .process_layers
+            .iter()
+            .map(|layer| layer.pixels.len())
+            .sum();
+        if self.future_spots.len() + active_pixels + count > MAX_SAMPLES / 5 {
+            return Err(too_large());
+        }
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(count).map_err(|_| too_large())?;
+        pixels.resize(count, ProcessPixel::default());
+        self.process_layers.push(ProcessLayer {
+            x0,
+            y0,
+            width,
+            height,
+            pixels,
+        });
+        self.used_process_group = true;
+        Ok(())
+    }
+
+    pub(super) fn end_process_group(&mut self, opacity: Option<u16>) {
+        let layer = self.process_layers.pop().expect("the isolated CMYK layer");
+        let Some(opacity) = opacity else { return };
+        for (i, pixel) in layer.pixels.into_iter().enumerate() {
+            let source_alpha = alpha::mul(pixel.alpha, opacity);
+            if source_alpha == 0 {
+                continue;
+            }
+            let (x, y) = (layer.x0 + i % layer.width, layer.y0 + i / layer.width);
+            if let Some(parent) = self.process_layers.last_mut() {
+                parent.compose_at(x, y, pixel.ink, source_alpha);
+            } else {
+                let index = y * self.width + x;
+                for (plane, ink) in self.planes.values_mut().zip(pixel.ink) {
+                    blend(
+                        &mut plane[index],
+                        ink,
+                        i128::from(source_alpha),
+                        i128::from(alpha::ONE),
+                    );
+                }
+            }
+        }
     }
 
     pub(super) fn finish(self) -> ProofPage {
@@ -161,6 +258,11 @@ impl Separation {
             values, alternates, ..
         } = ink
         {
+            if self.used_process_group && !alternates.is_empty() {
+                return Err(unsupported(
+                    "an isolated CMYK group with non-process plates",
+                ));
+            }
             for (name, alternate) in alternates {
                 if let Some(production) = &self.production {
                     let declared = production.get(name).ok_or_else(|| {
@@ -299,6 +401,11 @@ pub(super) fn check_page_group(doc: &Document, page: &Dict) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn catalog_output_profile(doc: &Document) -> Result<Vec<u8>> {
+    selected_profile(&doc.catalog()?, doc)?
+        .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))
+}
+
 pub(super) fn profile(
     doc: &Document,
     page: &Dict,
@@ -309,8 +416,7 @@ pub(super) fn profile(
     }
     let chosen = match selected_profile(page, doc)? {
         Some(profile) => profile,
-        None => selected_profile(&doc.catalog()?, doc)?
-            .ok_or_else(|| Error::new("no PDF/X output intent for page separations"))?,
+        None => catalog_output_profile(doc)?,
     };
     ProofProfile::parse(&chosen)
 }
@@ -466,6 +572,14 @@ impl Renderer<'_> {
         if crate::raster::signed_area(&corners) == 0 {
             return Ok(());
         }
+        if self
+            .separation
+            .as_ref()
+            .is_some_and(Separation::in_process_group)
+            && stream.dict.contains_key(b"SMask".as_slice())
+        {
+            return Err(unsupported("an image soft mask in an isolated CMYK group"));
+        }
         let source = self
             .doc
             .get(&stream.dict, "ColorSpace")?
@@ -485,6 +599,27 @@ impl Renderer<'_> {
             let clip = renderer.state.clip.map(|i| renderer.clips.get(i));
             let output = renderer.separation.as_mut().expect("the planar target");
             let (width, height) = (output.width, output.height);
+            if let Some(layer) = output.process_layers.last_mut() {
+                visit_coverage(
+                    &quad,
+                    FillRule::NonZero,
+                    width,
+                    height,
+                    &mut renderer.scratch,
+                    |x, y, coverage| {
+                        let (ink, mask) = image.sample(&mapping, x, y);
+                        let shape = i128::from(coverage)
+                            * i128::from(clip_sample(clip, x, y))
+                            * i128::from(mask);
+                        let a = div_round(
+                            shape * i128::from(renderer.state.fill_alpha),
+                            255 * 255 * 255,
+                        ) as u16;
+                        layer.compose_at(x, y, ink, a);
+                    },
+                );
+                return Ok(());
+            }
             // An image selects all four process components, even under OPM 1.
             let ink = Ink::process([0; 4], false);
             let mut targets = output.targets(&ink, renderer.state.overprint.fill, false);
@@ -536,6 +671,32 @@ impl Renderer<'_> {
         };
         let width = output.width;
         let height = output.height;
+        if let Some(layer) = output.process_layers.last_mut() {
+            let color = match ink {
+                Ink::All(value) => [*value; 4],
+                Ink::Channels { values, .. } => std::array::from_fn(|i| {
+                    values
+                        .iter()
+                        .find_map(|(plate, value)| {
+                            (*plate == Plate::Process(i as u8)).then_some(*value)
+                        })
+                        .unwrap_or(0)
+                }),
+            };
+            visit_coverage(
+                path,
+                rule,
+                width,
+                height,
+                &mut self.scratch,
+                |x, y, coverage| {
+                    let shape = i128::from(coverage) * i128::from(clip_sample(clip, x, y));
+                    let a = div_round(shape * i128::from(opacity), 255 * 255) as u16;
+                    layer.compose_at(x, y, color, a);
+                },
+            );
+            return Ok(());
+        }
         let forbidden_all = output.reject_all && matches!(ink, Ink::All(_));
         let mut covered_all = false;
         let mut targets = output.targets(ink, op, self.state.overprint.nonzero);
@@ -565,6 +726,10 @@ impl Renderer<'_> {
         }
         Ok(())
     }
+}
+
+fn clip_sample(clip: Option<&Clip>, x: usize, y: usize) -> u8 {
+    clip.map_or(255, |clip| clip.span(y, x, x + 1).map_or(0, |(_, a)| a[0]))
 }
 
 fn blend(sample: &mut u16, target: u16, a: i128, total: i128) {

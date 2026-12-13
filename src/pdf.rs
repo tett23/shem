@@ -703,6 +703,23 @@ impl Document {
         jobs: std::num::NonZeroUsize,
         page_box: PageBox,
     ) -> Result<Vec<Page>> {
+        self.pages_with_box_mapped(jobs, page_box, |page, _| page)
+    }
+
+    pub(crate) fn pages_with_box_sources(
+        &self,
+        jobs: std::num::NonZeroUsize,
+        page_box: PageBox,
+    ) -> Result<Vec<(Page, PageBox)>> {
+        self.pages_with_box_mapped(jobs, page_box, |page, source| (page, source))
+    }
+
+    fn pages_with_box_mapped<T: Send>(
+        &self,
+        jobs: std::num::NonZeroUsize,
+        page_box: PageBox,
+        value: impl Fn(Page, PageBox) -> T + Sync,
+    ) -> Result<Vec<T>> {
         let catalog = self.catalog()?;
         let root = catalog
             .get(b"Pages".as_slice())
@@ -715,14 +732,13 @@ impl Document {
             &mut BTreeSet::new(),
             &mut leaves,
         )?;
-        let pages: Vec<std::sync::Mutex<Option<Page>>> =
-            leaves.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        let pages: Vec<_> = leaves.iter().map(|_| std::sync::Mutex::new(None)).collect();
         crate::parallel::run(leaves.len(), jobs, |index| {
             let (object, dict, inherited) = &leaves[index];
-            let page = self
+            let (page, source) = self
                 .page(index, *object, dict, inherited, page_box)
                 .map_err(|e| e.at_page(index + 1))?;
-            *pages[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(page);
+            *pages[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(value(page, source));
             Ok(())
         })
         .map_err(|(_, e)| e)?;
@@ -783,7 +799,7 @@ impl Document {
         dict: &Dict,
         inherited: &Inherited,
         page_box: PageBox,
-    ) -> Result<Page> {
+    ) -> Result<(Page, PageBox)> {
         let rotate = match self.inherited_value(&inherited.rotate)? {
             None => 0,
             Some(Object::Int(angle)) if angle % 90 == 0 => angle.rem_euclid(360) as u16,
@@ -802,7 +818,8 @@ impl Document {
             .inherited_value(&inherited.media_box)?
             .ok_or_else(|| Error::new("page without a MediaBox"))
             .and_then(|o| self.rectangle(&o))?;
-        let rendering_box = self.rendering_box(dict, inherited, page_box, media_box)?;
+        let (rendering_box, box_source) =
+            self.rendering_box(dict, inherited, page_box, media_box)?;
         let resources = match inherited
             .resources
             .as_ref()
@@ -819,17 +836,20 @@ impl Document {
             }
         };
         let contents = self.contents(dict)?;
-        Ok(Page {
-            index,
-            object,
-            media_box,
-            rendering_box,
-            rotate,
-            user_unit,
-            resources,
-            annotations: self.annotations(dict),
-            contents,
-        })
+        Ok((
+            Page {
+                index,
+                object,
+                media_box,
+                rendering_box,
+                rotate,
+                user_unit,
+                resources,
+                annotations: self.annotations(dict),
+                contents,
+            },
+            box_source,
+        ))
     }
 
     /// The annotations of a page to draw, in `Annots` order. An `Annots`
@@ -898,20 +918,22 @@ impl Document {
         inherited: &Inherited,
         selected: PageBox,
         media: [Fixed; 4],
-    ) -> Result<[Fixed; 4]> {
+    ) -> Result<([Fixed; 4], PageBox)> {
         let local = match selected {
             PageBox::Bleed => self.get(dict, "BleedBox")?,
             PageBox::Trim => self.get(dict, "TrimBox")?,
             PageBox::Art => self.get(dict, "ArtBox")?,
             PageBox::Media | PageBox::Crop => None,
         };
-        let value = match local {
-            None if selected != PageBox::Media => self.inherited_value(&inherited.crop_box)?,
-            value => value,
-        };
-        let bounds = match value {
-            Some(value) => self.rectangle(&value)?,
-            None => media,
+        let (bounds, source) = match local {
+            Some(value) => (self.rectangle(&value)?, selected),
+            None if selected != PageBox::Media => {
+                match self.inherited_value(&inherited.crop_box)? {
+                    Some(value) => (self.rectangle(&value)?, PageBox::Crop),
+                    None => (media, PageBox::Media),
+                }
+            }
+            None => (media, PageBox::Media),
         };
         let intersection = [
             bounds[0].max(media[0]),
@@ -924,7 +946,7 @@ impl Document {
                 "page box has an empty intersection with MediaBox",
             ));
         }
-        Ok(intersection)
+        Ok((intersection, source))
     }
 
     /// A rectangle `[llx lly urx ury]`, normalized (7.9.5).
