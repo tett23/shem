@@ -140,6 +140,8 @@ Its `image` method applies the plate mask, simulated paper and black ink, and th
 
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
+The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
+
 ### Extract text
 
 In builds from the current source, `shem text` extracts the PDF's text locally.
@@ -157,6 +159,10 @@ The `shem::rip_input` Rust module runs the existing renderer on a PDF and report
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
 
 For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+
+The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
+
+The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
 
 ### System fonts
 
