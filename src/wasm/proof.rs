@@ -2,6 +2,7 @@
 
 use super::Module;
 use crate::color::{DisplaySpace, Simulation};
+use crate::fixed::Fixed;
 use crate::render::{PageGeometry, ProofImage, ProofPage, Session};
 use std::fmt::Write;
 
@@ -99,6 +100,34 @@ impl Module {
         Some(&self.docs.get(&doc)?.proof.as_ref()?.manifest)
     }
 
+    pub fn proof_has_media_white(&self, doc: u32) -> bool {
+        self.docs
+            .get(&doc)
+            .and_then(|opened| opened.proof.as_ref())
+            .is_some_and(|prepared| prepared.page.has_media_white())
+    }
+
+    /// The three normalized XYZ components are little-endian signed Q32.32 words.
+    pub fn proof_render_paper_xyz(
+        &mut self,
+        doc: u32,
+        visible_ptr: usize,
+        len: usize,
+        flags: u32,
+        space: u32,
+        xyz_ptr: usize,
+    ) -> u32 {
+        let bytes = match self.bytes(xyz_ptr, 24) {
+            Ok(bytes) => bytes,
+            Err(message) => return self.fail(message),
+        };
+        let mut xyz = [Fixed::ZERO; 3];
+        for (point, bytes) in xyz.iter_mut().zip(bytes.chunks_exact(8)) {
+            *point = Fixed::from_raw(i64::from_le_bytes(bytes.try_into().expect("one word")));
+        }
+        self.proof_render_calibrated(doc, visible_ptr, len, flags, space, Some(xyz))
+    }
+
     /// Composes on the CPU. The flags are paper (1) and black (2). The
     /// returned generation pins the corresponding RGBA or PNG until next render.
     pub fn proof_render(
@@ -108,6 +137,18 @@ impl Module {
         len: usize,
         flags: u32,
         space: u32,
+    ) -> u32 {
+        self.proof_render_calibrated(doc, visible_ptr, len, flags, space, None)
+    }
+
+    fn proof_render_calibrated(
+        &mut self,
+        doc: u32,
+        visible_ptr: usize,
+        len: usize,
+        flags: u32,
+        space: u32,
+        paper: Option<[Fixed; 3]>,
     ) -> u32 {
         let visible = match self.bytes(visible_ptr, len) {
             Ok(bytes) if bytes.iter().all(|&byte| byte <= 1) => {
@@ -137,7 +178,11 @@ impl Module {
         let Some(generation) = opened.generation.checked_add(1) else {
             return self.fail("soft-proof generation limit reached");
         };
-        match proof.page.image(&visible, simulation, space) {
+        let image = match paper {
+            Some(paper) => proof.page.image_with_paper_white(&visible, paper, space),
+            None => proof.page.image(&visible, simulation, space),
+        };
+        match image {
             Ok(image) => {
                 opened.generation = generation;
                 proof.frame = Some(Frame {

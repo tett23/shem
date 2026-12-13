@@ -341,6 +341,32 @@ mod exports {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_has_media_white(doc: u32) -> u32 {
+        with(|m| u32::from(m.proof_has_media_white(doc)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn shem_proof_render_paper_xyz(
+        doc: u32,
+        ptr: u32,
+        len: u32,
+        flags: u32,
+        space: u32,
+        xyz_ptr: u32,
+    ) -> u32 {
+        with(|m| {
+            m.proof_render_paper_xyz(
+                doc,
+                ptr as usize,
+                len as usize,
+                flags,
+                space,
+                xyz_ptr as usize,
+            )
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn shem_proof_bytes_ptr(doc: u32, generation: u32, png: u32) -> u32 {
         with(|m| {
             m.proof_bytes(doc, generation, png != 0)
