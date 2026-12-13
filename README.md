@@ -161,7 +161,7 @@ shem text book.pdf --format json
 ### Inspect RIP inputs
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
-The module checks supported PDF/X-4 input rules, including output intents, colorants, graphics state, and halftones.
+The module checks supported PDF/X-4 input rules, including the PDF/X-4 declaration and document metadata, output intents, colorants, graphics state, and halftones.
 
 For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
 

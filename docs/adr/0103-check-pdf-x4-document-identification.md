@@ -1,6 +1,6 @@
 # ADR 0103: PDF/X-4 の宣言と文書識別情報を入力検査する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
