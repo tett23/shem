@@ -133,6 +133,45 @@ Rust API の `shem::text::extract` は CLI と同じ抽出器を使う。
 描画矩形を写した範囲の外では、画像内の切り上げによる余白を含めて `None` を返す。
 行列が特異か、座標の計算で桁があふれる場合はエラーを返す。
 
+### 版別の連続階調
+
+`Session::render_separations(page, profile)` は、16 ビットの版別画素と `PageGeometry` を返す（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)、[ADR 0088](adr/0088-page-coordinate-map.md)）。
+版は C、M、Y、K の順に並び、その後に特色を PDF 名のエスケープを復号したバイト列の順に並べる。
+画素は左上から行順に並び、値 0 は無着色、65535 はインキ量 100% を表す。
+
+印刷条件は、呼び出し側が渡す CMYK の ICC 出力プロファイル、ページの PDF/X の出力インテント、文書の PDF/X の出力インテントの順に探す。
+選んだ階層に複数の PDF/X の出力インテントがあるか、使える出力プロファイルを読めなければエラーを返す。
+プロファイルには ICC v2 または v4 の `A2B1` と `B2A1` を求める。入力色の ICCBased にも読めるプロファイルを求める。
+分版経路の色変換では、格子の頂点を単体補間し、通常の RGB 描画では従来の補間を使う。
+分版経路の ICC 曲線のべきは、指数を既約な有理数にして Q32.32 の最近接偶数に丸める。
+整数の累乗の上下界と、等号のときの奇数因子を使って丸め先を確かめる。128 ビットの仮数で上下界を分けられないときは変換エラーを返す。
+
+分版経路はパスと文字の輪郭の塗りと線、ステンシルマスク、プロセス色の標本画像を扱う。
+線には `OP`、塗りには `op` を使い、`op` のない辞書が `OP` を指定した場合、その値を両方に使う。
+ノックアウトでは指定外の版を抜き、オーバープリントでは指定外の版を残す。
+現在色を DeviceCMYK で指定してオーバープリントするときは、`OPM` が 1 なら値が 0 の成分の版も残す。
+Separation の `All` は全版に適用し、`None` は描かない。
+標本画像では、`OPM` が 1 でも値が 0 のプロセス版を塗り替える。CMYK の標本は色変換を経由せず、各版で補間する。
+画像のマスクとクリップは、標本を版に重ねるときの不透明度に反映する。
+
+分離とノックアウトを行わず、外側で不透明な Normal 合成をする CMYK の透明グループは、内部の内容を現在の版へ直接描く。
+特色の標本、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディング、別個の合成を要する透明グループとグラフィックス状態のソフトマスクではエラーを返す。
+
+### ソフトプルーフ
+
+`Session::render_proof_page` は印刷条件と分版を保持した `ProofPage` を返す。`ProofPage::image` は版ごとの表示設定、紙白と黒インキの設定、表示色空間を受け取り、表示条件に合わせた不透明な RGBA を返す。
+版の表示を切り替えたときは、分版済みの画素を保持したまま、非表示の版を濃度 0 として合成する。
+特色を表示する場合は、PDF の代替色で濃度ごとの見え方を近似する（[ADR 0086](adr/0086-webgl2-separation-preview-and-soft-proof.md)）。
+
+プロセス版は出力プロファイルの `A2B1` を通して評価し、インキ量がすべて 0 なら PCS の D50 を使う。
+特色の濃度から求めた XYZ を濃度 0 の XYZ で成分ごとに割り、0 から 1 に収めてプロセス版の XYZ に掛ける。
+紙白のシミュレーションを選べば、出力プロファイルの媒体白点を反映して黒点を保つ。
+黒インキだけを選べば媒体相対の白点と推定した黒点を保ち、両方とも選ばなければ D50 を保ちながら推定した黒点をゼロへ写す。
+
+`ProofPage::lookup_table` はプレビュー用の版 1 の変換表を返す。CMYK から XYZ への表は 17 点ずつで K が最内周、XYZ から CMYK への表は 33 点ずつで Z が最内周とする。
+確定画素には表を使わず、プロファイルの元の格子を使う。
+PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
+
 ### 分版済みデータの TIFF 出力
 
 `rip::TiffJob::encode_page` は、分版済みの連続階調から一ページ分の Classic TIFF を作る（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
@@ -230,6 +269,7 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 
 ## wasm のモジュール
 
+
 ブラウザ（Web Worker）と Deno で動かすために、ライブラリを `wasm32-unknown-unknown` で `shem.wasm` にビルドする（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
 
 - import はない。`WebAssembly.instantiate(module, {})` で読み込める。エクスポートは下の関数と `memory` だけである。ビルドには `rust-toolchain.toml` の版の stable の Rust を使う（古い nightly のリンカーは、ほかに二つのグローバルをエクスポートする）。
@@ -244,6 +284,14 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 | `shem_page_count` | `doc` | ページの数、文書がなければ 0 | |
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
+| `shem_proof_approx_prepare` | `doc` | 成功なら 1、失敗なら 0 | 分版済みページからプレビュー用の色変換と補正値を用意する |
+| `shem_proof_approx_ptr`、`shem_proof_approx_len` | `doc` | プレビュー用の表のポインタとバイト長 | リトルエンディアンの Q32.32。黒点、媒体白点、D50、表示行列二つと順方向 LUT に続けて、16 ビットの逆方向 LUT、Q32.32 の特色ごとの 257 点の減衰係数を行順に置く |
+| `shem_proof_plane_ptr` | `doc`、`plane` | 16 ビット標本のポインタ、無ければ 0 | 版の番号は 0 始まり |
+| `shem_proof_prepare` | `doc`、`page`、`profile_ptr`、`len` | 成功なら 1、失敗なら 0 | 0 始まりのページを分版する。プロファイルを渡さないときはポインタと長さを 0 にする |
+| `shem_proof_manifest_ptr`、`shem_proof_manifest_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 幅と高さ、ページ、dpi、PDF と ICC の SHA-256 と、版名のバイト列の小文字十六進表記 |
+| `shem_proof_render` | `doc`、`ptr`、`len`、`flags`、`space` | 確定画像の世代、失敗なら 0 | 表示する版は入力の 0 か 1 のバイト、設定のビットは紙白が 1、黒インキが 2。色空間は sRGB が 0、Display P3 が 1 |
+| `shem_proof_encode` | `doc`、`generation` | 成功なら 1、失敗なら 0 | 現在の世代を PNG にする |
+| `shem_proof_bytes_ptr`、`shem_proof_bytes_len` | `doc`、`generation`、`png` | 画像のポインタとバイト長 | `png` が 0 なら RGBA、1 なら PNG。画像が無ければ 0 |
 | `shem_close` | `doc` | なし | 文書と画像を解放する |
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの文の先頭のポインタと、バイト数 | UTF-8 |
 
@@ -255,7 +303,15 @@ DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極�
 - パニックはトラップ（`WebAssembly.RuntimeError`）になり、エラーとしては返せない。トラップしたインスタンスは捨てて、読み込みなおす。壊れた PDF 5,000 個でパニックしないことを、ネイティブのテストで確かめる。
 - 描く画素は、ネイティブの shem と同じである。CI の `wasm` のジョブは、Deno で `shem.wasm` を読み込み、kanikosen を 144 DPI で描いた 129 ページ（どれも 726 × 1032）の RGB が、ネイティブの PPM の画素とバイト単位で一致することを確かめる。
 
+[Canvas アダプター](../wasm/proof.ts) は、操作中は WebGL2 の整数テクスチャから版別の画素と順方向 LUT を読み、シェーダーで概算する。
+K ごとに分かれたテクスチャから、一つの区間を描くたびに隣接する二つの K の格子を参照する。
+逆方向 LUT は4 成分の 16 ビット整数の 3D テクスチャに置き、テクスチャの横、縦、奥行きが PCS の Z、Y、X に対応する。
+操作を確定すると、同じ世代を Rust が元の ICC の格子で評価し、確定した RGBA を無補間で描画バッファに送る。
+描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
+PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
+
 ## 読む PDF の部分集合
+
 
 v0.1 は、今の Golem の Writer が書く PDF の部分集合を読む（[ADR 0002](adr/0002-pdf-subset-and-out-of-scope-input.md)）。
 既定では範囲の外の入力と壊れた入力をエラーにする。互換セクション内の未知の演算子と、注釈を描くために読み込む `Annots` の項目には、後述の規則に従って読み飛ばすものがある。
@@ -867,8 +923,8 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 `DCTDecode` の標本は、自前の JPEG の復号器で読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
 - ベースライン（SOF0）、拡張の順次（SOF1、ハフマン符号、8 ビットと 12 ビット）、プログレッシブ（SOF2、8 ビットと 12 ビット）を読む。算術符号の順次（SOF9）とプログレッシブ（SOF10）も読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。算術符号は ISO/IEC 10918-1 の付録 D の QM-coder で、DAC の条件づけ（既定は DC の `L` 0 と `U` 1、AC の `Kx` 5）を読み、libjpeg の `jdarith.c` と同じ手順で係数を求める。成分の数は 1、3、4、標本化の係数は 1 から 4 とし、リスタートの間隔（DRI と RSTn）を読む。
-- ハフマン符号の可逆（SOF3）を読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
-- 算術符号の可逆（SOF11）と、階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
+- ハフマン符号の可逆（SOF3）と算術符号の可逆（SOF11）を同じ範囲で読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)、[ADR 0085](adr/0085-decode-jpeg-sof11-with-a-test-encoder.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
+- 階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
 - SOF の高さが 0 なら、最初の走査の後の DNL の印の高さを使う（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。最初の走査を読む前に、走査のデータの中の RST でない最初の印まで進み、それが DNL でなければ `corrupt JPEG data: no DNL marker after the first scan of a frame of height 0`、DNL の高さが 0 なら `corrupt JPEG data: DNL with height 0` のエラーにする。高さは 2^16 − 1 までである。高さのある SOF の後の DNL は `corrupt JPEG data: DNL marker in a frame with a height` のエラーにする。
 - 逆 DCT は、libjpeg の `jidctint.c` の整数の式（`CONST_BITS` 13、`PASS1_BITS` は 8 ビットで 2、12 ビットで 1）と同じ計算で、標本を 0 から `2^精度 − 1` に切り詰める。色差の補間は、標本化が 2×1 と 2×2 の成分では `jdsample.c` の fancy upsampling と同じ式、ほかの比は標本の繰り返しとする。
 - 色の変換は、APP14（Adobe）の `transform` が 1 なら YCbCr、2 なら YCCK、0 なら変換なしとする。APP14 がなければ、成分 3 は YCbCr、1 と 4 は変換なしとする。`transform` が 2 を超えれば、成分の数によらず `unsupported JPEG APP14 transform <t>` のエラーにする。成分 1 では、`transform` が 0、1、2 のどれでも変換をしない（[ADR 0031](adr/0031-corrections-to-image-range-and-app14.md)）。YCbCr から RGB への変換は、`jdcolor.c` の整数の表（`SCALEBITS` 16）と同じ式とする。YCCK は、YCbCr を RGB にした値を `2^精度 − 1` から引いて CMY とし、K はそのままとする。

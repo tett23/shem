@@ -803,3 +803,5 @@ fn adr0068_a_dnl_marker_gives_the_height_of_the_frame() {
         "corrupt JPEG data: DNL with height 0"
     );
 }
+
+mod sof11_encoder;
