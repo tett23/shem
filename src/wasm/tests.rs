@@ -242,62 +242,114 @@ fn deep_nesting_fails_with_a_message() {
     });
 }
 
-#[test]
-fn broken_pdfs_fail_without_a_panic() {
-    // docs/adr/0018: in wasm a panic is a trap, so every input must give a
-    // result or an error.
-    let mut state = 0x0018_0001u64;
+const BROKEN_PDF_SEED: u64 = 0x0018_0001;
+// The RNG state at the start of each fixture in the original serial test.
+const BROKEN_PDF_GROUPS: [(&str, u64); 5] = [
+    ("sample", BROKEN_PDF_SEED),
+    ("figures", 0xaaa8_b9b9_a267_8441),
+    ("truetype", 0x7fe5_f1be_18b1_5b23),
+    ("sample-marks", 0xd67a_1d76_2226_9033),
+    ("kanikosen", 0xef2d_7ea6_71ee_7d57),
+];
+
+fn broken_pdf_input(data: &[u8], state: &mut u64, index: usize) -> Vec<u8> {
     let mut next = |n: u64| {
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
         state.wrapping_mul(0x2545_f491_4f6c_dd1d) % n.max(1)
     };
-    let mut panics = Vec::new();
-    [
-        ("sample", 1000),
-        ("figures", 1000),
-        ("truetype", 1000),
-        ("sample-marks", 1000),
-        ("kanikosen", 1000),
-    ]
-    .iter()
-    .for_each(|&(name, count)| {
-        let data = fixture(name);
-        (0..count).for_each(|k| {
-            let mut d = data.clone();
-            match k % 3 {
-                0 => d.truncate(next(d.len() as u64) as usize),
-                1 => {
-                    let i = next(d.len() as u64) as usize;
-                    d[i] ^= 1 << next(8);
-                }
-                _ => (0..1 + next(8)).for_each(|_| {
-                    let i = next(d.len() as u64) as usize;
-                    d[i] = next(256) as u8;
-                }),
-            }
-            let result = std::panic::catch_unwind(|| {
-                let mut m = Module::new();
-                let ptr = put(&mut m, &d);
-                let doc = m.open(ptr, d.len(), 18);
-                if doc == 0 {
-                    assert!(!m.error().is_empty());
-                    return;
-                }
-                let n = m.page_count(doc).min(5);
-                (0..n).for_each(|p| {
-                    if m.render(doc, p) == 0 {
-                        assert!(!m.error().is_empty());
-                    }
-                });
+    let mut bytes = data.to_vec();
+    match index % 3 {
+        0 => bytes.truncate(next(bytes.len() as u64) as usize),
+        1 => {
+            let i = next(bytes.len() as u64) as usize;
+            bytes[i] ^= 1 << next(8);
+        }
+        _ => (0..1 + next(8)).for_each(|_| {
+            let i = next(bytes.len() as u64) as usize;
+            bytes[i] = next(256) as u8;
+        }),
+    }
+    bytes
+}
+
+fn broken_pdf_inputs(data: &[u8], mut state: u64) -> impl Iterator<Item = (usize, Vec<u8>)> + '_ {
+    (0..1_000).map(move |index| (index, broken_pdf_input(data, &mut state, index)))
+}
+
+#[test]
+fn adr0109_i2_same_wasm_inputs() {
+    let mut serial = BROKEN_PDF_SEED;
+    let fixtures = ["sample", "figures", "truetype", "sample-marks", "kanikosen"];
+    fixtures
+        .into_iter()
+        .zip(BROKEN_PDF_GROUPS)
+        .for_each(|(fixture_name, (name, seed))| {
+            assert_eq!(name, fixture_name);
+            let data = fixture(fixture_name);
+            let mut inputs = broken_pdf_inputs(&data, seed);
+            (0..1_000).for_each(|index| {
+                let expected = broken_pdf_input(&data, &mut serial, index);
+                let (actual_index, actual) = inputs.next().expect("missing case");
+                assert_eq!(actual_index, index, "{name}");
+                assert!(actual == expected, "{name} case {index}");
             });
-            if result.is_err() {
-                panics.push(format!("{name} {k}"));
-            }
+            assert!(inputs.next().is_none(), "{name}: extra case");
         });
+}
+
+fn assert_broken_pdfs_fail_without_a_panic((name, seed): (&str, u64)) {
+    // docs/adr/0018: in wasm a panic is a trap, so every input must give a
+    // result or an error.
+    let data = fixture(name);
+    let mut panics = Vec::new();
+    broken_pdf_inputs(&data, seed).for_each(|(index, bytes)| {
+        let result = std::panic::catch_unwind(|| {
+            let mut m = Module::new();
+            let ptr = put(&mut m, &bytes);
+            let doc = m.open(ptr, bytes.len(), 18);
+            if doc == 0 {
+                assert!(!m.error().is_empty());
+                return;
+            }
+            let n = m.page_count(doc).min(5);
+            (0..n).for_each(|p| {
+                if m.render(doc, p) == 0 {
+                    assert!(!m.error().is_empty());
+                }
+            });
+        });
+        if result.is_err() {
+            panics.push(index);
+        }
     });
-    assert!(panics.is_empty(), "{panics:?}");
+    assert!(panics.is_empty(), "{name} cases {panics:?}");
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_sample() {
+    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[0]);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_figures() {
+    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[1]);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_truetype() {
+    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[2]);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_sample_marks() {
+    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[3]);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_kanikosen() {
+    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[4]);
 }
 
 use crate::pdfcrypt;
