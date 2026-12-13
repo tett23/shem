@@ -131,6 +131,10 @@ shem diff before after diffs
 Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
 返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
 
+Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
+
+Rust ライブラリの `shem::offset` は、総インキ量、周期網点の線数と、測色条件が一致した記録を、指定されたオフセット印刷条件と照合する。
+
 ### テキストの抽出
 
 現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
@@ -148,6 +152,9 @@ shem text book.pdf --format json
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
 オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
 PDF/X-4 の入力検査で使う転送関数と網点の辞書も調べられる。
+
+Rust の `shem::rip_input::tiff` は非圧縮の版 TIFF を読み、復号した標本を承認済みの見本と比較する。
+版はページ番号と PDF の版名を復号したバイト列で対応付ける。
 
 Rust の `shem::delivery_evidence` は、渡された実機記録と受領書を案件の検査計画や入力と照合する。
 報告には案件、証跡と必須検査の結果を記す。

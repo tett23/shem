@@ -130,6 +130,10 @@ The library of the crate (`shem::render::Session`, `shem::parallel::run`) may ch
 With the Rust library, use `Session::render_geometry_v1` to get a page image and its placement in the same call.
 The result includes the initial transformation matrix and lets you map image positions back to PDF coordinates with `PageGeometry::pixel_to_pdf`.
 
+The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
+
+The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
+
 ### Extract text
 
 In builds from the current source, `shem text` extracts the PDF's text locally.
@@ -145,6 +149,8 @@ shem text book.pdf --format json
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
 The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
+
+The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
 
 The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
 
