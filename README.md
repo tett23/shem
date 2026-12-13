@@ -139,6 +139,11 @@ Its `image` method applies the plate mask, simulated paper and black ink, and th
 
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
+### Inspect RIP inputs
+
+The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
+The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
+
 ### System fonts
 
 
