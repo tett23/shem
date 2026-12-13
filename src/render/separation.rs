@@ -1,7 +1,7 @@
 //! Planar output from the page interpreter (docs/adr/0086).
 
 use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate};
-use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile};
+use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile, Tint};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
 use crate::pdf::{Dict, Document, Object, Page};
@@ -70,6 +70,11 @@ pub(super) struct Overprint {
     pub nonzero: bool,
 }
 
+pub(super) struct RipPolicy<'a> {
+    pub(super) spots: &'a BTreeMap<Vec<u8>, Arc<Tint>>,
+    pub(super) has_finishes: bool,
+}
+
 pub(super) struct Separation {
     width: usize,
     height: usize,
@@ -77,6 +82,8 @@ pub(super) struct Separation {
     spots: BTreeMap<Vec<u8>, SpotAlternate>,
     future_spots: Vec<u16>,
     profile: ProofProfile,
+    production: Option<BTreeMap<Vec<u8>, Arc<Tint>>>,
+    reject_all: bool,
     pub(super) stroke: bool,
 }
 
@@ -99,8 +106,30 @@ impl Separation {
             future_spots: fill()?,
             spots: BTreeMap::new(),
             profile,
+            production: None,
+            reject_all: false,
             stroke: false,
         })
+    }
+
+    pub(super) fn configure_rip(&mut self, policy: RipPolicy<'_>) -> Result<()> {
+        let count = self
+            .planes
+            .len()
+            .checked_add(policy.spots.len())
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(too_large)?;
+        let samples = self.future_spots.len();
+        if samples > MAX_SAMPLES / count {
+            return Err(too_large());
+        }
+        for name in policy.spots.keys() {
+            self.planes
+                .insert(Plate::Spot(name.clone()), buffer(samples, 0)?);
+        }
+        self.production = Some(policy.spots.clone());
+        self.reject_all = policy.has_finishes;
+        Ok(())
     }
 
     pub(super) fn finish(self) -> ProofPage {
@@ -132,6 +161,21 @@ impl Separation {
         } = ink
         {
             for (name, alternate) in alternates {
+                if let Some(production) = &self.production {
+                    let declared = production.get(name).ok_or_else(|| {
+                        Error::new(format!(
+                            "undeclared production plate {}",
+                            String::from_utf8_lossy(name)
+                        ))
+                    })?;
+                    if alternate.component != 0 || !declared.same_plate_definition(&alternate.tint)
+                    {
+                        return Err(Error::new(format!(
+                            "conflicting Separation definitions for {}",
+                            String::from_utf8_lossy(name)
+                        )));
+                    }
+                }
                 self.spots
                     .entry(name.clone())
                     .or_insert_with(|| alternate.clone());
@@ -400,6 +444,8 @@ impl Renderer<'_> {
         };
         let width = output.width;
         let height = output.height;
+        let forbidden_all = output.reject_all && matches!(ink, Ink::All(_));
+        let mut covered_all = false;
         let mut targets = output.targets(ink, op, self.state.overprint.nonzero);
         visit_coverage(path, rule, width, height, &mut self.scratch, |x, y, a| {
             let clip_alpha = match clip {
@@ -410,6 +456,10 @@ impl Renderer<'_> {
                 return;
             }
             let a = i128::from(a) * i128::from(clip_alpha) * i128::from(opacity);
+            if forbidden_all && a != 0 {
+                covered_all = true;
+                return;
+            }
             let total = 255 * 255 * 65535;
             let i = y * width + x;
             for (samples, target) in &mut targets {
@@ -417,6 +467,11 @@ impl Renderer<'_> {
                 samples[i] = div_round(next, total) as u16;
             }
         });
+        if covered_all {
+            return Err(Error::new(
+                "Separation All touches the output of a job with finishing plates",
+            ));
+        }
         Ok(())
     }
 }

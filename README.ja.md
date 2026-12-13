@@ -140,6 +140,16 @@ CMYK の ICC 出力プロファイルをバイト列で渡す。PDF/X の出力�
 
 Rust ライブラリの `rip_preview::PreviewSource` は、分版済みの画素から総インキ量の警告とタイルごとの高さメッシュを作る。
 
+Rust ライブラリの `rip::TiffJob` は、分版済みの版を網点化し、非圧縮の Classic TIFF に書き出す。
+
+### RIP の入力検査
+
+Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
+オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
+PDF/X-4 の入力検査で使う転送関数と網点の辞書も調べられる。
+
+`rip::TiffJob::render_pdf` は、PDF を分版して網点や加工用の TIFF に変換し、文書全体の TIFF を返す。特色があれば、対応する Golem の `plates.json` を渡す。
+
 ### テキストの抽出
 
 現在のソースからビルドした版では、`shem text` で PDF のテキストをローカルに抽出する。
