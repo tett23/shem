@@ -258,6 +258,7 @@ A panic would be a trap (`WebAssembly.RuntimeError`); then load a new instance.
 Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an explicit height plate from the prepared proof.
 `readProofRelief` copies the height plate and the optional varnish plate. `prepareReliefCanvas` supports drag rotation, wheel zoom, and front or oblique views.
 The status callback reports the height multiplier and WebGL2 availability.
+Relief shading and varnish highlights follow the lighting equations in [ADR 0097](docs/adr/0097-share-relief-lighting-rules-with-aleph.md).
 
 
 ### Preview a bound book

@@ -67,9 +67,16 @@ void main() {
   uint flag = texelFetch(tac, clamp(p, ivec2(0), textureSize(tac, 0) - 1), 0).r;
   vec3 n = normalize(normalView);
   vec3 halfSum = light + vec3(0.0, 0.0, 1.0);
-  vec3 halfDirection = halfSum / max(length(halfSum), 0.00001);
-  float highlight = coat * pow(max(dot(n, halfDirection), 0.0), 32.0);
-  vec3 rgb = base * (0.2 + 0.8 * max(dot(n, light), 0.0)) + highlight;
+  // Scale before normalization so near-opposite directions do not
+  // underflow when the components of the half-vector are squared.
+  float halfScale = max(max(abs(halfSum.x), abs(halfSum.y)), abs(halfSum.z));
+  float highlight = 0.0;
+  if (halfScale > 0.0) {
+    vec3 halfDirection = normalize(halfSum / halfScale);
+    highlight = coat * pow(max(dot(n, halfDirection), 0.0), 32.0);
+  }
+  float diffuse = max(dot(n, light), 0.0);
+  vec3 rgb = base * (0.2 + 0.8 * diffuse) + highlight;
   if (flag == 1u && mod(floor(pagePoint.x + pagePoint.y), 8.0) < 3.0) {
     rgb = mix(rgb, vec3(1.0, 0.18, 0.025), 0.75);
   }
