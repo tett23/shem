@@ -110,3 +110,43 @@ fn adr0086_i7_lookup_tables_have_the_specified_axes_and_samples() {
     assert_eq!(reverse.bytes.len(), 33usize.pow(3) * 4 * 2);
     assert_eq!(&reverse.bytes[reverse.bytes.len() - 8..], &[255; 8]);
 }
+
+#[test]
+fn adr0086_i7_fractional_curve_powers_round_exact_midpoints_to_even() {
+    let gamma = Fixed::from_raw(3i64 << 31);
+    let curve = Curve::new(super::super::Shape::Power(gamma)).unwrap();
+    for (odd_root, expected) in [(1i64, 0), (3, 14), (5, 62), (7, 172)] {
+        // x = (odd_root / 2^11)^2; x^(3/2) × 2^32 = odd_root^3 / 2.
+        let x = Fixed::from_raw((odd_root * odd_root) << 10);
+        let mut value = [x];
+        evaluate_curves(std::slice::from_ref(&curve), &mut value).unwrap();
+        assert_eq!(value[0].raw(), expected, "root {odd_root}");
+    }
+}
+
+#[test]
+fn adr0086_i7_fractional_powers_distinguish_both_sides_of_a_midpoint() {
+    for (root, expected) in [(3i64, [13, 14, 14]), (5, [62, 62, 63])] {
+        let midpoint = (root * root) << 10;
+        for (delta, expected) in [-1, 0, 1].into_iter().zip(expected) {
+            let actual = rational_power(Fixed::from_raw(midpoint + delta), 3, 2).unwrap();
+            assert_eq!(actual.raw(), expected);
+        }
+    }
+    for raw in [1, 5, 65535, 1 << 31, (1i64 << 32) + 5, i64::MAX] {
+        let n = (raw as u128) << 32;
+        let low = n.isqrt();
+        let next = u128::from(4 * n > (2 * low + 1).pow(2));
+        assert_eq!(
+            rational_power(Fixed::from_raw(raw), 1, 2).unwrap().raw(),
+            (low + next) as i64,
+        );
+    }
+    assert_eq!(
+        rational_power(Fixed::from_int(-8).unwrap(), 1, 3).unwrap(),
+        Fixed::from_int(-2).unwrap()
+    );
+    assert!(rational_power(Fixed::from_int(-8).unwrap(), 1, 2).is_err());
+    assert!(rational_power(Fixed::ZERO, -1, 3).is_err());
+    assert!(rational_power(Fixed::from_int(2).unwrap(), 64, 1).is_err());
+}

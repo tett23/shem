@@ -143,6 +143,8 @@ Rust API の `shem::text::extract` は CLI と同じ抽出器を使う。
 選んだ階層に複数の PDF/X の出力インテントがあるか、使える出力プロファイルを読めなければエラーを返す。
 プロファイルには ICC v2 または v4 の `A2B1` と `B2A1` を求める。入力色の ICCBased にも読めるプロファイルを求める。
 分版経路の色変換では、格子の頂点を単体補間し、通常の RGB 描画では従来の補間を使う。
+分版経路の ICC 曲線のべきは、指数を既約な有理数にして Q32.32 の最近接偶数に丸める。
+整数の累乗の上下界と、等号のときの奇数因子を使って丸め先を確かめる。128 ビットの仮数で上下界を分けられないときは変換エラーを返す。
 
 分版経路はパスと文字の輪郭の塗りと線、ステンシルマスク、プロセス色の標本画像を扱う。
 線には `OP`、塗りには `op` を使い、`op` のない辞書が `OP` を指定した場合、その値を両方に使う。
@@ -169,28 +171,6 @@ Separation の `All` は全版に適用し、`None` は描かない。
 `ProofPage::lookup_table` はプレビュー用の版 1 の変換表を返す。CMYK から XYZ への表は 17 点ずつで K が最内周、XYZ から CMYK への表は 33 点ずつで Z が最内周とする。
 確定画素には表を使わず、プロファイルの元の格子を使う。
 PNG は同じ RGBA の行順と寸法で、sRGB なら `sRGB`、Display P3 なら固定 ICC の `iCCP` を付け、フィルタ 0 と無圧縮 DEFLATE の IDAT 一つで書く。
-
-### 分版済みデータの TIFF 出力
-
-`rip::TiffJob::encode_page` は、分版済みの連続階調から一ページ分の Classic TIFF を作る（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
-連続階調は版ごとの符号なし 16 ビットの標本で、左上を原点とする行順のタイルとして渡す。
-全版の幅、高さ、dpi をそろえ、各版のタイルはページを過不足なく覆う。
-連続階調、出力指定、発注条件の版名を PDF 名の復号後のバイト列で照合する。
-
-網点の順位は Rational Tangent 法の整数格子で計算する。
-画素のページ座標と版の位相から順位を引き、濃度 `c` を順位の上限 `roundEven(cN/65535)` に変換する。
-`rip::Screen::measurements(dpi)` は、表示用に実効角（度）と実効線数（本/インチ）を返す。
-
-TIFF はリトルエンディアン、非圧縮、一つの IFD と一つのストリップで書く。
-網点は WhiteIsZero の 1 ビットで上位ビットから詰め、行末の残りを 0 で埋める。
-連続階調は BlackIsZero の 8 ビットか 16 ビットで書く。
-8 ビットでは `roundEven(c/257)` に縮約する。
-各ファイルの相対パスは、1 始まりのページ番号のディレクトリの下に、版名のバイト列を小文字の十六進表記にした名前と拡張子 `.tiff` を置く。
-
-埋め込み網点の再現、Group 4 圧縮、発注先が扱えないビット深度を指定するとエラーになる。
-PDF/X-4 の入力から抽出した網点などの指定を渡すと、禁止された指定をエラーにする。
-許容した埋め込み網点を無視したときは結果に記録する。
-いずれかの版にエラーがあれば、TIFF の集合は返らない。
 
 ### 製版コマンド
 
@@ -240,6 +220,23 @@ PDF/X-4 の入力から抽出した網点などの指定を渡すと、禁止さ
 許容した埋め込み網点を無視したときは結果に記録する。
 いずれかの版にエラーがあれば、TIFF の集合は返らない。
 
+### オフセット印刷条件の検査
+
+`offset::check_ink` は分版済みの網点化前の標本から、総インキ量を検査する（[ADR 0093](adr/0093-offset-print-conditions.md)）。
+画素ごとに C、M、Y、K の符号なし 16 ビット値を足し、その和を推奨の境界、印刷方式の上限、発注先の上限と別々に比較する。
+推奨の境界に等しいときも警告に数え、二つの上限は超えたときに違反に数える。
+各判定の件数とページ、y、x の順で最初の位置、および検査領域の最大の和を返す。
+連続階調の生成に失敗した場合は未確認を返す。
+発注先の上限は指定値を使い、DNP メディア・アートの入稿票を明示した案件に限り、その票の 320% を使う。
+
+`offset::check_screens` は網点を出力する版の集合を照合し、各版の整数格子と位相を指定値と比べる。
+線数は dpi と格子から有理数で比較し、線/cm の指定は 127/50 倍して lpi にする。
+非周期網点は線数の比較の対象外とする。
+
+`offset::Target::check` は、参照データのハッシュ、パッチ、用紙、測定条件と評価量を照合する。
+一致しない欄を返し、条件が一致する場合にだけ、ΔE*ab または同じ入力網点面積率に対する TVI の差を許容差と比べる。
+差が許容差に等しい場合は範囲内とする。
+
 ### RIP の入力を調べる API
 
 `shem::rip_input::observe(pdf, dpi)` は、PDF を読み、ページを復号し、事前検査してから通常の RGB 描画を行う（[ADR 0092](adr/0092-verify-rip-output.md)）。
@@ -258,6 +255,43 @@ ZIP のハッシュが一致した配布物について、呼び出し側から�
 `TR`、`HTP`、`Default` 以外の `TR2`、`HalftoneName`、Type 1 と 5 以外の網点を報告する。
 Type 5 では子の網点も調べる。
 この検査の結果は、対象の辞書についての判定を表す。
+
+### Classic TIFF の版を照合する API
+
+`shem::rip_input::tiff::read` は、入稿用の Classic TIFF を読み、画素寸法、整数 DPI と標本形式を返す（[ADR 0092](adr/0092-verify-rip-output.md)、[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
+対象は II、単一の IFD、非圧縮の単一ストリップである。
+IFD のタグ順と型を確認し、外部値とストリップの位置、長さ、偶数境界を、参照の前に検査する。
+標本は 1 ビットの WhiteIsZero、8 ビットと 16 ビットの BlackIsZero を読む。
+1 ビット画像の各行は上位ビットから読み、行末の未使用ビットが 0 であることを確かめる。
+
+`shem::rip_input::tiff::compare_plates` はページ番号と復号済みの版名で、渡された TIFF と承認済みの標本を対応付ける。
+版の欠落と余分な版、構造エラー、寸法や標本形式の違いを報告する。
+復号した全標本を比較し、違う標本の数と、ページの左上から行順で最初に違った座標を返す。
+見当は、呼び出し側が指定した座標の標本を同じページの全版で比較する。
+承認済み SHA-256 が指定された場合はファイルを照合し、標本も寸法も一致していれば、ハッシュの違いを直列化の差として報告する。
+
+### 入稿案件と実機記録を照合する API
+
+`shem::delivery_evidence::evaluate` は、検査計画、案件の情報、元の入力と、検査 ID ごとの証跡を受け取る（[ADR 0094](adr/0094-delivery-evidence.md)）。
+案件 ID、製版指示の版とハッシュ、RIP 設定、承認した見本を参照し、必須検査と除外が元の計画の内容に対応することを確認する。
+受領確認の検査では `press`、`visual` と期待値 `accepted` を指定する。
+DNP 向けの案件は、版名と版数、版別濃度、見当、網点、極性と受領確認を要求する。
+除外は、対象にする版と指示書の根拠を持つ。
+
+証跡の JSON を読むと、案件 ID、検査 ID、計画、PDF、加工指示、ジョブ、出力プロファイルと納品ファイルの SHA-256 を照合する。
+版ファイルはページ番号と PDF の版名を復号したバイト列で識別する。
+証跡の `files` はこの組で整列し、重複を含まない。
+受領確認の `receipt` は、照合する受領書原本の SHA-256 を指定する。
+証跡の `judge` は記録にある判定者を示す。
+
+入力や受領書が異なる場合と必要な記録が欠ける場合は未確認とする。
+対象が一致した記録で拒否されていれば不一致とする。
+測定では `measurement` の `unit`、条件を固定した SHA-256 の `conditions`、有理数の `value` を使う。
+条件が一致した実測値は許容差を含めて比較し、有理数は分子と正の分母の二要素の配列で表す。
+
+必須検査と受領確認がすべて合格した案件を検査済みとする。
+`Report::to_json` は、検査 ID と版キーを整列して、同じ入力と証跡から同じバイト列の報告を返す。
+除外は証跡の判定と別に記録し、合格の件数に含めない。
 
 ### RIP プレビュー用の格子
 
@@ -310,7 +344,7 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 | `shem_render` | `doc`、`page` | 成功なら 1、失敗なら 0 | 0 から数えたページを描き、文書の画像にする |
 | `shem_image_ptr`、`shem_image_width`、`shem_image_height` | `doc` | 最後に描いた画像の RGBA の先頭のポインタ、幅、高さ | 文書がなければ 0 |
 | `shem_proof_approx_prepare` | `doc` | 成功なら 1、失敗なら 0 | 分版済みページからプレビュー用の色変換と補正値を用意する |
-| `shem_proof_approx_ptr`、`shem_proof_approx_len` | `doc` | プレビュー用の表のポインタとバイト長 | リトルエンディアンの Q32.32。黒点、媒体白点、D50、表示行列二つ、順方向 LUT、特色ごとの 257 点の減衰係数を含む |
+| `shem_proof_approx_ptr`、`shem_proof_approx_len` | `doc` | プレビュー用の表のポインタとバイト長 | リトルエンディアンの Q32.32。黒点、媒体白点、D50、表示行列二つと順方向 LUT に続けて、16 ビットの逆方向 LUT、Q32.32 の特色ごとの 257 点の減衰係数を行順に置く |
 | `shem_proof_plane_ptr` | `doc`、`plane` | 16 ビット標本のポインタ、無ければ 0 | 版の番号は 0 始まり |
 | `shem_proof_prepare` | `doc`、`page`、`profile_ptr`、`len` | 成功なら 1、失敗なら 0 | 0 始まりのページを分版する。プロファイルを渡さないときはポインタと長さを 0 にする |
 | `shem_proof_manifest_ptr`、`shem_proof_manifest_len` | `doc` | UTF-8 JSON のポインタとバイト長 | 幅と高さ、ページ、dpi、PDF と ICC の SHA-256 と、版名のバイト列の小文字十六進表記 |
@@ -330,6 +364,7 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 
 [Canvas アダプター](../wasm/proof.ts) は、操作中は WebGL2 の整数テクスチャから版別の画素と順方向 LUT を読み、シェーダーで概算する。
 K ごとに分かれたテクスチャから、一つの区間を描くたびに隣接する二つの K の格子を参照する。
+逆方向 LUT は4 成分の 16 ビット整数の 3D テクスチャに置き、テクスチャの横、縦、奥行きが PCS の Z、Y、X に対応する。
 操作を確定すると、同じ世代を Rust が元の ICC の格子で評価し、確定した RGBA を無補間で描画バッファに送る。
 描画バッファが指定の表示色空間を使えない場合か、WebGL2 のコンテキストを失った場合はエラーを返す。
 PNG は最後に描いた確定世代から作る。別の世代が指定された場合は失敗する。
@@ -947,8 +982,8 @@ Devanagari、Bengali、Arabic の文字列は、[Unicode による代替](#unico
 `DCTDecode` の標本は、自前の JPEG の復号器で読む（[ADR 0027](adr/0027-images-and-figures.md)）。
 
 - ベースライン（SOF0）、拡張の順次（SOF1、ハフマン符号、8 ビットと 12 ビット）、プログレッシブ（SOF2、8 ビットと 12 ビット）を読む。算術符号の順次（SOF9）とプログレッシブ（SOF10）も読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。算術符号は ISO/IEC 10918-1 の付録 D の QM-coder で、DAC の条件づけ（既定は DC の `L` 0 と `U` 1、AC の `Kx` 5）を読み、libjpeg の `jdarith.c` と同じ手順で係数を求める。成分の数は 1、3、4、標本化の係数は 1 から 4 とし、リスタートの間隔（DRI と RSTn）を読む。
-- ハフマン符号の可逆（SOF3）を読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
-- 算術符号の可逆（SOF11）と、階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
+- ハフマン符号の可逆（SOF3）と算術符号の可逆（SOF11）を同じ範囲で読む（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)、[ADR 0085](adr/0085-decode-jpeg-sof11-with-a-test-encoder.md)）。精度は 2 から 16、標本化の係数はどの成分も 1 とし、ほかは `unsupported JPEG lossless frame with sampling factors over 1` のエラーにする。予測子 1〜7 と点変換を ISO/IEC 10918-1 の付録 H のとおりに読み、標本は 2^16 を法として求める。リスタートの間隔は行の数の倍でなければならず、違えば `unsupported JPEG lossless restart interval that is not a number of rows` のエラーにする。点変換で左にずらした標本を `2^精度 − 1` までに切り詰め、色の変換の後に `div_round(v × 255, 2^精度 − 1)` で 8 ビットにする。
+- 階層の符号化（SOF5〜7、SOF13〜15）は `unsupported JPEG <SOF の番号>` のエラーにする。
 - SOF の高さが 0 なら、最初の走査の後の DNL の印の高さを使う（[ADR 0068](adr/0068-inline-images-masks-and-remaining-image-forms.md)）。最初の走査を読む前に、走査のデータの中の RST でない最初の印まで進み、それが DNL でなければ `corrupt JPEG data: no DNL marker after the first scan of a frame of height 0`、DNL の高さが 0 なら `corrupt JPEG data: DNL with height 0` のエラーにする。高さは 2^16 − 1 までである。高さのある SOF の後の DNL は `corrupt JPEG data: DNL marker in a frame with a height` のエラーにする。
 - 逆 DCT は、libjpeg の `jidctint.c` の整数の式（`CONST_BITS` 13、`PASS1_BITS` は 8 ビットで 2、12 ビットで 1）と同じ計算で、標本を 0 から `2^精度 − 1` に切り詰める。色差の補間は、標本化が 2×1 と 2×2 の成分では `jdsample.c` の fancy upsampling と同じ式、ほかの比は標本の繰り返しとする。
 - 色の変換は、APP14（Adobe）の `transform` が 1 なら YCbCr、2 なら YCCK、0 なら変換なしとする。APP14 がなければ、成分 3 は YCbCr、1 と 4 は変換なしとする。`transform` が 2 を超えれば、成分の数によらず `unsupported JPEG APP14 transform <t>` のエラーにする。成分 1 では、`transform` が 0、1、2 のどれでも変換をしない（[ADR 0031](adr/0031-corrections-to-image-range-and-app14.md)）。YCbCr から RGB への変換は、`jdcolor.c` の整数の表（`SCALEBITS` 16）と同じ式とする。YCCK は、YCbCr を RGB にした値を `2^精度 − 1` から引いて CMY とし、K はそのままとする。

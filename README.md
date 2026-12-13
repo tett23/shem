@@ -29,7 +29,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 ## Scope by version
 
 - **v0.1** reads only the subset of PDF that the current Golem writes. It draws images (Flate samples and JPEG, with an SMask) and figures (Form XObjects). Starting with v0.1.0-rc10, it also draws Golem's linear and concentric radial gradients. Other PDFs will mostly be rejected with an error.
-- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) and JBIG2 images (`JBIG2Decode`) in integer arithmetic, and JPEG images with arithmetic coding, lossless JPEG images, and JPEG images whose height is given by a DNL marker. It draws inline images, stencil masks in the fill color, color-key and explicit masks, and soft masks with `Matte`.
+- **v0.x** follows what Golem writes, and widens the scope step by step toward v1. The current source also supports cross-reference streams, object streams, incremental updates, chained filters with predictors, CCITT fax images (`CCITTFaxDecode`), and more path, color, and content-stream operators, including graphics state dictionaries (`gs`). With supported embedded fonts, it handles text positioning, all eight text rendering modes, and text clipping in pages and Form XObjects. It decodes JPEG 2000 images (`JPXDecode`) and JBIG2 images (`JBIG2Decode`) in integer arithmetic, and JPEG images with arithmetic coding, lossless JPEG images with Huffman or arithmetic coding, and JPEG images whose height is given by a DNL marker. It draws inline images, stencil masks in the fill color, color-key and explicit masks, and soft masks with `Matte`.
 - **v1** aims to be a general-purpose PDF rasterizer, for PDFs from other producers too.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle. Over the page's content, it also draws the stored normal appearances of the other annotations, such as stamps, comments, and filled-in form fields, in the order of the page's annotation array. It does not create appearances for annotations that lack them.
@@ -138,18 +138,10 @@ Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Ma
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
 
-The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
-
 The Rust library provides `rip_preview::PreviewSource` for preparing total-ink warnings and a tiled relief mesh from existing separations.
-
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
 
-### Inspect RIP inputs
-
-The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
-The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
-
-For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+The Rust library provides `shem::offset` for checking contone process ink, periodic screen rulings, and matched measurement records against specified offset-printing conditions.
 
 ### Extract text
 
@@ -161,6 +153,17 @@ Text follows the order of the content stream, which can differ from reading orde
 shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
+
+### Inspect RIP inputs
+
+The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
+The module also checks transfer and halftone dictionaries used by PDF/X-4 input inspection.
+
+For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
+
+The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
+
+The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
 
 ### Produce plate TIFFs
 
@@ -191,10 +194,6 @@ Its functions take and return 32-bit integers: pointers into its memory, lengths
 The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
 `prepareProofCanvas` displays all plates in sRGB. Call `view.draw(settings)` to change the visible plates, simulation, or display color space. Call `view.png()` to save the current confirmed image.
 Use `view.preview(settings)` for an approximate WebGL2 view during an interaction and `view.confirm(generation)` to replace it with the RGBA that Rust computes for that generation. The program needs a browser with support for the requested drawing-buffer color space.
-
-Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an explicit height plate from the prepared proof.
-`readProofRelief` copies the height plate and the optional varnish plate. `prepareReliefCanvas` supports drag rotation, wheel zoom, and front or oblique views.
-The status callback reports the height multiplier and WebGL2 availability.
 
 | Function | Arguments | Returns |
 |---|---|---|
@@ -230,6 +229,11 @@ Here `message` reads `shem_error_len()` bytes at `shem_error_ptr()`.
 The messages of errors are those that `shem render` prints.
 The image stays valid until the next `shem_render` or `shem_close` of the document.
 A panic would be a trap (`WebAssembly.RuntimeError`); then load a new instance.
+
+Use the [relief adapter](wasm/relief.ts) with a separate Canvas to inspect an explicit height plate from the prepared proof.
+`readProofRelief` copies the height plate and the optional varnish plate. `prepareReliefCanvas` supports drag rotation, wheel zoom, and front or oblique views.
+The status callback reports the height multiplier and WebGL2 availability.
+
 
 ## Development
 

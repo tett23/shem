@@ -1,6 +1,7 @@
 //! Input and offline fixture checks from ADR 0092.
 
 pub mod pdfx4;
+pub mod tiff;
 
 use std::collections::BTreeSet;
 use std::io;
