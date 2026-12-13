@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import type { BookPageGeometry } from "./book.ts";
 import type { PaperStock } from "./paper.ts";
+import { type PaperProofExports, preparePaperProofCanvas } from "./proof.ts";
 
 export type BookPdfExports = {
   memory: WebAssembly.Memory;
@@ -44,6 +45,15 @@ function failure(wasm: BookPdfExports): Error {
   );
 }
 
+function supportsPaperProof(
+  wasm: BookPdfExports,
+): wasm is BookPdfExports & PaperProofExports {
+  return "shem_proof_has_media_white" in wasm &&
+    typeof wasm.shem_proof_has_media_white === "function" &&
+    "shem_proof_render_paper_xyz" in wasm &&
+    typeof wasm.shem_proof_render_paper_xyz === "function";
+}
+
 /** Open a separate trim-box handle for the preview. Page indices here are zero-based. */
 export function openBookPreviewPdf(
   wasm: BookPdfExports,
@@ -65,14 +75,19 @@ export function openBookPreviewPdf(
   }
   if (!doc) throw failure(wasm);
   let closed = false;
+  const renderProof = proof ??
+    (supportsPaperProof(wasm)
+      ? (canvas, document, page, stock) =>
+        preparePaperProofCanvas(wasm, canvas, document, page, stock)
+      : undefined);
 
   function image(page: number, stock?: PaperStock): HTMLCanvasElement {
     if (closed) throw new Error("The preview document is closed.");
-    if (proof) {
+    if (renderProof) {
       const proofCanvas = document.createElement("canvas");
       let view: { close(): void } | undefined;
       try {
-        view = proof(proofCanvas, doc, page, stock);
+        view = renderProof(proofCanvas, doc, page, stock);
         const copy = document.createElement("canvas");
         copy.width = proofCanvas.width;
         copy.height = proofCanvas.height;
@@ -84,9 +99,11 @@ export function openBookPreviewPdf(
         // Some PDFs cannot be separated or have no usable output profile.
         // The same trim-box handle still supplies their ordinary page preview.
       } finally {
-        view?.close();
-        proofCanvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")
-          ?.loseContext();
+        if (view) {
+          view.close();
+          proofCanvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")
+            ?.loseContext();
+        }
       }
     }
     if (!wasm.shem_render(doc, page)) throw failure(wasm);
