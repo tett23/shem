@@ -184,7 +184,7 @@ pub(super) fn blending_profile(doc: &Document, value: &Object) -> (Verdict, &'st
             "cannot establish bidirectional transforms for transparency blending",
         );
     };
-    let has = |name: &[u8; 4]| tags.chunks_exact(12).any(|tag| &tag[..4] == name);
+    let has = |name: &[u8; 4]| tags.as_chunks::<12>().0.iter().any(|tag| &tag[..4] == name);
     let lut = [b"A2B0", b"A2B1", b"A2B2"].iter().any(|name| has(name))
         && [b"B2A0", b"B2A1", b"B2A2"].iter().any(|name| has(name));
     let matrix = data.get(16..20) == Some(b"RGB ")
