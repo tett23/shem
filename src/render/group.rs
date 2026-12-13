@@ -172,6 +172,7 @@ pub(super) struct MaskSetup {
 pub(super) struct Attributes {
     isolated: bool,
     knockout: bool,
+    cmyk: bool,
 }
 
 /// The transparency of the content being drawn: the images of its groups,
@@ -211,6 +212,17 @@ impl Renderer<'_> {
     ) -> Result<()> {
         if !self.paints() {
             return f(self);
+        }
+        if let Some(separation) = self.separation.as_mut() {
+            if self.state.blend != BlendMode::Normal || self.state.soft_mask.is_some() {
+                return Err(super::separation::unsupported(
+                    "the selected transparency composition",
+                ));
+            }
+            let previous = std::mem::replace(&mut separation.stroke, stroke);
+            let result = f(self);
+            self.separation.as_mut().expect("the planar target").stroke = previous;
+            return result;
         }
         let params = self.params(stroke);
         let text = self.text.is_some() && self.state.knockout_text;
@@ -343,13 +355,21 @@ impl Renderer<'_> {
                 ))),
             }
         };
+        let cmyk = if let Some(space) = self.doc.get(&group, "CS")? {
+            let space = if self.separation.is_some() {
+                ColorSpace::load_for_proof(self.doc, &space, &mut self.functions)?
+            } else {
+                ColorSpace::load_cached(self.doc, &space, &mut self.functions)?
+            };
+            matches!(space, ColorSpace::Device(Device::Cmyk))
+        } else {
+            true
+        };
         let attributes = Attributes {
             isolated: flag("I")?,
             knockout: flag("K")?,
+            cmyk,
         };
-        if let Some(space) = self.doc.get(&group, "CS")? {
-            ColorSpace::load_cached(self.doc, &space, &mut self.functions)?;
-        }
         Ok(Some(attributes))
     }
 
@@ -366,9 +386,20 @@ impl Renderer<'_> {
         if group.is_none() && mask.is_none() {
             return f(self).map(|()| None);
         }
+        let params = self.params(false);
+        if self.separation.is_some() && self.paints() {
+            let direct = group
+                .is_some_and(|attrs| attrs.cmyk && !attrs.isolated && !attrs.knockout)
+                && mask.is_none()
+                && params.opaque();
+            if !direct {
+                return Err(super::separation::unsupported(
+                    "a transparency group requiring separate compositing",
+                ));
+            }
+        }
         check_nesting(self.group_depth + 1)?;
         self.group_depth += 1;
-        let params = self.params(false);
         // The content starts with the transparency of the initial state.
         self.state.fill_alpha = ONE;
         self.state.stroke_alpha = ONE;
@@ -389,6 +420,7 @@ impl Renderer<'_> {
         let attributes = group.unwrap_or(Attributes {
             isolated: true,
             knockout: false,
+            cmyk: false,
         });
         let in_knockout = self.transparency.layers.last().is_some_and(|l| l.knockout);
         // A non-isolated group that is not knockout and is composited as
