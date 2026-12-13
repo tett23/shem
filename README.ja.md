@@ -128,6 +128,9 @@ shem diff before after diffs
 
 クレートのライブラリ（`shem::render::Session`、`shem::parallel::run`）は、shem が v0.x の間、版を上げずに変わりうる。
 
+Rust ライブラリの `Session::render_geometry_v1` は、ページ画像とその配置を一度の呼び出しで返す。
+返り値には初期変換行列があり、`PageGeometry::pixel_to_pdf` で画像の位置を PDF の座標に戻せる。
+
 ### RIP の入力検査
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
