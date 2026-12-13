@@ -11,11 +11,13 @@ use crate::pdf::{Document, PageBox};
 use crate::png::{encode_png, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
+mod cover_preview;
 mod rip;
 
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
        shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
+       shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
        shem rip INPUT.pdf --plates FILE --job FILE --output DIR
        shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR";
 
@@ -28,6 +30,7 @@ usage:
               [--password <password>] <input.pdf> <output directory>
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
+  shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
   shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
   shem --version
@@ -562,6 +565,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             },
         },
         Some("text") => crate::text::run(&args[1..], out, err),
+        Some("cover-preview") => cover_preview::run(&args[1..], out, err),
         Some("rip") => rip::run(&args[1..], out, err),
         Some("rip-check") => crate::rip_input::check::run(&args[1..], out, err),
         Some("diff") => match parse_diff(&args[1..]) {

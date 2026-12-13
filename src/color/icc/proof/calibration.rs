@@ -129,18 +129,33 @@ impl ProofProfile {
         Ok(black)
     }
 
-    pub(crate) fn calibration(&self, simulation: Simulation) -> Result<Calibration> {
+    pub(crate) fn usable_media_white(&self) -> Option<[Fixed; 3]> {
+        self.media_white
+            .filter(|paper| paper.iter().all(|&value| value > Fixed::ZERO))
+    }
+
+    pub(crate) fn calibration(
+        &self,
+        simulation: Simulation,
+        explicit_paper: Option<[Fixed; 3]>,
+    ) -> Result<Calibration> {
         let black = self.black_point()?;
-        let paper = if simulation.paper_white {
-            let paper = self
-                .media_white
-                .filter(|paper| paper.iter().all(|&value| value > Fixed::ZERO))
-                .ok_or_else(|| Error::new("the proof ICC profile has no usable media white"))?;
+        let paper = if let Some(paper) = explicit_paper {
+            if paper.iter().any(|&component| component <= Fixed::ZERO) {
+                return Err(Error::new(
+                    "each explicit paper white component must be positive",
+                ));
+            }
             Some(paper)
+        } else if simulation.paper_white {
+            Some(
+                self.usable_media_white()
+                    .ok_or_else(|| Error::new("the proof ICC profile has no usable media white"))?,
+            )
         } else {
             None
         };
-        let black = (!simulation.black_ink && !simulation.paper_white).then_some(black);
+        let black = (!simulation.black_ink && paper.is_none()).then_some(black);
         Ok(Calibration { black, paper })
     }
 }

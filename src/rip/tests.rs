@@ -405,6 +405,11 @@ mod pdf_production {
     }
 
     fn page_pdf_x4_with_page_intent(resources: &str, ops: &str, page_intent: &str) -> Vec<u8> {
+        let xmp = include_str!("../rip_input/pdfx4/test-xmp.xml");
+        let metadata = format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+            xmp.len()
+        );
         let profile = fixture_proof_profile();
         let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
         stream.extend(profile);
@@ -412,13 +417,14 @@ mod pdf_production {
         let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
         crate::pdf::tests::build_pdf_bytes(
             &[
-                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
+                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] /Metadata 7 0 R >>".to_vec(),
                 b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
                 format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << {resources} >> /Contents 4 0 R {page_intent} >>").into_bytes(),
                 contents.into_bytes(),
                 b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 6 0 R >>".to_vec(),
                 stream,
-            ], "",
+                metadata.into_bytes(),
+            ], "/ID [(0000000000000000)(0000000000000001)]",
         )
     }
 

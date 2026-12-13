@@ -34,7 +34,7 @@ Check correctness with independent viewers, such as pdftoppm and PDFium.
 
 The current source marks visible multimedia annotations, such as video and 3D, with a light gray rectangle and a thin cross. The marker uses the annotation's page rectangle. Over the page's content, it also draws the stored normal appearances of the other annotations, such as stamps, comments, and filled-in form fields, in the order of the page's annotation array. It does not create appearances for annotations that lack them.
 
-The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. ICCBased color spaces are converted to sRGB through their ICC profiles (version 2 and 4 matrix/TRC, gray TRC, and A2B lookup tables), following the rendering intent and black point compensation; an unreadable profile falls back to its alternate space with a warning. Device colors still use the conversions without ICC profiles. It also draws all seven shading types, including mesh shadings, and shading and tiling patterns. It composites transparency: constant opacities, the sixteen blend modes, isolated and knockout transparency groups, and alpha and luminosity soft masks, always in RGB. All of this uses fixed-point arithmetic.
+The current source also reads CalGray, CalRGB, Lab, Indexed, Separation, and DeviceN color spaces and the default color spaces, in content streams and in images. Separation and DeviceN tint transforms can be PDF functions of types 0, 2, 3, and 4. ICCBased color spaces are converted to sRGB through their ICC profiles (version 2 and 4 matrix/TRC, gray TRC, and A2B lookup tables), following the rendering intent and black point compensation; an unreadable profile falls back to its alternate space with a warning. Device colors still use the conversions without ICC profiles. It also draws all seven shading types, including mesh shadings, and shading and tiling patterns. In RGB output it composites transparency: constant opacities, the sixteen blend modes, isolated and knockout transparency groups, and alpha and luminosity soft masks, always in RGB. All of this uses fixed-point arithmetic.
 
 For embedded TrueType CIDFonts, the current source also supports mapping CIDs to glyph IDs through a `CIDToGIDMap` stream.
 Type 0 fonts can read one- to four-byte character codes in horizontal or vertical text using embedded CMaps and the predefined CMaps in ISO 32000-1 Table 118. An embedded CMap can inherit from another embedded CMap or a supported predefined CMap through `UseCMap`.
@@ -133,10 +133,15 @@ The result includes the initial transformation matrix and lets you map image pos
 The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
 The result includes the page geometry. The planar renderer handles paths, text outlines, stencil masks, sampled process colors, and non-isolated opaque CMYK transparency groups without knockout.
-Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, shadings, and transparency that requires separate compositing return an error.
+It also composites isolated DeviceCMYK forms with Normal blending on process plates. This path requires overprint to be off and uses no knockout or soft masks.
+Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, shadings, and other transparency that requires separate compositing return an error.
 
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
+
+A browser app can use `preparePaperProofCanvas` from [wasm/proof.ts](wasm/proof.ts) to select the paper's output ICC profile and simulate its white.
+An explicit paper color in normalized CIE XYZ (D50) gives an approximate color on screen and in the proof PNG.
+The paper setting also provides a measured, specified, or estimated sheet thickness for 3D previews.
 
 The Rust library provides `rip_preview::PreviewSource` for preparing total-ink warnings and a tiled relief mesh from existing separations.
 The Rust library also provides `rip::TiffJob` for screening and encoding already separated plates as uncompressed Classic TIFF files.
@@ -154,10 +159,20 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### Preview a cover or dust jacket
+
+Pass a one-page Golem PDF and its matching `finishing.json` to inspect the trim and panel folds. Use `--box trim` for the finished area or `--box bleed` to see the bleed.
+
+```sh
+shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.pdf preview.png
+```
+
+The optional `--pp` flag simulates the declared gloss or matte lamination in the preview PNG. Use `--guides` to show the trim, spine, and flap boundaries separately. Press and plate outputs are produced through the existing RIP commands.
+
 ### Inspect RIP inputs
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
-The module checks supported PDF/X-4 input rules, including output intents, colorants, graphics state, and halftones.
+The module checks supported PDF/X-4 input rules, including the PDF/X-4 declaration and document metadata, output intents, colorants, graphics state, and halftones.
 
 For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
 
