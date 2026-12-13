@@ -160,6 +160,8 @@ The module also checks transfer and halftone dictionaries used by PDF/X-4 input 
 
 The `shem::rip_input::tiff` module reads uncompressed output-plate TIFFs and compares the decoded samples with an approved reference. The comparison uses page numbers and the decoded bytes of the plate names.
 
+The `shem::delivery_evidence` module checks supplied press records and receipt files against a delivery plan and its inputs. The report identifies the case, the evidence, and the required checks that passed.
+
 ### System fonts
 
 
