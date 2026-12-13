@@ -1,6 +1,6 @@
 # ADR 0085: 算術符号の可逆の JPEG（SOF11）を、テスト用の符号化器で確かめて読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
