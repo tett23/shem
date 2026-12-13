@@ -1,6 +1,6 @@
 # ADR 0088: 描画したページの座標変換を呼び出し側に返す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
