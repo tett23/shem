@@ -1,6 +1,6 @@
 # ADR 0099: 検査計画から版 TIFF の属性を指定する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

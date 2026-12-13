@@ -1,6 +1,6 @@
 # ADR 0086: WebGL2 の分版プレビューとソフトプルーフ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A3 の物理ディスプレイの照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"}]
 
 ## 文脈
 

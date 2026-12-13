@@ -1,6 +1,6 @@
 # ADR 0094: 入稿案件と実機の検査記録を照合する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A1 の DNP の実機証跡","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"},{"part":"必須検査の区分と対象版","by":["docs/adr/0098-identify-required-delivery-check-scopes.md"],"kind":"supplement"}]
 
 ## 文脈
 
