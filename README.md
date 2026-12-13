@@ -134,6 +134,8 @@ The Rust library also returns separate 16-bit process and spot planes through `S
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
 The result includes the page geometry. Paths, text outlines, and stencil masks can use the planar renderer. Sampled images, patterns, shadings, transparency groups, and soft masks return an error in this renderer.
 
+The Rust library provides `rip_preview::PreviewSource` for preparing total-ink warnings and a tiled relief mesh from existing separations.
+
 ### System fonts
 
 
