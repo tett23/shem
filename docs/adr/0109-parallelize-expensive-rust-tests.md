@@ -1,6 +1,6 @@
 # ADR 0109: 長時間の Rust テストを同じランナー内で分ける
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

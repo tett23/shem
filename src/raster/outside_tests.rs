@@ -42,7 +42,14 @@ pub(super) fn mixed_point(rng: &mut Rng, w: usize, h: usize) -> Point {
 
 /// The coverage of the path of `cmds` flattened within `frame`, under both
 /// rules, equals the reference, which flattens every curve.
-fn assert_coverage(cmds: &[Cmd], frame: &Frame, w: usize, h: usize, scratch: &mut Scratch) {
+fn assert_coverage(
+    cmds: &[Cmd],
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    scratch: &mut Scratch,
+    case: std::fmt::Arguments<'_>,
+) {
     let (path, reference) = (build_within(cmds, frame), build_old(cmds));
     [FillRule::NonZero, FillRule::EvenOdd]
         .iter()
@@ -51,7 +58,7 @@ fn assert_coverage(cmds: &[Cmd], frame: &Frame, w: usize, h: usize, scratch: &mu
             assert_eq!(
                 coverage_with(&path, rule, w, h, scratch),
                 expected.as_slice(),
-                "{w}x{h} {rule:?} {cmds:?}"
+                "{w}x{h} {case}{rule:?} {cmds:?}"
             );
         });
 }
@@ -123,7 +130,7 @@ fn coverages_of_paths_off_the_canvas_equal_the_reference() {
         let frame = Frame::around(w, h, 0);
         (0..n).for_each(|_| {
             let cmds = random_cmds_from(&mut rng, true, |rng| mixed_point(rng, w, h));
-            assert_coverage(&cmds, &frame, w, h, &mut scratch);
+            assert_coverage(&cmds, &frame, w, h, &mut scratch, format_args!(""));
         });
     });
 }
@@ -172,7 +179,7 @@ fn curves_at_the_borders_of_the_regions_equal_the_reference() {
     });
     cases
         .iter()
-        .for_each(|cmds| assert_coverage(cmds, &frame, w, h, &mut scratch));
+        .for_each(|cmds| assert_coverage(cmds, &frame, w, h, &mut scratch, format_args!("")));
     // The same shapes shifted by random amounts.
     let mut rng = Rng(0x0022_0002);
     (0..200).for_each(|_| {
@@ -190,48 +197,97 @@ fn curves_at_the_borders_of_the_regions_equal_the_reference() {
                 Cmd::Close => Cmd::Close,
             })
             .collect();
-        assert_coverage(&cmds, &frame, w, h, &mut scratch);
+        assert_coverage(&cmds, &frame, w, h, &mut scratch, format_args!(""));
+    });
+}
+
+const STROKE_SEED: u64 = 0x0022_0003;
+
+// The RNG state at the start of each dimension in the original serial test.
+const STROKE_GROUPS: [(usize, usize, usize, u64); 3] = [
+    (40, 30, 80, STROKE_SEED),
+    (300, 300, 20, 0x6aff_d8e3_3ba6_82c6),
+    (1, 1, 30, 0xc762_0dd6_2ead_64d3),
+];
+
+fn stroke_case(rng: &mut Rng, w: usize, h: usize, index: usize) -> (i64, Vec<Cmd>) {
+    let half = 1i64 << rng.range(0, 21);
+    let half = if index.is_multiple_of(3) {
+        half
+    } else {
+        rng.range(1, half + 1)
+    };
+    // Every point stays within the range with the stroke margin.
+    let limit = HI - (16 * half + 16);
+    let cmds = random_cmds_from(rng, true, |rng| {
+        let (x, y) = mixed_point(rng, w, h);
+        (
+            i64::from(x).clamp(-limit, limit) as i32,
+            i64::from(y).clamp(-limit, limit) as i32,
+        )
+    });
+    (half, cmds)
+}
+
+#[test]
+fn adr0109_i1_same_raster_inputs() {
+    let mut serial = Rng(STROKE_SEED);
+    let dimensions = [(40, 30, 80), (300, 300, 20), (1, 1, 30)];
+    dimensions.into_iter().zip(STROKE_GROUPS).for_each(
+        |((width, height, count), (w, h, n, seed))| {
+            assert_eq!((w, h, n), (width, height, count));
+            let mut group = Rng(seed);
+            (0..count).for_each(|index| {
+                assert_eq!(
+                    stroke_case(&mut group, w, h, index),
+                    stroke_case(&mut serial, width, height, index),
+                    "{w}x{h} case {index}"
+                );
+            });
+        },
+    );
+}
+
+fn assert_strokes_of_paths_off_the_canvas(group: (usize, usize, usize, u64)) {
+    // The outline of a glyph of Tr 2 is flattened within a margin of
+    // 16 · half + 16, then filled and stroked: both equal the reference.
+    let (w, h, n, seed) = group;
+    let mut rng = Rng(seed);
+    let mut scratch = Scratch::default();
+    (0..n).for_each(|index| {
+        let (half, cmds) = stroke_case(&mut rng, w, h, index);
+        let frame = Frame::around(w, h, 16 * half + 16);
+        assert_coverage(
+            &cmds,
+            &frame,
+            w,
+            h,
+            &mut scratch,
+            format_args!("case {index}: "),
+        );
+        let (path, reference) = (build_within(&cmds, &frame), build_old(&cmds));
+        let expected = old::coverage(&old::stroke(&reference, half), old::FillRule::NonZero, w, h);
+        assert_eq!(
+            coverage_with(&stroke(&path, half), FillRule::NonZero, w, h, &mut scratch),
+            expected.as_slice(),
+            "{w}x{h} case {index} half {half} {cmds:?}"
+        );
     });
 }
 
 #[test]
-fn strokes_of_paths_off_the_canvas_equal_the_reference() {
-    // The outline of a glyph of Tr 2 is flattened within a margin of
-    // 16 · half + 16, then filled and stroked: both equal the reference.
-    let mut rng = Rng(0x0022_0003);
-    [(40, 30, 80), (300, 300, 20), (1, 1, 30)]
-        .iter()
-        .for_each(|&(w, h, n)| {
-            let mut scratch = Scratch::default();
-            (0..n).for_each(|k| {
-                let half = 1i64 << rng.range(0, 21);
-                let half = if k % 3 == 0 {
-                    half
-                } else {
-                    rng.range(1, half + 1)
-                };
-                let margin = 16 * half + 16;
-                let frame = Frame::around(w, h, margin);
-                // Every point stays within the range with the margin.
-                let limit = HI - margin;
-                let cmds = random_cmds_from(&mut rng, true, |rng| {
-                    let (x, y) = mixed_point(rng, w, h);
-                    (
-                        i64::from(x).clamp(-limit, limit) as i32,
-                        i64::from(y).clamp(-limit, limit) as i32,
-                    )
-                });
-                assert_coverage(&cmds, &frame, w, h, &mut scratch);
-                let (path, reference) = (build_within(&cmds, &frame), build_old(&cmds));
-                let expected =
-                    old::coverage(&old::stroke(&reference, half), old::FillRule::NonZero, w, h);
-                assert_eq!(
-                    coverage_with(&stroke(&path, half), FillRule::NonZero, w, h, &mut scratch),
-                    expected.as_slice(),
-                    "{w}x{h} half {half} {cmds:?}"
-                );
-            });
-        });
+fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[0]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_300x300() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[1]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_1x1() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[2]);
 }
 
 #[test]
@@ -287,7 +343,7 @@ fn the_joins_of_a_stroke_stay_within_the_margin() {
 /// margin of `half`, equal the reference, which flattens every curve.
 fn assert_stroke(cmds: &[Cmd], half: i64, w: usize, h: usize, scratch: &mut Scratch) {
     let frame = Frame::around(w, h, 16 * half + 16);
-    assert_coverage(cmds, &frame, w, h, scratch);
+    assert_coverage(cmds, &frame, w, h, scratch, format_args!(""));
     let (path, reference) = (build_within(cmds, &frame), build_old(cmds));
     let expected = old::coverage(&old::stroke(&reference, half), old::FillRule::NonZero, w, h);
     assert_eq!(
