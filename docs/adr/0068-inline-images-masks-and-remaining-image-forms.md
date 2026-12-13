@@ -1,6 +1,6 @@
 # ADR 0068: インライン画像、マスク、残りの画像の形
 
-Status: superseded-pending [{"part":"受けいれ条件 A2 の SOF11","by":["docs/adr/0085-decode-jpeg-sof11-with-a-test-encoder.md"],"kind":"replace"}]
+Status: superseded [{"part":"受けいれ条件 A2 の SOF11","by":["docs/adr/0085-decode-jpeg-sof11-with-a-test-encoder.md"],"kind":"replace"}]
 
 ## 文脈
 
