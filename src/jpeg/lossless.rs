@@ -47,12 +47,8 @@ pub(super) fn decode_scan(
 ) -> Result<usize> {
     let (width, height) = (frame.width as usize, frame.height as usize);
     let (psv, pt) = (scan.ss, scan.al);
-    if restart_interval > 0 && !restart_interval.is_multiple_of(width) {
-        return Err(unsupported(
-            "lossless restart interval that is not a number of rows",
-        ));
-    }
-    let initial = 1i32 << (frame.precision as u32 - pt - 1);
+    check_restart_interval(restart_interval, width)?;
+    let initial = initial_prediction(frame.precision, pt);
     let mut input = BitReader::new(data, pos);
     // The first row of the scan or of the restart interval.
     let mut first_row = 0usize;
@@ -72,22 +68,54 @@ pub(super) fn decode_scan(
                 .and_then(|t| tables.dc[t].as_ref())
                 .ok_or_else(|| corrupt("no Huffman table for the scan"))?;
             let diff = difference(&mut input, table)?;
-            let plane = &mut frame.components[index].plane;
-            let at = |x: usize, y: usize| i32::from(plane[y * width + x]);
-            let prediction = match (y == first_row, x == 0) {
-                (true, true) => initial,
-                (true, false) => at(x - 1, y),
-                (false, true) => at(x, y - 1),
-                (false, false) => predict(psv, at(x - 1, y), at(x, y - 1), at(x - 1, y - 1)),
-            };
-            plane[y * width + x] = ((prediction + diff) & 0xFFFF) as u16;
+            reconstruct_sample(
+                &mut frame.components[index].plane,
+                width,
+                (x, y),
+                (psv, first_row, initial),
+                diff,
+            );
         }
     }
-    scan.components.iter().for_each(|&(index, _, _)| {
-        let component = &mut frame.components[index];
-        component.point_transform = pt;
-        component.scanned = true;
-    });
+    complete_scan(frame, scan);
     let (_, after) = input.marker()?;
     Ok(after - 2)
+}
+
+pub(super) fn check_restart_interval(interval: usize, width: usize) -> Result<()> {
+    if !interval.is_multiple_of(width) {
+        return Err(unsupported(
+            "lossless restart interval that is not a number of rows",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn initial_prediction(precision: u8, point_transform: u32) -> i32 {
+    1i32 << (u32::from(precision) - point_transform - 1)
+}
+
+pub(super) fn reconstruct_sample(
+    plane: &mut [u16],
+    width: usize,
+    (x, y): (usize, usize),
+    (psv, first_row, initial): (usize, usize, i32),
+    difference: i32,
+) {
+    let at = |x: usize, y: usize| i32::from(plane[y * width + x]);
+    let prediction = match (y == first_row, x == 0) {
+        (true, true) => initial,
+        (true, false) => at(x - 1, y),
+        (false, true) => at(x, y - 1),
+        (false, false) => predict(psv, at(x - 1, y), at(x, y - 1), at(x - 1, y - 1)),
+    };
+    plane[y * width + x] = (prediction + difference) as u16;
+}
+
+pub(super) fn complete_scan(frame: &mut Frame, scan: &Scan) {
+    for &(index, _, _) in &scan.components {
+        let component = &mut frame.components[index];
+        component.point_transform = scan.al;
+        component.scanned = true;
+    }
 }

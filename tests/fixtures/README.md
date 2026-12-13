@@ -130,6 +130,38 @@ dd if=<image>-<mode>.tif of=<image>-<mode>.fax bs=1 skip=<offset> count=<length>
 `ppm2tiff` writes a PBM as `min-is-white`, so the strips code 1 as black
 and decode with `/BlackIs1 true` to the bytes of the PBM.
 
+## jpeg/
+
+The 22 `sof11-*.jpg` files are lossless arithmetic JPEGs from
+thorfdbg/libjpeg at commit `c719010a26ce0c666e98b2acf924ad5fc24b4f5d`.
+The tests compare the reconstructed samples with the three source
+images and the entropy bytes with the test encoder's output.
+[ADR 0085](../../docs/adr/0085-decode-jpeg-sof11-with-a-test-encoder.md)
+
+The sources are 37 × 29 binary Netpbm images with maximum sample values
+255, 65535, and 255, respectively. A single Python `random.Random(1)`
+generator supplies the samples for `sof11-g8.pgm`, `sof11-g16.pgm`, then
+`sof11-rgb8.ppm`, in row, column, and channel order. The sample at
+zero-based position `(x, y, c)` is
+`((7*x + 5*y + 40*c) % (maxval + 1)) // 2 + randint(0, maxval // 8)`,
+plus `maxval // 4` where `(x // 8 + y // 8) % 2` is 1. Clamp the result
+to `maxval` and store two-byte samples in big-endian order.
+
+In a separate checkout of libjpeg, run `./configure`, refresh the
+timestamps of generated files with `touch`, and run `make`. Set the
+defaults `m_ucScanStart` and `m_ucLowBit` in `marker/scan.cpp` to the
+predictor and point transform for each run, and rebuild. Use predictors
+1 through 7 for each source, with point transform 0 in every run.
+
+```sh
+./jpeg -p -a -c sof11-g8.pgm sof11-g8-p1.jpg
+./jpeg -p -a -c -z 111 sof11-g8.pgm sof11-g8-p2-r3.jpg
+```
+
+The second command uses predictor 2 and a restart interval of three
+rows. The first command shows the filename pattern for the 21 files
+without restart markers.
+
 ## jpx/
 
 JPEG 2000 codestreams and JP2 files for the decoder of `JPXDecode`
