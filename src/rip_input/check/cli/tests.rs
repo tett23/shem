@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod tiff_tags;
+
 fn fixture_pdf() -> Vec<u8> {
     fixture_pdf_with_operators("1 0 0 0 k 0 0 1 1 re f")
 }
@@ -170,21 +172,24 @@ impl EvidenceFixture {
     }
 
     fn with_pdf(name: &str, pdf: Vec<u8>) -> Self {
+        Self::with_job(name, pdf, fixture_job())
+    }
+
+    fn with_job(name: &str, pdf: Vec<u8>, job: String) -> Self {
         let root = std::env::temp_dir().join(format!("shem-{name}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("evidence")).unwrap();
         let manifest = format!(
             r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
             hex(&digest(&pdf))
         );
-        let job = fixture_job();
         let spec = Job::parse(job.as_bytes()).unwrap();
-        let files = spec
+        let files: Vec<_> = spec
             .tiff
             .render_pdf(&pdf, Some(manifest.as_bytes()), PdfRipOptions::default())
             .unwrap()
-            .pop()
-            .unwrap()
-            .plates;
+            .into_iter()
+            .flat_map(|page| page.plates)
+            .collect();
         for plate in &files {
             let path = root.join("output").join(&plate.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -1,8 +1,10 @@
 //! Plans and deterministic reports for RIP verification (ADR 0092).
 
 mod cli;
+mod tiff_tag;
 
 pub(crate) use cli::run;
+pub use tiff_tag::TagValue;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -91,12 +93,16 @@ pub enum Value {
     Digest(Digest),
     Reject { code: String, location: String },
     Structured(Structured),
+    Tag(TagValue),
 }
 
 impl Value {
     fn from_json(kind: Kind, expected: &Json) -> Option<Self> {
         if kind == Kind::Digest {
             return expected.text().and_then(read_digest).map(Self::Digest);
+        }
+        if kind == Kind::Tag && expected.object().is_some() {
+            return TagValue::from_json(expected).map(Self::Tag);
         }
         if let Some(text) = expected.text() {
             return Some(Self::Text(text.to_owned()));
@@ -135,6 +141,7 @@ impl Value {
                 out.push('}');
             }
             Self::Structured(Structured(value)) => json::write(out, value),
+            Self::Tag(value) => value.write_json(out),
         }
     }
 }
@@ -147,12 +154,24 @@ pub struct Point {
 }
 
 impl Point {
-    fn from_json(point: &Json) -> Option<Self> {
-        let fields = json::fields(point, &["page", "plate", "x", "y"])?;
+    fn from_json(point: &Json, plate_only: bool) -> Option<Self> {
+        let fields = json::fields(
+            point,
+            if plate_only {
+                &["page", "plate"]
+            } else {
+                &["page", "plate", "x", "y"]
+            },
+        )?;
+        let coordinates = if plate_only {
+            None
+        } else {
+            Some((fields["x"].integer()?, fields["y"].integer()?))
+        };
         Some(Self {
             page: NonZeroU32::new(fields["page"].integer()?)?,
             plate: nonempty(fields["plate"].text()?)?.as_bytes().to_vec(),
-            coordinates: Some((fields["x"].integer()?, fields["y"].integer()?)),
+            coordinates,
         })
     }
 
@@ -183,7 +202,13 @@ struct Check {
 impl Check {
     fn from_json(check: &Json, plates: &BTreeMap<Vec<u8>, usize>) -> Option<Self> {
         let fields = check.object()?;
-        let point = fields.get("point").map(Point::from_json);
+        let kind = Kind::parse(fields.get("kind")?.text()?)?;
+        let stage = Stage::parse(fields.get("stage")?.text()?)?;
+        let expected = Value::from_json(kind, fields.get("expected")?)?;
+        let plate_only = matches!(expected, Value::Tag(_));
+        let point = fields
+            .get("point")
+            .map(|point| Point::from_json(point, plate_only));
         let point = match point {
             Some(point) => Some(point?),
             None => None,
@@ -197,13 +222,12 @@ impl Check {
             return None;
         }
         let id = fields.get("id")?.text()?;
-        let kind = Kind::parse(fields.get("kind")?.text()?)?;
         if !valid_id(id)
             || (matches!(kind, Kind::Tint16 | Kind::Dot | Kind::Sample) && point.is_none())
+            || (plate_only && (stage != Stage::Tiff || point.is_none()))
         {
             return None;
         }
-        let expected = Value::from_json(kind, fields.get("expected")?)?;
         match kind {
             Kind::Tint16 | Kind::Sample if !matches!(expected, Value::UInt(n) if n <= u64::from(u16::MAX)) =>
             {
@@ -215,7 +239,7 @@ impl Check {
         Some(Self {
             id: id.to_owned(),
             kind,
-            stage: Stage::parse(fields.get("stage")?.text()?)?,
+            stage,
             point,
             expected,
         })
@@ -318,10 +342,10 @@ impl Plan {
         for check in &self.checks {
             if let Some(p) = &check.point {
                 let page = pages.get(p.page.get() as usize - 1);
-                if !page
-                    .zip(p.coordinates)
-                    .is_some_and(|(page, (x, y))| x < page.width && y < page.height)
-                {
+                if !page.is_some_and(|page| {
+                    p.coordinates
+                        .is_none_or(|(x, y)| x < page.width && y < page.height)
+                }) {
                     return Err(bad(&format!(
                         "coordinates outside the page in check {}",
                         check.id
