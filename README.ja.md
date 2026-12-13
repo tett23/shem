@@ -284,6 +284,8 @@ git config core.hooksPath .githooks
 ```
 
 テストは `cargo test` で実行する。
+
+macOS の CI では、テスト用ビルドのデバッグ情報を省き、デバッグアサーションと整数オーバーフローチェックを有効にする（[ADR 0100](docs/adr/0100-reduce-macos-ci-test-build-time.md)）。
 文書だけのプルリクエストでは、文書検査用のワークフローを使い、ビルドやテストを起動しない。
 [CI の時間予算](docs/budgets.md) にはランナー待ちを含める。
 
