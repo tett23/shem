@@ -536,6 +536,11 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
     let job = Job::parse(&job_bytes)?;
     let instructions = PlateFile::parse(&plate_bytes)?;
     let press = conditions(&plan)?;
+    let screen_targets = if press.is_some() {
+        Some(offset_screens(&plan)?)
+    } else {
+        None
+    };
     let doc = Document::parse(&pdf)?;
     let pages = doc.pages_with_box(NonZeroUsize::MIN, job.page_box)?;
     if pages.is_empty() {
@@ -655,6 +660,9 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
         binding_reason,
     ));
     add_ink(&mut report, measured.ink, press);
+    if let Some(targets) = screen_targets {
+        add_screens(&mut report, &job, &targets, stopped.is_none())?;
+    }
     if plan
         .json
         .object()
@@ -774,17 +782,109 @@ fn add_ink(report: &mut Report<'_>, ink: Option<CompleteInk>, press: Option<Pres
         }
     }
     report.findings.push(finding);
-    if press.is_some()
-        && (!offset_pending(report.plan, "screens").is_empty()
-            || !offset_pending(report.plan, "measurements").is_empty())
-    {
+    if press.is_some() && !offset_pending(report.plan, "measurements").is_empty() {
         report.findings.push(builtin(
             "offset-evidence".into(),
             Stage::Press,
             Status::Unverified,
-            Some("specified screen or measurement conditions have not been confirmed".into()),
+            Some("specified measurement conditions have not been confirmed".into()),
         ));
     }
+}
+
+fn offset_screens(plan: &Plan) -> Result<BTreeMap<Vec<u8>, offset::ScreenTarget>> {
+    use offset::{LineRange, Rational, ScreenTarget};
+    fn rational(value: &Json) -> Result<Rational> {
+        let Some([a, b]) = value.array() else {
+            return Err(super::bad("a screen ruling must be a rational pair"));
+        };
+        Rational::new(
+            a.integer()
+                .ok_or_else(|| super::bad("invalid ruling numerator"))?,
+            b.integer::<i64>()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| super::bad("invalid ruling denominator"))?,
+        )
+    }
+    let plan = plan.json.object().expect("validated plan");
+    let offset = plan["offset"]
+        .object()
+        .expect("validated offset conditions");
+    let screens = offset["screens"]
+        .object()
+        .expect("validated screen targets");
+    screens
+        .iter()
+        .map(|(name, target)| {
+            let target = if let Some(fields) = json::fields(target, &["dotUm"]) {
+                let dot_um = rational(&fields["dotUm"])?;
+                if dot_um <= Rational::ZERO {
+                    return Err(super::bad("offset dotUm must be positive"));
+                }
+                ScreenTarget::NonPeriodic { dot_um }
+            } else {
+                let fields =
+                    json::fields(target, &["cell", "minLpi", "maxLpi"]).ok_or_else(|| {
+                        super::bad("screen target requires a cell and minLpi/maxLpi, or dotUm")
+                    })?;
+                ScreenTarget::Periodic {
+                    cell: crate::rip::screen_cell(&fields["cell"])?,
+                    range: LineRange::lpi(
+                        rational(&fields["minLpi"])?,
+                        rational(&fields["maxLpi"])?,
+                    )?,
+                }
+            };
+            Ok((name.as_bytes().to_vec(), target))
+        })
+        .collect()
+}
+
+fn add_screens(
+    report: &mut Report<'_>,
+    job: &Job,
+    targets: &BTreeMap<Vec<u8>, offset::ScreenTarget>,
+    rendered: bool,
+) -> Result<()> {
+    use offset::ScreenCheck;
+    if !rendered {
+        return Ok(());
+    }
+    let outputs = job
+        .tiff
+        .plates
+        .iter()
+        .filter_map(|(name, value)| match value {
+            Output::Screen(screen) => Some((name.clone(), *screen)),
+            Output::Gray(_) => None,
+        })
+        .collect();
+    let checks = offset::check_screens(job.tiff.dpi, &outputs, targets)?;
+    let mut results = BTreeMap::new();
+    for (plane, outcome) in checks {
+        let (status, reason) = match outcome {
+            ScreenCheck::WithinRange => (Status::Pass, None),
+            ScreenCheck::RulingOutsideRange => (
+                Status::Mismatch,
+                Some("screen ruling outside the approved range"),
+            ),
+            ScreenCheck::DifferentCell => (Status::Mismatch, Some("screen cell or phase differs")),
+            ScreenCheck::NonPeriodic => (Status::Unsupported, Some("non-periodic screen")),
+        };
+        let label = String::from_utf8(plane.clone())
+            .map_err(|_| super::bad("invalid screen plate name"))?;
+        results.insert(label, Json::Text(super::status_name(status).to_owned()));
+        report.findings.push(builtin(
+            format!("offset-screen-{}", hex(&plane)),
+            Stage::Screen,
+            status,
+            reason.map(str::to_owned),
+        ));
+    }
+    if let Some(Json::Object(offset)) = &mut report.offset {
+        offset.insert("screens".into(), Json::Object(results));
+    }
+    Ok(())
 }
 
 fn offset_pending(plan: &Plan, check: &str) -> BTreeMap<String, Json> {

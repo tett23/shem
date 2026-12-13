@@ -120,3 +120,39 @@ fn adr0092_i3_bit_command_recalculates_planes_and_detects_a_changed_tiff() {
     assert!(report.contains(r#""status":"mismatch""#));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn adr0093_a1_report_checks_the_job_screen_ruling_and_phase() {
+    let plan = Plan::read(
+        br#"{
+        "version":1,"mode":"pdf","plates":["C"],"tacPercent":300,
+        "offset":{
+            "stock":"coated","paper":"test sheet","press":"sheet","inkSet":"test ink",
+            "order":["C"],"screens":{"C":{
+                "cell":{"p":2,"q":0,"m":1,"dx":0,"dy":0},
+                "minLpi":[300,1],"maxLpi":[310,1]
+            }},"measurements":{}
+        },
+        "checks":[{"id":"structure","kind":"tag","stage":"tiff","expected":"accepted"}]
+    }"#,
+    )
+    .unwrap();
+    let targets = offset_screens(&plan).unwrap();
+    let mut job = Job::parse(br#"{
+        "dpi":600,"box":"media","plates":{"C":{"kind":"screen","cell":{"p":2,"q":0,"m":1,"dx":0,"dy":0}}},
+        "delivery":{"C":{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[1]}}
+    }"#).unwrap();
+    let mut report = assemble(&plan, BTreeMap::new(), &[]).unwrap();
+    add_screens(&mut report, &job, &targets, false).unwrap();
+    assert_eq!(report.findings.len(), 1);
+    add_screens(&mut report, &job, &targets, true).unwrap();
+    assert_eq!(report.findings.last().unwrap().status, Status::Pass);
+    assert!(report.to_json().contains(r#""screens":{"C":"pass"}"#));
+    let Output::Screen(screen) = job.tiff.plates.get_mut(b"C".as_slice()).unwrap() else {
+        unreachable!();
+    };
+    screen.dx = 1;
+    add_screens(&mut report, &job, &targets, true).unwrap();
+    assert_eq!(report.findings.last().unwrap().status, Status::Mismatch);
+    assert!(report.to_json().contains(r#""screens":{"C":"mismatch"}"#));
+}
