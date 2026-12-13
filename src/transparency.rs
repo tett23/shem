@@ -228,11 +228,37 @@ pub struct Pixel {
     pub alpha: u16,
 }
 
+/// Normal source-over compositing, for RGB or process ink components.
+pub(crate) fn composite_normal<const N: usize>(
+    backdrop: [u16; N],
+    backdrop_alpha: u16,
+    source: [u16; N],
+    source_alpha: u16,
+) -> ([u16; N], u16) {
+    if source_alpha == 0 {
+        return (backdrop, backdrop_alpha);
+    }
+    let result_alpha = union(backdrop_alpha, source_alpha);
+    let a = i128::from(source_alpha);
+    let ar = i128::from(result_alpha);
+    let color = std::array::from_fn(|i| {
+        div(
+            (ar - a) * i128::from(backdrop[i]) + a * i128::from(source[i]),
+            ar,
+        ) as u16
+    });
+    (color, result_alpha)
+}
+
 /// The basic compositing (ISO 32000-2 11.3.3) of a source of color `cs`
 /// and opacity `alpha` over a backdrop: `αr = αb + αs − αb αs` and
 /// `Cr = (1 − αs/αr) Cb + αs/αr ((1 − αb) Cs + αb B(Cb, Cs))`, each
 /// component rounded once.
 pub fn composite(backdrop: Pixel, cs: [u16; 3], alpha: u16, mode: BlendMode) -> Pixel {
+    if mode == BlendMode::Normal {
+        let (color, alpha) = composite_normal(backdrop.color, backdrop.alpha, cs, alpha);
+        return Pixel { color, alpha };
+    }
     if alpha == 0 {
         return backdrop;
     }

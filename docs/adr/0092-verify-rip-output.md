@@ -1,6 +1,6 @@
 # ADR 0092: RIP の入力、分版、網点、TIFF と実機の検査を分ける
 
-Status: superseded-pending [{"part":"受けいれ条件 A3 の実機照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"},{"part":"検査計画の tag の期待値","by":["docs/adr/0099-check-selected-plate-tiff-tags.md"],"kind":"supplement"}]
+Status: superseded-pending [{"part":"受けいれ条件 A3 の実機照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"},{"part":"検査計画の tag の期待値","by":["docs/adr/0099-check-selected-plate-tiff-tags.md"],"kind":"supplement"},{"part":"PDF/X-4 入力規則の根拠と RIP・入稿条件の判定","by":["docs/adr/0101-align-pdf-x4-decisions-with-golem.md"],"kind":"replace"}]
 
 ## 文脈
 

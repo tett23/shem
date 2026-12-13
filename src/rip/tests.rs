@@ -400,6 +400,34 @@ mod pdf_production {
         }
     }
 
+    fn page_pdf_x4(resources: &str, ops: &str) -> Vec<u8> {
+        page_pdf_x4_with_page_intent(resources, ops, "")
+    }
+
+    fn page_pdf_x4_with_page_intent(resources: &str, ops: &str, page_intent: &str) -> Vec<u8> {
+        let xmp = include_str!("../rip_input/pdfx4/test-xmp.xml");
+        let metadata = format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+            xmp.len()
+        );
+        let profile = fixture_proof_profile();
+        let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
+        stream.extend(profile);
+        stream.extend_from_slice(b"\nendstream");
+        let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
+        crate::pdf::tests::build_pdf_bytes(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] /Metadata 7 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << {resources} >> /Contents 4 0 R {page_intent} >>").into_bytes(),
+                contents.into_bytes(),
+                b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 6 0 R >>".to_vec(),
+                stream,
+                metadata.into_bytes(),
+            ], "/ID [(0000000000000000)(0000000000000001)]",
+        )
+    }
+
     fn platefile(pdf: &[u8], entries: &str) -> String {
         let hash: String = crate::rip_input::digest(pdf)
             .iter()
@@ -504,23 +532,50 @@ mod pdf_production {
             ..Default::default()
         };
         let job = tiff_job(&[]);
-        let pdf = page_pdf(
-            "0 0 1 1",
+        let pdf = page_pdf_x4(
             "/ExtGState << /Bad << /HT << /HalftoneType 6 >> >> >>",
             "0 0 1 1 re f",
-            &[],
         );
         let error = job.render_pdf(&pdf, None, options).unwrap_err();
         assert!(error.message().contains("HalftoneType"));
-        let pdf = page_pdf(
-            "0 0 1 1",
+        let pdf = page_pdf_x4(
             "/ExtGState << /HT1 << /HT << /HalftoneType 1 >> >> >>",
             "0 0 1 1 re f",
-            &[],
         );
         let pages = job.render_pdf(&pdf, None, options).unwrap();
         assert!(pages[0].ignored_embedded_halftone);
         assert_eq!(pages[0].plates.len(), 4);
+    }
+
+    #[test]
+    fn adr0101_i3_pdf_x4_rip_uses_the_catalog_profile() {
+        let job = tiff_job(&[]);
+        let pdf =
+            page_pdf_x4_with_page_intent("", "0 0 1 1 re f", "/OutputIntents [<< /S /GTS_PDFX >>]");
+        let strict = PdfRipOptions {
+            mode: RipMode::PdfX4,
+            ..Default::default()
+        };
+        assert!(job.render_pdf(&pdf, None, strict).is_ok());
+        assert!(
+            job.render_pdf(&pdf, None, PdfRipOptions::default())
+                .unwrap_err()
+                .message()
+                .contains("DestOutputProfile")
+        );
+
+        let mut other = fixture_proof_profile();
+        other[80] ^= 1;
+        let explicit = PdfRipOptions {
+            profile: Some(&other),
+            ..strict
+        };
+        assert!(
+            job.render_pdf(&pdf, None, explicit)
+                .unwrap_err()
+                .message()
+                .contains("cannot replace the Catalog output profile")
+        );
     }
 
     #[test]
@@ -566,7 +621,7 @@ mod pdf_production {
             "/ColorSpace << /First [/Separation /Spot /DeviceCMYK {MAGENTA}] /Second [/Separation /Spot /DeviceCMYK {}] >>",
             MAGENTA.replace("/N 1", "/N 2")
         );
-        let duplicate = page_pdf("0 0 1 1", &resources, "/First cs 1 scn 0 0 1 1 re f", &[]);
+        let duplicate = page_pdf_x4(&resources, "/First cs 1 scn 0 0 1 1 re f");
         let manifest = platefile(
             &duplicate,
             r#"{"name":"Spot","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}"#,
@@ -577,7 +632,7 @@ mod pdf_production {
         assert!(err.message().contains("conflicting Separation definitions"));
 
         let resources = format!("/ColorSpace << /N [/DeviceN [/Spot] /DeviceCMYK {MAGENTA}] >>");
-        let missing = page_pdf("0 0 1 1", &resources, "/N cs 1 scn 0 0 1 1 re f", &[]);
+        let missing = page_pdf_x4(&resources, "/N cs 1 scn 0 0 1 1 re f");
         let manifest = platefile(
             &missing,
             r#"{"name":"Spot","role":"spot","cmyk":[0,65535,0,0],"maxUm":null}"#,

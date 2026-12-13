@@ -58,6 +58,11 @@ impl ProofPage {
         self.profile.sha256
     }
 
+    /// Whether the selected profile can provide its own paper white.
+    pub fn has_media_white(&self) -> bool {
+        self.profile.usable_media_white().is_some()
+    }
+
     pub fn planar(&self) -> &Planar {
         &self.planar
     }
@@ -127,11 +132,32 @@ impl ProofPage {
         simulation: Simulation,
         space: DisplaySpace,
     ) -> Result<ProofImage> {
+        self.image_with_calibration(visible, simulation, space, None)
+    }
+
+    /// Simulates an explicit paper white in normalized CIE XYZ (D50).
+    /// The supplied value replaces the profile's media white and keeps its black point.
+    pub fn image_with_paper_white(
+        &self,
+        visible: &[bool],
+        xyz_d50: [Fixed; 3],
+        space: DisplaySpace,
+    ) -> Result<ProofImage> {
+        self.image_with_calibration(visible, Simulation::default(), space, Some(xyz_d50))
+    }
+
+    fn image_with_calibration(
+        &self,
+        visible: &[bool],
+        simulation: Simulation,
+        space: DisplaySpace,
+        paper: Option<[Fixed; 3]>,
+    ) -> Result<ProofImage> {
         let page = &self.planar;
         if visible.len() != page.planes.len() {
             return Err(Error::new("a soft-proof mask needs one setting per plate"));
         }
-        let sim = self.profile.calibration(simulation)?;
+        let sim = self.profile.calibration(simulation, paper)?;
         let color = DisplayTransform::new(space)?;
         let mut spots: Vec<_> = page.planes[4..]
             .iter()

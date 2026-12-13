@@ -14,8 +14,10 @@ use crate::offset::{
 };
 use crate::pdf::Document;
 use crate::render::{PageGeometry, PageLayout, Planar};
-use crate::rip::{GrayDepth, Job, Output, PdfRipOptions, PlateFile, PlateTiff};
-use crate::rip_input::{Digest, Status, digest, tiff};
+use crate::rip::{
+    GrayDepth, Job, Output, PdfRipOptions, PlateFile, PlateTiff, ProductionFailure, RipMode,
+};
+use crate::rip_input::{Digest, Status, digest, pdfx4, tiff};
 
 use super::{
     Check, Finding, Kind, Observation, PageSize, Plan, Point, Report, Stage, Value, assemble, hex,
@@ -29,6 +31,7 @@ const HELP: &str = "usage: shem rip-check <input.pdf> --plates <plates.json> --j
   --plan    Required checks and expected values
   --output  Existing TIFF directory to inspect (read only)
   Write a JSON report to stdout.
+  shem rip-check reports PDF/X-4 input results separately from RIP and delivery checks.
 ";
 
 struct Args<'a> {
@@ -580,11 +583,11 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
         None
     };
     let doc = Document::parse(&pdf)?;
-    let pages = doc.pages_with_box(NonZeroUsize::MIN, job.page_box)?;
-    if pages.is_empty() {
+    let parsed_pages = doc.pages_with_box(NonZeroUsize::MIN, job.page_box)?;
+    if parsed_pages.is_empty() {
         return Err(super::bad("the PDF has no pages"));
     }
-    let pages: Vec<_> = pages
+    let pages: Vec<_> = parsed_pages
         .iter()
         .map(|page| {
             let layout = PageLayout::new(page, job.tiff.dpi)?;
@@ -634,22 +637,29 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
         page_box: job.page_box,
         profile: None,
     };
-    let render = if bound {
-        job.tiff.render_pdf_with(
+    let conformance =
+        (plan.mode == RipMode::PdfX4).then(|| pdfx4::inspect_pages(&doc, &parsed_pages));
+    let input_rejection = conformance.as_ref().and_then(pdfx4::InputReport::rejection);
+    let invalid_binding =
+        (!bound).then(|| Error::new("the PDF, plate instructions, job and plan disagree"));
+    let render = (bound && input_rejection.is_none()).then(|| {
+        job.tiff.render_pdf_checked(
             &pdf,
             Some(&plate_bytes),
             options,
+            &doc,
+            &parsed_pages,
             |contone, geometry, profile| measured.page(&plan, contone, geometry, profile),
         )
-    } else {
-        Err(Error::new(
-            "the PDF, plate instructions, job and plan disagree",
-        ))
-    };
-    let stopped = render.as_ref().err();
+    });
+    let failure = render.as_ref().and_then(|result| result.as_ref().err());
+    let stopped = input_rejection
+        .as_ref()
+        .or(invalid_binding.as_ref())
+        .or_else(|| failure.map(ProductionFailure::error));
     let generated = render
         .as_ref()
-        .ok()
+        .and_then(|result| result.as_ref().ok())
         .map(|pages| predicted(pages))
         .transpose()?;
     if stopped.is_some() {
@@ -712,20 +722,34 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
 
     let mut report = assemble(&plan, inputs, &observations)?;
     report.findings.extend(tiff.findings);
-    let binding_reason = stopped.map(ToString::to_string);
-    let status = if stopped.is_none() {
-        Status::Pass
-    } else if !bound {
-        Status::Mismatch
-    } else {
-        Status::Unsupported
-    };
+    report.conformance = conformance;
+    report.rip_capability = Some(match &failure {
+        Some(ProductionFailure::Rip(_)) => Status::Unsupported,
+        Some(ProductionFailure::Delivery(_)) | None if stopped.is_some() => Status::Unverified,
+        _ => Status::Pass,
+    });
     report.findings.push(builtin(
         "input-binding".into(),
         Stage::Input,
-        status,
-        binding_reason,
+        if bound {
+            Status::Pass
+        } else {
+            Status::Mismatch
+        },
+        invalid_binding.as_ref().map(ToString::to_string),
     ));
+    if let Some(failure) = failure {
+        let (id, stage, status) = match failure {
+            ProductionFailure::Rip(_) => ("rip-capability", Stage::Contone, Status::Unsupported),
+            ProductionFailure::Delivery(_) => ("delivery-input", Stage::Press, Status::Mismatch),
+        };
+        report.findings.push(builtin(
+            id.into(),
+            stage,
+            status,
+            Some(failure.error().to_string()),
+        ));
+    }
     add_ink(&mut report, measured.ink, press);
     if let Some(targets) = screen_targets {
         add_screens(&mut report, &job, &targets, stopped.is_none())?;

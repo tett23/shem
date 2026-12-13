@@ -9,6 +9,43 @@ fn fixture_pdf() -> Vec<u8> {
 }
 
 fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
+    fixture_pdf_with_intent(ops, "")
+}
+
+fn fixture_pdf_with_intent(ops: &str, identifier: &str) -> Vec<u8> {
+    fixture_pdf_parts(
+        ops,
+        identifier,
+        Some(include_str!("../../pdfx4/test-xmp.xml")),
+        "/ID [(original-id-0001)(revision-id-0001)]",
+    )
+}
+
+fn x4_identifier_fixture(metadata: Option<&str>, trailer: &str, has_intent: bool) -> Vec<u8> {
+    let identifier = if has_intent {
+        "/OutputConditionIdentifier (Fixture)"
+    } else {
+        ""
+    };
+    fixture_pdf_parts("1 0 0 0 k 0 0 1 1 re f", identifier, metadata, trailer)
+}
+
+fn fixture_pdf_parts(
+    ops: &str,
+    identifier: &str,
+    metadata: Option<&str>,
+    trailer: &str,
+) -> Vec<u8> {
+    let metadata_ref = if metadata.is_some() {
+        "/Metadata 7 0 R"
+    } else {
+        ""
+    };
+    let metadata = metadata.unwrap_or_default();
+    let xmp = format!(
+        "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{metadata}\nendstream",
+        metadata.len()
+    );
     let profile = crate::color::fixture_proof_profile();
     let mut stream = format!("<< /Length {} /N 4 >>\nstream\n", profile.len()).into_bytes();
     stream.extend(profile);
@@ -16,15 +53,20 @@ fn fixture_pdf_with_operators(ops: &str) -> Vec<u8> {
     let contents = format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len());
     crate::pdf::tests::build_pdf_bytes(
         &[
-            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
+            format!("<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] {metadata_ref} >>")
+                .into_bytes(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>"
                 .to_vec(),
             contents.into_bytes(),
-            b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 6 0 R >>".to_vec(),
+            format!("<< /Type /OutputIntent /S /GTS_PDFX {identifier} /DestOutputProfile 6 0 R >>")
+                .into_bytes(),
             stream,
+            xmp.into_bytes(),
+            b"<< /GTS_PDFXVersion (PDF/X-4) /Title (Fixture) /ModDate (D:20261213090000+09'00') >>"
+                .to_vec(),
         ],
-        "",
+        trailer,
     )
 }
 
@@ -739,4 +781,223 @@ fn adr0098_a1_general_visual_needs_no_receipt() {
     let (code, report) = fixture.run(&plan);
     assert_eq!(code, 0);
     assert_eq!(finding(&report, "visual")["status"].text(), Some("pass"));
+}
+
+#[test]
+fn adr0101_i3_a3_rip_and_check() {
+    // The legacy fixture has a usable profile, but lacks OutputConditionIdentifier.
+    let fixture = EvidenceFixture::new("x4-rule-report");
+    let plan = |mode| {
+        format!(
+            r#"{{"version":1,"mode":"{mode}","plates":["C","M","Y","K"],"tacPercent":400,"checks":[{{"id":"input","stage":"input","kind":"plateSet","expected":4}}]}}"#
+        )
+    };
+    let (code, report) = fixture.run(&plan("pdf"));
+    assert_eq!(code, 0);
+    assert!(!report.object().unwrap().contains_key("inputConformance"));
+    let (code, report) = fixture.run(&plan("pdfx4"));
+    assert_eq!(code, 1);
+    let report = report.object().unwrap();
+    assert_eq!(
+        report["inputConformance"].object().unwrap()["aggregate"].text(),
+        Some("violation")
+    );
+    // Rejection by an input rule tells us nothing about RIP capability.
+    assert_eq!(
+        report["production"].object().unwrap()["ripCapability"].text(),
+        Some("unverified")
+    );
+    let job = Job::parse(fixture.job.as_bytes()).unwrap();
+    let result = job.tiff.render_pdf(
+        &fixture.pdf,
+        Some(fixture.manifest.as_bytes()),
+        PdfRipOptions {
+            mode: crate::rip::RipMode::PdfX4,
+            ..PdfRipOptions::default()
+        },
+    );
+    let Some(error) = result.err() else {
+        panic!("a PDF/X-4 input violation did not stop RIP")
+    };
+    assert!(error.to_string().contains("PDF/X-4 input violation"));
+}
+
+#[test]
+fn adr0101_i3_reports_an_embedded_screen_requirement_as_delivery() {
+    let fixture = EvidenceFixture::with_pdf(
+        "x4-delivery-separation",
+        fixture_pdf_with_intent(
+            "1 0 0 0 k 0 0 1 1 re f",
+            "/OutputConditionIdentifier (Fixture)",
+        ),
+    );
+    let plan = r#"{"version":1,"mode":"pdfx4","plates":["C","M","Y","K"],"tacPercent":400,"checks":[{"id":"input","stage":"input","kind":"plateSet","expected":4}]}"#;
+    let (code, original) = fixture.run(plan);
+    assert_eq!(code, 0, "{original:?}");
+    let required = fixture.job.replace(
+        r#""embeddedScreenRequired":false"#,
+        r#""embeddedScreenRequired":true"#,
+    );
+    std::fs::write(fixture.root.join("job.json"), required).unwrap();
+    for mode in ["pdfx4", "pdf"] {
+        let current = plan.replace("pdfx4", mode);
+        let (code, report) = fixture.run(&current);
+        assert_eq!(code, 1);
+        let report = report.object().unwrap();
+        if mode == "pdfx4" {
+            assert_eq!(
+                report["inputConformance"],
+                original.object().unwrap()["inputConformance"]
+            );
+        } else {
+            assert!(!report.contains_key("inputConformance"));
+        }
+        let production = report["production"].object().unwrap();
+        assert_eq!(production["ripCapability"].text(), Some("unverified"));
+        assert!(
+            production["deliveryChecks"]
+                .array()
+                .unwrap()
+                .iter()
+                .any(|check| {
+                    let fields = check.object().unwrap();
+                    fields["id"].text() == Some("delivery-input")
+                        && fields["status"].text() == Some("mismatch")
+                })
+        );
+    }
+}
+
+const PDFX4_IDENTIFIER_PLAN: &str = r#"{"version":1,"mode":"pdfx4","plates":["C","M","Y","K"],"tacPercent":400,"checks":[{"id":"input","stage":"input","kind":"plateSet","expected":4}]}"#;
+
+fn x4_result<'a>(report: &'a Json, id: &str) -> &'a str {
+    report.object().unwrap()["inputConformance"]
+        .object()
+        .unwrap()["rules"]
+        .array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::object)
+        .find(|rule| rule["id"].text() == Some(id))
+        .and_then(|rule| rule["verdict"].text())
+        .unwrap_or_else(|| panic!("no PDF/X-4 rule {id}: {report:?}"))
+}
+
+#[test]
+fn adr0103_i1_i2_a1_document_identifiers() {
+    let xmp = include_str!("../../pdfx4/test-xmp.xml");
+    let id = "/ID [(original-id-0001)(revision-id-0001)]";
+    let cases = [
+        (Some(xmp.to_owned()), id, "trailer-id", "satisfied"),
+        (Some(xmp.to_owned()), "", "trailer-id", "violation"),
+        (None, id, "xmp-catalog-metadata", "violation"),
+        (
+            None,
+            "/ID [(original-id-0001)(revision-id-0001)] /Info 8 0 R",
+            "pdfx4-declaration",
+            "violation",
+        ),
+        (
+            Some(xmp.replace("xmpMM:VersionID=\"1\"", "xmpMM:VersionID=\"\"")),
+            id,
+            "xmp-version-id",
+            "violation",
+        ),
+        (
+            Some(xmp.to_owned()),
+            "/ID [(original-id-0001)(revision-id-0001)] /Info 8 0 R",
+            "xmp-info-dates",
+            "satisfied",
+        ),
+        (
+            Some(xmp.replace(">Fixture<", ">Different<")),
+            "/ID [(original-id-0001)(revision-id-0001)] /Info 8 0 R",
+            "xmp-info-text",
+            "violation",
+        ),
+    ];
+    let previous = x4_identifier_fixture(Some(xmp), id, true);
+    let last_xref = previous
+        .rsplit(|&byte| byte == b'\n')
+        .nth(2)
+        .map(|line| std::str::from_utf8(line).unwrap().parse::<usize>().unwrap())
+        .unwrap();
+    let mut updated = previous;
+    let next_xref = updated.len();
+    updated.extend(
+        format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 9 /Root 1 0 R /Prev {last_xref} /ID [(incomplete)] >>\nstartxref\n{next_xref}\n%%EOF\n").bytes()
+    );
+    let fixture = EvidenceFixture::with_pdf("x4-identifiers-incremental", updated);
+    let (_, report) = fixture.run(PDFX4_IDENTIFIER_PLAN);
+    assert_eq!(x4_result(&report, "trailer-id"), "violation");
+    assert_eq!(x4_result(&report, "xmp-document-id"), "satisfied");
+
+    for (index, (metadata, trailer, rule, expected)) in cases.into_iter().enumerate() {
+        let pdf = x4_identifier_fixture(metadata.as_deref(), trailer, true);
+        let fixture = EvidenceFixture::with_pdf(&format!("x4-identifiers-{index}"), pdf);
+        let (code, report) = fixture.run(PDFX4_IDENTIFIER_PLAN);
+        assert_eq!(x4_result(&report, rule), expected);
+        if index == 0 {
+            assert_eq!(code, 0, "{report:?}");
+        }
+        if index == 1 {
+            assert_eq!(x4_result(&report, "xmp-document-id"), "satisfied");
+        }
+        if index == 2 {
+            assert_eq!(x4_result(&report, "trailer-id"), "satisfied");
+        }
+    }
+}
+
+#[test]
+fn adr0103_i3_a2_rip_gate() {
+    let xmp = include_str!("../../pdfx4/test-xmp.xml");
+    let id = "/ID [(original-id-0001)(revision-id-0001)]";
+    for (index, (metadata, has_intent, rule, verdict)) in [
+        (xmp.to_owned(), true, "pdfx4-declaration", "satisfied"),
+        (
+            xmp.to_owned(),
+            false,
+            "output-condition-identifier",
+            "violation",
+        ),
+        (
+            xmp.replace("PDF/X-4", "PDF/X-4p"),
+            true,
+            "pdfx4-declaration",
+            "violation",
+        ),
+        (
+            format!("<!DOCTYPE x:xmpmeta SYSTEM 'urn:unsupported'>{xmp}"),
+            true,
+            "pdfx4-declaration",
+            "indeterminate",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pdf = x4_identifier_fixture(Some(&metadata), id, has_intent);
+        let fixture = EvidenceFixture::with_pdf(&format!("x4-id-gate-{index}"), pdf);
+        let (code, report) = fixture.run(PDFX4_IDENTIFIER_PLAN);
+        assert_eq!(x4_result(&report, rule), verdict);
+        assert_eq!(code, i32::from(verdict != "satisfied"));
+        let job = Job::parse(fixture.job.as_bytes()).unwrap();
+        let result = job.tiff.render_pdf(
+            &fixture.pdf,
+            Some(fixture.manifest.as_bytes()),
+            PdfRipOptions {
+                mode: crate::rip::RipMode::PdfX4,
+                ..PdfRipOptions::default()
+            },
+        );
+        if verdict == "satisfied" {
+            assert!(result.is_ok());
+        } else {
+            assert!(result.unwrap_err().message().contains(rule));
+        }
+        let (code, normal) = fixture.run(&PDFX4_IDENTIFIER_PLAN.replace("pdfx4", "pdf"));
+        assert_eq!(code, 0);
+        assert!(!normal.object().unwrap().contains_key("inputConformance"));
+    }
 }
