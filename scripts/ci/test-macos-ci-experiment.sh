@@ -66,3 +66,38 @@ if sh "$harness" verify bundle >/dev/null 2>&1; then
     exit 1
 fi
 echo 'adr0108_i2_ci_missing_artifact passed'
+
+# A cold split must run after its build even though the warm-only seed was skipped.
+workflow=$(dirname "$harness")/../../.github/workflows/experiment-macos-ci-split.yml
+if ! awk '
+    /^  split-run:/ { split_run = 1; next }
+    /^  [a-z]/ { split_run = 0 }
+    split_run && /if:/ && /!cancelled\(\)/ &&
+        /needs\.plan\.result == .success./ &&
+        /needs\.split-build\.result == .success./ { ready = 1 }
+    END { exit !ready }
+' "$workflow"; then
+    echo 'cold split-run lacks the explicit status check needed for a skipped seed' >&2
+    exit 1
+fi
+echo 'adr0108_a2_cold_split_keeps_running_after_skipped_seed passed'
+
+# All repeats restore the same completed seed from this run attempt.
+sh "$harness" warm-save warm
+mv target seed-target
+if GITHUB_RUN_ATTEMPT=2 sh "$harness" warm-restore warm >/dev/null 2>&1; then
+    echo 'restored a warm seed from a foreign attempt' >&2
+    exit 1
+fi
+test ! -e target
+SHEM_EXPERIMENT_REPEAT=2 sh "$harness" warm-restore warm
+cmp target/debug/shem seed-target/debug/shem
+mv target restored-target
+mv warm/target.tar.gz saved-target.tar.gz
+if sh "$harness" warm-restore warm >/dev/null 2>&1; then
+    echo 'missing warm cache accepted' >&2
+    exit 1
+fi
+test ! -e target
+mv saved-target.tar.gz warm/target.tar.gz
+echo 'adr0108_i2_warm_seed_requires_an_identical_artifact passed'
