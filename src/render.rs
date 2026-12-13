@@ -34,6 +34,7 @@ mod mesh;
 mod pattern;
 mod proof;
 mod separation;
+pub(crate) use separation::catalog_output_profile;
 mod shading;
 mod text_context;
 
