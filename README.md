@@ -154,6 +154,16 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### Preview a cover or dust jacket
+
+Pass a one-page Golem PDF and its matching `finishing.json` to inspect the trim and panel folds. Use `--box trim` for the finished area or `--box bleed` to see the bleed.
+
+```sh
+shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.pdf preview.png
+```
+
+The optional `--pp` flag simulates the declared gloss or matte lamination in the preview PNG. Use `--guides` to show the trim, spine, and flap boundaries separately. Press and plate outputs are produced through the existing RIP commands.
+
 ### Inspect RIP inputs
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.

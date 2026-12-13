@@ -156,6 +156,19 @@ shem text book.pdf --pages 2-4 --literal 図版
 shem text book.pdf --format json
 ```
 
+### 表紙とブックカバーのプレビュー
+
+Golem が出力した一ページの PDF と対応する `finishing.json` を指定すると、断裁とパネルの折り線を確認できます。
+仕上がりには `--box trim`、塗り足しまで含めるには `--box bleed` を使います。
+
+```sh
+shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.pdf preview.png
+```
+
+`--pp` は指定されたグロスまたはマットの PP をプレビュー PNG で概算します。
+`--guides` は断裁線、背、袖の境界を重ねます。
+分版と製版には既存の RIP コマンドを使います。
+
 ### RIP の入力検査
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
