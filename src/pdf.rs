@@ -11,6 +11,8 @@ pub mod lexer;
 #[cfg(test)]
 pub(crate) mod mark;
 mod rebuild;
+mod text_encoding;
+pub(crate) use text_encoding::pdf_doc_char;
 mod xref;
 
 use std::collections::{BTreeMap, BTreeSet};
