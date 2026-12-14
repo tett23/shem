@@ -1490,6 +1490,21 @@ macOS のネイティブ Rust キャッシュには、保存と復元の両方�
 時刻がそろう試行が 20 件に満たない場合は参考値を報告する。
 計測と報告はマージの必須チェックに加えない（[予算の一覧](budgets.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 
+定期のワークフローの失敗は、報告のワークフロー `.github/workflows/ci-failure.yml` が、ラベル `ci-failure` の issue にする（[ADR 0114](adr/0114-report-scheduled-fuzz-failures-in-issues.md)、[dotfiles ADR 0166](https://github.com/tett23/dotfiles/blob/master/docs/adr/0166-accept-adrs-with-measured-conditions.md)）。
+報告のワークフローは、`on.workflow_run` で、`on.schedule` を持つすべてのワークフロー（今は `Fuzz` だけ）の完了を受ける。
+動くのは、見張るワークフローの実行が `main` の上の `schedule` か `workflow_dispatch` の実行で、結論が `cancelled` でないときだけである。
+ジョブの権限は `actions: read`、`contents: read`、`issues: write` だけで、打ち切りは 5 分である。
+ジョブは、dotfiles を 40 桁のコミットに固定して `.ci-tools` にチェックアウトし、`bin/report-ci-failure --run <実行の番号> fuzz` を動かす。
+このスクリプトは、実行の中で結論が `success`、`skipped`、`neutral` のどれでもないジョブごとに、issue を作るか、同じ題の開いた issue にコメントを足す。issue は閉じない。
+shem のリポジトリはチェックアウトせず、ビルド、テスト、`cargo` は動かさない。
+見張られるワークフローには、書き込みの権限も報告の段も足さない。
+`scripts/ci/test-ci-failure-workflow.sh` が、通常の CI の `rust (ubuntu-24.04)` のジョブで、これらの性質を確かめる。
+
+CI で確かめる受けいれ条件は、結果を待たずに ADR を採択し、満たさないことを issue で追う。
+数の条件は予算の一覧の行にし、`ci-budget.yml` の `bin/budget-check` がラベル `budget-violation` の issue で追う。プルリクエストの CI の所要時間（[ADR 0056](adr/0056-budget-ci-latency.md) の A1）はこれにあたる。
+定期のワークフローのジョブの成否で決まる条件は、上の `ci-failure` の issue で追う。
+CI の構成を何組か並べて比べる条件（[ADR 0100](adr/0100-reduce-macos-ci-test-build-time.md) の A2、[ADR 0108](adr/0108-trial-split-macos-ci.md) の A1）は、まだこの仕組みにつないでおらず、その ADR は結果を待つ。
+
 ## fuzzing
 
 壊れた入力でパニックせず、時間とメモリを使い尽くさないことを、カバレッジを手がかりにする fuzzing で確かめる（[ADR 0081](adr/0081-coverage-guided-fuzzing.md)）。
@@ -1499,8 +1514,9 @@ fuzzer から入力を受けて shem の関数を呼ぶ関数を、ターゲッ�
 - ターゲットは、`render`（`Document::parse` で開き、最初の 3 ページを 18 DPI で二つの `FontCache` で描き、ページごとに二つの結果が等しいことを表明する）、`inflate`、`ccitt`、`jbig2`、`jpeg`、`jpx`、`content`、`image` である。`ccitt` は先頭の 4 バイトを `Params` として、`jbig2` は先頭の 2 バイトを globals の長さとして読む。頭の長さに足りない入力は、足りない分を 0 として読む。`jbig2` は、ページの画像のバイト数の上限 `limit` に 2^16 を渡す。仕事の上限は 2^22 + 2^20 になり、大きな画像の仕事は `render` が PDF の `Width` と `Height` を通して試す（[ADR 0083](adr/0083-bound-jbig2-decoding-work.md)）。
 - ビルドは、`rust-toolchain.toml` の版で `cargo fuzz build -O -a -s none` とする。デバッグの表明と整数のあふれの検査を有効にし、AddressSanitizer は付けない。
 - 種の入力は、`scripts/ci/fuzz-seeds.sh` がリポジトリのファイルからターゲットごとに集める。`ccitt` の種は、`tests/fixtures/ccitt/` の符号に `Params` の 4 バイトを付けて `fuzz/seeds/ccitt/` に置く。`jbig2` と `content` は空から始める。
-- 定期の CI（`.github/workflows/fuzz.yml`）は、毎日一度と `workflow_dispatch` で、`ubuntu-24.04` でターゲットごとのジョブを走らせる。各ジョブは `-max_total_time=600 -timeout=10 -rss_limit_mb=2048 -max_len=2097152` で走らせる。権限は `contents: read` だけで、issue やコメントは書かない。コーパスは `cargo fuzz cmin` で縮めてから、ターゲットごとに `actions/cache` に置く。
+- 定期の CI（`.github/workflows/fuzz.yml`）は、毎日一度と `workflow_dispatch` で、`ubuntu-24.04` でターゲットごとのジョブを走らせる。各ジョブは `-max_total_time=600 -timeout=10 -rss_limit_mb=2048 -max_len=2097152` で走らせる。権限は `contents: read` だけで、このワークフローは issue やコメントを書かない。コーパスは `cargo fuzz cmin` で縮めてから、ターゲットごとに `actions/cache` に置く。
 - パニック、時間切れ、メモリの超過、`render` の二つの結果の違いを見つけたジョブは失敗し、`fuzz/artifacts/<ターゲット>/` を成果物に上げる。
+- 失敗したジョブは、報告のワークフロー（`.github/workflows/ci-failure.yml`）が、ラベル `ci-failure`、題 `定期の fuzz の失敗: fuzz (<ターゲット>)` の issue にする。同じ題の開いた issue があれば、番号の最も小さいものにコメントを足す。issue の本文の実行の URL から、成果物に上げた入力をたどれる。報告のワークフローの起動と権限は「CI の実行と時間予算」の節に書く（[ADR 0114](adr/0114-report-scheduled-fuzz-failures-in-issues.md)、[dotfiles ADR 0166](https://github.com/tett23/dotfiles/blob/master/docs/adr/0166-accept-adrs-with-measured-conditions.md)）。
 - 見つけた入力は、`cargo fuzz run -O -a -s none <ターゲット> <入力>` で再現してから直す。パニックを仕様がすでに定めるエラーに直すだけの変更は [ADR 0081](adr/0081-coverage-guided-fuzzing.md) の下で行い、新しい上限を置く変更と振る舞いを変える変更は新しい ADR から始める。
 - 直した入力は `tests/fixtures/fuzz/<ターゲット>/` に置き、退行のテストが通常の CI の `cargo test` でそこのすべてのファイルをターゲットの関数に通す。まだ直していない入力は `tests/fixtures/fuzz-pending/<ターゲット>/` に置き、退行のテストは読まない。
 
