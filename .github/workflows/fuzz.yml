@@ -1,8 +1,8 @@
 name: Fuzz
 
 # Coverage-guided fuzzing of every target, once a day (docs/adr/0081). A
-# finding fails its job and uploads the input; nothing is written to the
-# repository, its issues or its pull requests.
+# finding fails its job and uploads the input. This workflow writes nothing;
+# ci-failure.yml turns its failed jobs into issues (docs/adr/0114).
 on:
   schedule:
     - cron: '17 3 * * *'
