@@ -1,6 +1,6 @@
 # ADR 0097: Aleph と加工面プレビューの照明の計算規則をそろえる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
