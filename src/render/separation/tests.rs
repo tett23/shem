@@ -530,3 +530,143 @@ fn adr0105_i2_isolated_child_and_outer_opacity() {
         [16384, 16384, 0, 32767]
     );
 }
+
+#[test]
+fn adr0086_a1_opm0_paints_zero_cmyk_components_and_keeps_spots() {
+    for (opm, cyan) in [(0, 0), (1, 65535)] {
+        let data = page_pdf(
+            "0 0 2 1",
+            &format!(
+                "/ColorSpace << /Spot [/Separation /Spot /DeviceCMYK {TINT}] >> \
+                 /ExtGState << /Over << /op true /OPM {opm} >> >>"
+            ),
+            "1 0 0 0 k 0 0 2 1 re f /Over gs /Spot cs 1 scn 0 0 2 1 re f \
+             0 0 0 1 k 0 0 1 1 re f",
+            &[],
+        );
+        let doc = Document::parse(&data).unwrap();
+        let session = Session::new(&doc, 72).unwrap();
+        let (page, _) = session
+            .render_separations(0, Some(&fixture_proof_profile()))
+            .unwrap();
+        assert_eq!(page.planes[0].samples, [cyan, 65535], "OPM {opm}");
+        assert_eq!(page.planes[1].samples, [0, 0], "OPM {opm}");
+        assert_eq!(page.planes[2].samples, [0, 0], "OPM {opm}");
+        assert_eq!(page.planes[3].samples, [65535, 0], "OPM {opm}");
+        assert_eq!(page.planes[4].samples, [65535, 65535], "OPM {opm}");
+    }
+}
+
+#[test]
+fn adr0086_a1_hiding_a_plate_does_not_resurrect_knocked_out_plates() {
+    use crate::color::{DisplaySpace, Simulation};
+
+    let bytes = page_pdf(
+        "0 0 2 1",
+        &format!("/ColorSpace << /Spot [/Separation /Spot /DeviceCMYK {TINT}] >>"),
+        "1 0 0 0 k 0 0 2 1 re f /Spot cs 1 scn 0 0 1 1 re f",
+        &[],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_proof_page(0, Some(&proof_profile_with_black()))
+        .unwrap();
+    let display = |visible: [bool; 5]| {
+        page.image(&visible, Simulation::default(), DisplaySpace::Srgb)
+            .unwrap()
+            .rgba
+    };
+    let paper = display([false; 5]);
+    let without_spot = display([true, true, true, true, false]);
+    assert_eq!(without_spot[..4], paper[..4]);
+    assert_ne!(without_spot[4..], paper[4..]);
+    assert_eq!(without_spot[4..], display([true; 5])[4..]);
+    assert_eq!(page.planar().planes[0].samples, [0, 65535]);
+    assert_eq!(page.planar().planes[4].samples, [65535, 0]);
+}
+
+#[test]
+fn adr0086_a1_two_overlapping_spots_follow_the_compositing_formula() {
+    use crate::color::{D50, DisplaySpace, DisplayTransform, ProofProfile, Simulation};
+    use crate::fixed::Fixed;
+
+    // A DeviceGray alternate has the known XYZ of D50 times its gray value.
+    let tint = |c1: &str| format!("<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [{c1}] /N 1 >>");
+    let bytes = page_pdf(
+        "0 0 4 1",
+        &format!(
+            "/ColorSpace << /A [/Separation /A /DeviceGray {}] \
+             /B [/Separation /B /DeviceGray {}] >> \
+             /ExtGState << /Over << /op true >> >>",
+            tint(".75"),
+            tint(".5")
+        ),
+        ".0625 0 0 0 k 0 0 4 1 re f /Over gs /A cs 1 scn 1 0 1 1 re f 3 0 1 1 re f \
+         /B cs 1 scn 2 0 2 1 re f",
+        &[],
+    );
+    let doc = Document::parse(&bytes).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let data = proof_profile_with_black();
+    let (page, _) = session.render_proof_page(0, Some(&data)).unwrap();
+    assert_eq!(page.planar().planes[4].samples, [0, 65535, 0, 65535]);
+    assert_eq!(page.planar().planes[5].samples, [0, 0, 65535, 65535]);
+    let cyan = page.planar().planes[0].samples[0];
+    assert_ne!(cyan, 0);
+    assert_eq!(page.planar().planes[0].samples, [cyan; 4]);
+
+    // Each spot factor is the XYZ of its alternate at the tint over the XYZ
+    // of the untinted alternate, here D50 times the gray value over D50.
+    // The factors multiply the XYZ of the process plates in plate order.
+    let profile = ProofProfile::parse(&data).unwrap();
+    let simulation = Simulation {
+        paper_white: false,
+        black_ink: true,
+    };
+    let calibration = profile.calibration(simulation, None).unwrap();
+    let display = DisplayTransform::new(DisplaySpace::Srgb).unwrap();
+    let factor = |gray: Fixed| {
+        [0, 1, 2].map(|k| {
+            D50[k]
+                .checked_mul(gray)
+                .unwrap()
+                .checked_div(D50[k])
+                .unwrap()
+                .clamp(Fixed::ZERO, Fixed::ONE)
+        })
+    };
+    let (a, b) = (
+        factor(Fixed::from_raw(3 << 30)),
+        factor(Fixed::from_raw(1 << 31)),
+    );
+    let process = profile.cmyk_to_xyz([cyan, 0, 0, 0]).unwrap();
+    let expected = |factors: &[[Fixed; 3]]| {
+        let mut xyz = process;
+        for f in factors {
+            for k in 0..3 {
+                xyz[k] = xyz[k].checked_mul(f[k]).unwrap();
+            }
+        }
+        let rgb = display.rgb(calibration.apply(xyz).unwrap()).unwrap();
+        [rgb[0], rgb[1], rgb[2], 255]
+    };
+    let image = |a_visible, b_visible| {
+        let visible = [true, true, true, true, a_visible, b_visible];
+        page.image(&visible, simulation, DisplaySpace::Srgb)
+            .unwrap()
+            .rgba
+    };
+    let pixels =
+        |rgba: Vec<u8>| -> Vec<[u8; 4]> { rgba.chunks(4).map(|p| p.try_into().unwrap()).collect() };
+    let (none, only_a, only_b) = (expected(&[]), expected(&[a]), expected(&[b]));
+    let both = expected(&[a, b]);
+    assert_ne!(only_a, none);
+    assert_ne!(only_b, none);
+    assert_ne!(both, only_a);
+    assert_ne!(both, only_b);
+    assert_eq!(pixels(image(false, false)), [none; 4]);
+    assert_eq!(pixels(image(true, false)), [none, only_a, none, only_a]);
+    assert_eq!(pixels(image(false, true)), [none, none, only_b, only_b]);
+    assert_eq!(pixels(image(true, true)), [none, only_a, only_b, both]);
+}
