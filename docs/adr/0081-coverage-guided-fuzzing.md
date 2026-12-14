@@ -1,6 +1,6 @@
 # ADR 0081: カバレッジを手がかりにする fuzzing を定期に走らせる
 
-Status: superseded [{"part":"ターゲットの表の jbig2 の行","by":["docs/adr/0083-bound-jbig2-decoding-work.md"],"kind":"replace"}]
+Status: superseded [{"part":"ã¿ã¼ã²ããã®è¡¨ã® jbig2 ã®è¡","by":["docs/adr/0083-bound-jbig2-decoding-work.md"],"kind":"replace"},{"part":"å ±å (issue ãã³ã¡ã³ãã¯æ¸ããªã)","by":["docs/adr/0114-report-scheduled-fuzz-failures-in-issues.md"],"kind":"replace"}]
 
 ## 文脈
 
