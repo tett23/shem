@@ -1,6 +1,6 @@
 # ADR 0108: macOS CI のジョブ分割とランナー要求の共有を比較する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

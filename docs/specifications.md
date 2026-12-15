@@ -1503,7 +1503,8 @@ shem のリポジトリはチェックアウトせず、ビルド、テスト、
 CI で確かめる受けいれ条件は、結果を待たずに ADR を採択し、満たさないことを issue で追う。
 数の条件は予算の一覧の行にし、`ci-budget.yml` の `bin/budget-check` がラベル `budget-violation` の issue で追う。プルリクエストの CI の所要時間（[ADR 0056](adr/0056-budget-ci-latency.md) の A1）はこれにあたる。
 定期のワークフローのジョブの成否で決まる条件は、上の `ci-failure` の issue で追う。
-CI の構成を何組か並べて比べる条件（[ADR 0100](adr/0100-reduce-macos-ci-test-build-time.md) の A2、[ADR 0108](adr/0108-trial-split-macos-ci.md) の A1）は、まだこの仕組みにつないでおらず、その ADR は結果を待つ。
+CI の構成を何組か並べて比べる条件は、この仕組みにつながず、比べた記録を `docs/benchmarks/` に残して確かめる。
+[ADR 0100](adr/0100-reduce-macos-ci-test-build-time.md) の A2 は[キャッシュなしの記録](benchmarks/2026-12-13-macos-test-debug-ci.md)と[復元ありの記録](benchmarks/2026-12-15-macos-test-debug-warm-ci.md)で、[ADR 0108](adr/0108-trial-split-macos-ci.md) の A1 と A2 は[3 組の比較の記録](benchmarks/2026-12-15-macos-ci-split-trials.md)で確かめた。
 
 ## fuzzing
 

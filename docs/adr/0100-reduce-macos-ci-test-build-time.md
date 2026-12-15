@@ -1,6 +1,6 @@
 # ADR 0100: macOS の CI で Rust テスト用のデバッグ情報を省く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
