@@ -50,13 +50,20 @@ impl TiffJob {
         plates_json: Option<&[u8]>,
         options: PdfRipOptions<'_>,
     ) -> Result<Vec<PageTiffs>> {
-        let doc = Document::parse(pdf)?;
-        let pages = doc.pages_with_box(NonZeroUsize::MIN, options.page_box)?;
-        if options.mode == RipMode::PdfX4
-            && let Some(error) = pdfx4::inspect_pages(&doc, &pages).rejection()
-        {
-            return Err(error);
+        let (doc, pages) = {
+            let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+            let doc = Document::parse(pdf)?;
+            let pages = doc.pages_with_box(NonZeroUsize::MIN, options.page_box)?;
+            (doc, pages)
+        };
+        crate::profile::set_pages(pages.len());
+        if options.mode == RipMode::PdfX4 {
+            let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CheckPages);
+            if let Some(error) = pdfx4::inspect_pages(&doc, &pages).rejection() {
+                return Err(error);
+            }
         }
+        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::Rip);
         self.render_pdf_checked(pdf, plates_json, options, &doc, &pages, |_, _, _| Ok(()))
             .map_err(|failure| match failure {
                 ProductionFailure::Rip(error) | ProductionFailure::Delivery(error) => error,
