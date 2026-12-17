@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Shem Book Preview</title>
+    <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.4;
+      color: #24211c;
+      background: #f6f4ee;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 1100px;
+      padding: 16px;
+    }
+    h1 {
+      font-size: 1.15rem;
+      margin: 0 0 12px;
+    }
+    fieldset {
+      border: 1px solid #cfc9b8;
+      border-radius: 6px;
+      background: #fffdf8;
+      padding: 10px 12px;
+      margin: 0 0 12px;
+    }
+    legend {
+      font-weight: 600;
+      padding: 0 6px;
+    }
+    .grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      align-items: center;
+    }
+    label {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+      font-size: 0.9rem;
+    }
+    label[hidden],
+    [hidden] {
+      display: none;
+    }
+    input[type="number"] {
+      width: 5.5em;
+    }
+    #viewer-status {
+      min-height: 1.4em;
+      font-size: 0.9rem;
+      color: #6b2d22;
+      margin-bottom: 8px;
+    }
+    </style>
+  </head>
+  <body>
+    <div id="book-preview-app">
+      <h1>Shem Book Preview</h1>
+      <fieldset id="viewer-settings">
+        <legend>PDF &amp; Book Settings</legend>
+        <div class="grid">
+          <label>Body PDF (required)
+          <input id="body-pdf" type="file" accept="application/pdf,.pdf">
+        </label>
+          <label>Cover spread PDF (optional)
+          <input id="cover-pdf" type="file" accept="application/pdf,.pdf">
+        </label>
+          <button id="clear-cover" type="button">Clear cover</button>
+          <label>Binding
+          <select id="binding">
+            <option value="left">Left binding</option>
+            <option value="right">Right binding</option>
+          </select>
+        </label>
+          <label>DPI
+          <input id="dpi" type="number" min="1" max="1200" step="1" value="72">
+        </label>
+          <label>Spine (mm)
+          <input id="spine-mm" type="number" min="0" step="any" placeholder="auto">
+        </label>
+          <label>Body thickness (&mu;m)
+          <input id="body-um" type="number" min="0" step="any" placeholder="unset">
+        </label>
+          <label>Cover thickness (&mu;m)
+          <input id="cover-um" type="number" min="0" step="any" placeholder="unset">
+        </label>
+          <label>Left gutter (mm)
+          <input id="left-gutter-mm" type="number" min="0" max="100" step="any" placeholder="0">
+        </label>
+          <label>Right gutter (mm)
+          <input id="right-gutter-mm" type="number" min="0" max="100" step="any" placeholder="0">
+        </label>
+          <label>Opening angle (&deg;)
+          <input id="opening-degrees" type="number" min="0" max="180" step="any" value="110">
+        </label>
+          <label>Wasm override (optional)
+          <input id="wasm-file" type="file" accept="application/wasm,.wasm">
+        </label>
+          <button id="clear-wasm" type="button">Reset Wasm</button>
+        </div>
+      </fieldset>
+      <div id="viewer-status" role="status">Select a body PDF to preview.</div>
+      <main id="preview-host"></main>
+    </div>
+    <script type="module" src="./book-preview.js"></script>
+  </body>
+</html>
