@@ -974,6 +974,13 @@ pub struct Scratch {
     spans: Vec<(i64, i64)>,
     pixels: Vec<(usize, usize, u8)>,
     alphas: Vec<u8>,
+    canvas_fill_ns: u64,
+}
+
+impl Scratch {
+    pub(crate) fn take_canvas_fill_ns(&mut self) -> u64 {
+        std::mem::take(&mut self.canvas_fill_ns)
+    }
 }
 
 /// The largest number of cells of a dense grid (docs/adr/0014).
@@ -1165,6 +1172,7 @@ pub(crate) fn visit_rows(
         spans,
         pixels,
         alphas,
+        ..
     } = scratch;
     match build_dense_grid(path, width, height, grid, spans) {
         DenseGrid::Empty => {}
@@ -2026,7 +2034,7 @@ impl Canvas {
     /// `(i32, i32)` dense grid when within limits, or falling back to the
     /// `i64` sparse path; the same pixels as [`Canvas::paint`] of the coverage.
     pub fn fill(&mut self, path: &Path, rule: FillRule, rgb: [u8; 3], scratch: &mut Scratch) {
-        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
+        let timer = crate::profile::DetailTimer::start();
         let (width, height) = (self.width, self.height);
         // Black, the color of most fills, has no term of its own: the
         // products c · a are 0.
@@ -2037,6 +2045,7 @@ impl Canvas {
             spans,
             pixels,
             alphas,
+            canvas_fill_ns,
         } = scratch;
         match build_dense_grid(path, width, height, grid, spans) {
             DenseGrid::Empty => {}
@@ -2086,6 +2095,7 @@ impl Canvas {
                 );
             }
         }
+        timer.finish_into(canvas_fill_ns);
     }
 
     /// [`Canvas::fill`] within a clip: the opacity of each pixel is
@@ -2099,10 +2109,10 @@ impl Canvas {
         scratch: &mut Scratch,
         clip: &Clip,
     ) {
-        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
         if clip.is_empty() {
             return;
         }
+        let timer = crate::profile::DetailTimer::start();
         let (width, height) = (self.width, self.height);
         visit_rows(path, rule, width, height, scratch, |y, x0, alphas| {
             let Some((range, clips)) = clip.span(y, x0, x0 + alphas.len()) else {
@@ -2116,6 +2126,7 @@ impl Canvas {
                 .zip(clips)
                 .for_each(|((p, &a), &c)| paint_bytes(p, mul_alpha(a, c), rgb));
         });
+        timer.finish_into(&mut scratch.canvas_fill_ns);
     }
 }
 
@@ -2208,10 +2219,10 @@ impl Capture {
         scratch: &mut Scratch,
         clip: Option<&Clip>,
     ) {
-        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
         if clip.is_some_and(Clip::is_empty) {
             return;
         }
+        let timer = crate::profile::DetailTimer::start();
         let (width, height) = (canvas.width, canvas.height);
         visit_rows(path, rule, width, height, scratch, |y, x0, alphas| {
             alphas.iter().enumerate().for_each(|(k, &a)| {
@@ -2220,6 +2231,7 @@ impl Capture {
                 self.paint_pixel(canvas, x, y, a, rgb);
             });
         });
+        timer.finish_into(&mut scratch.canvas_fill_ns);
     }
 }
 

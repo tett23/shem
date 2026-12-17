@@ -24,6 +24,7 @@ fn shem(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<u8>, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_shem"));
     cmd.args(args);
     cmd.env_remove("SHEM_PROFILE");
+    cmd.env_remove("SHEM_PROFILE_DETAIL");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -703,4 +704,375 @@ fn adr0131_i2_hierarchical_jpeg_sof_markers_and_errors() {
         });
         assert!(has_marker, "expected {name} in markerBreakdown: {stderr}");
     }
+}
+
+#[test]
+fn adr0133_i1_output_bytes_and_exit_code_unchanged_across_profile_modes() {
+    let dir = scratch("adr0133-i1");
+    let empty = dir.join("empty.pdf");
+    let one = dir.join("one.pdf");
+    let multi = dir.join("multi.pdf");
+    let bad = dir.join("bad.pdf");
+    std::fs::write(&empty, empty_pdf()).unwrap();
+    std::fs::write(&one, multi_page_pdf(1)).unwrap();
+    std::fs::write(&multi, multi_page_pdf(6)).unwrap();
+    std::fs::write(&bad, b"not a pdf").unwrap();
+
+    for (label, pdf_path, format) in [
+        ("empty-png", &empty, "png"),
+        ("one-png", &one, "png"),
+        ("multi-png", &multi, "png"),
+        ("multi-ppm", &multi, "ppm"),
+        ("bad-png", &bad, "png"),
+    ] {
+        let out_off = dir.join(format!("{label}-off"));
+        let out_text = dir.join(format!("{label}-text"));
+        let out_json = dir.join(format!("{label}-json"));
+        let out_detail = dir.join(format!("{label}-detail"));
+        let out_env_detail = dir.join(format!("{label}-env-detail"));
+        let (c0, s0, _) = shem(
+            &[
+                "render",
+                "--format",
+                format,
+                "--jobs",
+                "2",
+                pdf_path.to_str().unwrap(),
+                out_off.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let (c1, s1, _) = shem(
+            &[
+                "render",
+                "--format",
+                format,
+                "--jobs",
+                "2",
+                "--profile",
+                "text",
+                pdf_path.to_str().unwrap(),
+                out_text.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let (c2, s2, _) = shem(
+            &[
+                "render",
+                "--format",
+                format,
+                "--jobs",
+                "2",
+                "--profile",
+                "json",
+                pdf_path.to_str().unwrap(),
+                out_json.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let (c3, s3, _) = shem(
+            &[
+                "render",
+                "--format",
+                format,
+                "--jobs",
+                "2",
+                "--profile",
+                "json",
+                "--profile-detail",
+                pdf_path.to_str().unwrap(),
+                out_detail.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let (c4, s4, _) = shem(
+            &[
+                "render",
+                "--format",
+                format,
+                "--jobs",
+                "2",
+                pdf_path.to_str().unwrap(),
+                out_env_detail.to_str().unwrap(),
+            ],
+            &[("SHEM_PROFILE", "json"), ("SHEM_PROFILE_DETAIL", "1")],
+        );
+        assert_eq!((c1, &s1), (c0, &s0), "{label} text mismatch");
+        assert_eq!((c2, &s2), (c0, &s0), "{label} json mismatch");
+        assert_eq!((c3, &s3), (c0, &s0), "{label} detail mismatch");
+        assert_eq!((c4, &s4), (c0, &s0), "{label} env detail mismatch");
+        let files0 = collect_files(&out_off);
+        assert_eq!(collect_files(&out_text), files0, "{label} text files");
+        assert_eq!(collect_files(&out_json), files0, "{label} json files");
+        assert_eq!(collect_files(&out_detail), files0, "{label} detail files");
+        assert_eq!(
+            collect_files(&out_env_detail),
+            files0,
+            "{label} env detail files"
+        );
+    }
+
+    // Cover-preview parity
+    let (cov_pdf, cov_json) = cover_inputs(&dir);
+    let cov_off = dir.join("cov-off.png");
+    let cov_detail = dir.join("cov-detail.png");
+    let (cc0, cs0, _) = shem(
+        &[
+            "cover-preview",
+            "--finishing",
+            cov_json.to_str().unwrap(),
+            cov_pdf.to_str().unwrap(),
+            cov_off.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let (cc1, cs1, ce1) = shem(
+        &[
+            "cover-preview",
+            "--finishing",
+            cov_json.to_str().unwrap(),
+            "--profile",
+            "json",
+            "--profile-detail",
+            cov_pdf.to_str().unwrap(),
+            cov_detail.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!((cc1, cs1.as_slice()), (cc0, cs0.as_slice()));
+    assert_eq!(
+        std::fs::read(&cov_off).unwrap(),
+        std::fs::read(&cov_detail).unwrap()
+    );
+    assert_eq!(
+        last_json_line(&ce1).object().unwrap().get("detail"),
+        Some(&Value::Bool(true))
+    );
+
+    // RIP parity
+    let (rip_pdf, rip_plates, rip_job) = rip_inputs(&dir);
+    let rip_off = dir.join("rip-off");
+    let rip_detail = dir.join("rip-detail");
+    let (rc0, rs0, _) = shem(
+        &[
+            "rip",
+            rip_pdf.to_str().unwrap(),
+            "--plates",
+            rip_plates.to_str().unwrap(),
+            "--job",
+            rip_job.to_str().unwrap(),
+            "--output",
+            rip_off.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let (rc1, rs1, re1) = shem(
+        &[
+            "rip",
+            rip_pdf.to_str().unwrap(),
+            "--plates",
+            rip_plates.to_str().unwrap(),
+            "--job",
+            rip_job.to_str().unwrap(),
+            "--output",
+            rip_detail.to_str().unwrap(),
+            "--profile",
+            "json",
+            "--profile-detail",
+        ],
+        &[],
+    );
+    assert_eq!((rc1, rs1), (rc0, rs0));
+    assert_eq!(collect_files(&rip_off), collect_files(&rip_detail));
+    assert_eq!(
+        last_json_line(&re1).object().unwrap().get("detail"),
+        Some(&Value::Bool(true))
+    );
+}
+
+#[test]
+fn adr0133_i2_default_and_detail_profile_consistency() {
+    let dir = scratch("adr0133-i2");
+    let multi = dir.join("multi.pdf");
+    std::fs::write(&multi, multi_page_pdf(8)).unwrap();
+
+    for jobs in [1usize, 4usize] {
+        let jobs_str = jobs.to_string();
+        for (mode_label, extra_args, env, expect_detail) in [
+            ("default", vec![], vec![], false),
+            ("flag-detail", vec!["--profile-detail"], vec![], true),
+            (
+                "env-detail",
+                vec![],
+                vec![("SHEM_PROFILE_DETAIL", "1")],
+                true,
+            ),
+        ] {
+            let out = dir.join(format!("out-{jobs}-{mode_label}"));
+            let mut args = vec!["render", "--jobs", &jobs_str, "--profile", "json"];
+            args.extend(extra_args);
+            args.push(multi.to_str().unwrap());
+            args.push(out.to_str().unwrap());
+            let (code, _, stderr) = shem(&args, &env);
+            assert_eq!(code, 0, "{mode_label} jobs={jobs}: {stderr}");
+
+            let val = last_json_line(&stderr);
+            let root = val.object().unwrap();
+            assert_eq!(u64_field(root, "schemaVersion"), 1);
+            assert_eq!(
+                root.get("detail"),
+                Some(&Value::Bool(expect_detail)),
+                "{mode_label} jobs={jobs}: {stderr}"
+            );
+            let total_us = u64_field(root, "totalUs");
+            let pages = u64_field(root, "pages") as usize;
+            assert_eq!(pages, 8);
+
+            let phases = root.get("phases").and_then(Value::object).unwrap();
+            let pdf_parse_us = u64_field(phases, "pdfParseUs");
+            let check_pages_us = u64_field(phases, "checkPagesUs");
+            let render_ws_us = u64_field(phases, "renderToWorkspaceUs");
+            let canvas_fill_us = u64_field(phases, "canvasFillUs");
+            let encode_png_us = u64_field(phases, "encodePngUs");
+            let write_file_us = u64_field(phases, "writeFileUs");
+
+            if expect_detail {
+                assert!(
+                    render_ws_us >= canvas_fill_us,
+                    "render_ws_us={render_ws_us} < canvas_fill_us={canvas_fill_us}"
+                );
+            } else {
+                assert_eq!(canvas_fill_us, 0, "default mode must report canvasFillUs=0");
+            }
+            if jobs == 1 {
+                let sum_phases =
+                    pdf_parse_us + check_pages_us + render_ws_us + encode_png_us + write_file_us;
+                assert!(
+                    total_us >= sum_phases,
+                    "total_us={total_us} < sum_phases={sum_phases}"
+                );
+            }
+
+            let workers = root.get("workers").and_then(Value::array).unwrap();
+            let mut worker_pages = 0usize;
+            for w in workers {
+                let wo = w.object().unwrap();
+                worker_pages += u64_field(wo, "pages") as usize;
+                let elapsed = u64_field(wo, "elapsedUs");
+                let w_check = u64_field(wo, "checkPagesUs");
+                let w_render = u64_field(wo, "renderToWorkspaceUs");
+                let w_fill = u64_field(wo, "canvasFillUs");
+                let w_enc = u64_field(wo, "encodePngUs");
+                let w_write = u64_field(wo, "writeFileUs");
+                assert!(w_render >= w_fill);
+                if !expect_detail {
+                    assert_eq!(w_fill, 0);
+                }
+                assert!(elapsed >= w_check + w_render + w_enc + w_write);
+            }
+            assert_eq!(worker_pages, pages);
+
+            let alloc = root.get("alloc").and_then(Value::object).unwrap();
+            let alloc_bytes = u64_field(alloc, "allocBytes");
+            let peak_bytes = u64_field(alloc, "peakBytes");
+            let live_bytes = u64_field(alloc, "liveBytes");
+            assert!(alloc_bytes >= peak_bytes);
+            assert!(peak_bytes >= live_bytes);
+        }
+    }
+}
+
+#[test]
+fn adr0133_i1_i2_profile_detail_flag_and_env_validation() {
+    let dir = scratch("adr0133-val");
+    let multi = dir.join("multi.pdf");
+    std::fs::write(&multi, multi_page_pdf(1)).unwrap();
+
+    // --profile-detail without --profile or SHEM_PROFILE -> exit 64
+    let (c_render, _, _) = shem(
+        &[
+            "render",
+            "--profile-detail",
+            multi.to_str().unwrap(),
+            dir.join("out-bad1").to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(c_render, 64);
+
+    let (cov_pdf, cov_json) = cover_inputs(&dir);
+    let (c_cov, _, _) = shem(
+        &[
+            "cover-preview",
+            "--finishing",
+            cov_json.to_str().unwrap(),
+            "--profile-detail",
+            cov_pdf.to_str().unwrap(),
+            dir.join("cov-bad.png").to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(c_cov, 64);
+
+    let (rip_pdf, rip_plates, rip_job) = rip_inputs(&dir);
+    let (c_rip, _, _) = shem(
+        &[
+            "rip",
+            rip_pdf.to_str().unwrap(),
+            "--plates",
+            rip_plates.to_str().unwrap(),
+            "--job",
+            rip_job.to_str().unwrap(),
+            "--output",
+            dir.join("rip-bad").to_str().unwrap(),
+            "--profile-detail",
+        ],
+        &[],
+    );
+    assert_eq!(c_rip, 64);
+
+    // Invalid SHEM_PROFILE_DETAIL=2 -> exit 64
+    let (c_env_bad, _, _) = shem(
+        &[
+            "render",
+            "--profile",
+            "json",
+            multi.to_str().unwrap(),
+            dir.join("out-bad2").to_str().unwrap(),
+        ],
+        &[("SHEM_PROFILE_DETAIL", "2")],
+    );
+    assert_eq!(c_env_bad, 64);
+
+    let (c_env_bad_no_prof, _, _) = shem(
+        &[
+            "render",
+            multi.to_str().unwrap(),
+            dir.join("out-bad3").to_str().unwrap(),
+        ],
+        &[("SHEM_PROFILE_DETAIL", "2")],
+    );
+    assert_eq!(c_env_bad_no_prof, 64);
+
+    // SHEM_PROFILE_DETAIL=1 without --profile -> exit 0, no profile output on stderr
+    let out_off = dir.join("out-off");
+    let out_env_only = dir.join("out-env-only");
+    let (c_off, s_off, _) = shem(
+        &["render", multi.to_str().unwrap(), out_off.to_str().unwrap()],
+        &[],
+    );
+    let (c_env_only, s_env_only, e_env_only) = shem(
+        &[
+            "render",
+            multi.to_str().unwrap(),
+            out_env_only.to_str().unwrap(),
+        ],
+        &[("SHEM_PROFILE_DETAIL", "1")],
+    );
+    assert_eq!((c_env_only, s_env_only), (c_off, s_off));
+    assert_eq!(collect_files(&out_env_only), collect_files(&out_off));
+    assert!(
+        !e_env_only.contains("shem profile:") && !e_env_only.contains("schemaVersion"),
+        "unexpected profile output when profiling is disabled: {e_env_only}"
+    );
 }
