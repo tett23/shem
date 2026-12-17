@@ -1,21 +1,24 @@
-//! Single-component sequential DCT hierarchies (ITU-T T.81 B.3 and Annex J).
+//! Sequential DCT hierarchies (ITU-T T.81 B.3 and Annex J).
 
 use super::{Frame, Image, corrupt, parse_frame, plane, unsupported};
 use crate::error::Result;
 
+struct ComponentHierarchy {
+    id: u8,
+    sampling: (usize, usize),
+    reference: Option<Reference>,
+}
+
 pub(super) struct Hierarchy {
     width: u32,
     height: u32,
-    component: u8,
-    sampling: (usize, usize),
-    reference: Option<Reference>,
+    components: Vec<ComponentHierarchy>,
     expansion: Option<Expansion>,
 }
 
 struct Reference {
     width: usize,
     height: usize,
-    sampling: (usize, usize),
     samples: Vec<u16>,
 }
 
@@ -30,18 +33,25 @@ impl Hierarchy {
         // B.3.2: a DHP header has the SOF layout, but selects no
         // quantization table and describes the completed image.
         let header = parse_frame(0xC0, body)?;
-        let ([component], 8) = (header.components.as_slice(), header.precision) else {
-            return Err(unsupported("hierarchy without one 8-bit component"));
-        };
-        if component.tq != 0 {
+        if header.precision != 8 {
+            return Err(unsupported("hierarchy without 8-bit precision"));
+        }
+        if header.components.iter().any(|c| c.tq != 0) {
             return Err(corrupt("DHP quantization table selector"));
         }
+        let components = header
+            .components
+            .into_iter()
+            .map(|c| ComponentHierarchy {
+                id: c.id,
+                sampling: (c.h, c.v),
+                reference: None,
+            })
+            .collect();
         Ok(Self {
             width: header.width,
             height: header.height,
-            component: component.id,
-            sampling: (component.h, component.v),
-            reference: None,
+            components,
             expansion: None,
         })
     }
@@ -69,100 +79,151 @@ impl Hierarchy {
         if frame.lossless || frame.progressive || frame.coding != super::Coding::Huffman {
             return Err(unsupported("non-sequential Huffman frame in a hierarchy"));
         }
-        let ([component], 8) = (frame.components.as_slice(), frame.precision) else {
-            return Err(unsupported(
-                "hierarchical frame without one 8-bit component",
-            ));
-        };
-        if component.id != self.component {
-            return Err(corrupt("frame component does not match DHP"));
+        if frame.precision != 8 {
+            return Err(unsupported("hierarchical frame without 8-bit precision"));
+        }
+        if frame.components.len() != self.components.len() {
+            return Err(corrupt("frame components do not match DHP"));
         }
         if frame.width > self.width || (self.height != 0 && height > self.height) {
             return Err(corrupt("frame dimensions exceed DHP"));
         }
-        match (&self.reference, frame.differential) {
-            (None, false) => Ok(()),
-            (Some(reference), true) => {
-                let (horizontal, vertical) = self.expansion.as_ref().map_or((1, 1), |exp| {
-                    (
-                        1 + usize::from(exp.horizontal),
-                        1 + usize::from(exp.vertical),
-                    )
-                });
-                // The full expansion doubles each selected axis. A frame
-                // with an odd size omits the last replicated sample.
-                let (width, height) = (frame.width as usize, height as usize);
-                if width.div_ceil(horizontal) != reference.width
-                    || (horizontal == 2 && width == reference.width)
-                    || (height != 0
-                        && (height.div_ceil(vertical) != reference.height
-                            || (vertical == 2 && height == reference.height)))
-                {
-                    return Err(corrupt("differential dimensions do not match EXP"));
-                }
-                Ok(())
+        let (horizontal, vertical) = self.expansion.as_ref().map_or((1, 1), |exp| {
+            (
+                1 + usize::from(exp.horizontal),
+                1 + usize::from(exp.vertical),
+            )
+        });
+        for (fc, hc) in frame.components.iter().zip(&self.components) {
+            if fc.id != hc.id || (fc.h, fc.v) != hc.sampling {
+                return Err(corrupt("frame component does not match DHP"));
             }
-            (None, true) => Err(corrupt("differential frame before its reference")),
-            (Some(_), false) => Err(corrupt("a second reference frame for the same component")),
+            match (&hc.reference, frame.differential) {
+                (None, false) => {}
+                (Some(reference), true) => {
+                    // The full expansion doubles each selected axis. A frame
+                    // with an odd size omits the last replicated sample.
+                    let comp_w = (frame.width as usize * fc.h).div_ceil(frame.hmax);
+                    let comp_h = (height as usize * fc.v).div_ceil(frame.vmax);
+                    if comp_w.div_ceil(horizontal) != reference.width
+                        || (horizontal == 2 && comp_w == reference.width)
+                        || (height != 0
+                            && (comp_h.div_ceil(vertical) != reference.height
+                                || (vertical == 2 && comp_h == reference.height)))
+                    {
+                        return Err(corrupt("differential dimensions do not match EXP"));
+                    }
+                }
+                (None, true) => return Err(corrupt("differential frame before its reference")),
+                (Some(_), false) => {
+                    return Err(corrupt("a second reference frame for the same component"));
+                }
+            }
         }
+        Ok(())
     }
 
     pub(super) fn complete(&mut self, mut frame: Frame) -> Result<()> {
-        let component = &mut frame.components[0];
-        let (width, height) = (component.width, component.height);
-        let sampling = (component.h, component.v);
-        let decoded = plane(component, frame.precision, frame.differential)?;
-        let mut samples: Vec<u16> = decoded
-            .samples
-            .chunks_exact(decoded.stride)
-            .take(height)
-            .flat_map(|row| row[..width].iter().copied())
-            .collect();
-        if let Some(reference) = self.reference.take() {
-            let expansion = self.expansion.take().unwrap_or_default();
-            for (y, row) in samples.chunks_exact_mut(width).enumerate() {
-                for (x, sample) in row.iter_mut().enumerate() {
-                    let base = reference.sample(x, y, &expansion);
-                    // The IDCT outputs a signed difference encoded as a
-                    // two's complement word. Reconstruction is modulo 2^16.
-                    *sample = base.wrapping_add(*sample);
+        let expansion = self.expansion.take().unwrap_or_default();
+        for (fc, hc) in frame.components.iter_mut().zip(&mut self.components) {
+            let (width, height) = (fc.width, fc.height);
+            let decoded = plane(fc, frame.precision, frame.differential)?;
+            let mut samples: Vec<u16> = decoded
+                .samples
+                .chunks_exact(decoded.stride)
+                .take(height)
+                .flat_map(|row| row[..width].iter().copied())
+                .collect();
+            if let Some(reference) = hc.reference.take() {
+                for (y, row) in samples.chunks_exact_mut(width).enumerate() {
+                    for (x, sample) in row.iter_mut().enumerate() {
+                        let base = reference.sample(x, y, &expansion);
+                        // The IDCT outputs a signed difference encoded as a
+                        // two's complement word. Reconstruction is modulo 2^16.
+                        *sample = base.wrapping_add(*sample);
+                    }
                 }
             }
+            hc.reference = Some(Reference {
+                width,
+                height,
+                samples,
+            });
         }
-        self.reference = Some(Reference {
-            width,
-            height,
-            sampling,
-            samples,
-        });
         Ok(())
     }
 
     pub(super) fn finish(self, adobe: Option<u8>) -> Result<Image> {
-        let Some(reference) = self.reference else {
-            return Err(corrupt("no hierarchical frame"));
-        };
         if self.expansion.is_some() {
             return Err(corrupt("EXP without a differential frame"));
         }
-        if reference.width != self.width as usize
-            || (self.height != 0 && reference.height != self.height as usize)
-            || reference.sampling != self.sampling
-        {
-            return Err(corrupt("final hierarchical frame does not match DHP"));
+        let hmax = self
+            .components
+            .iter()
+            .map(|c| c.sampling.0)
+            .max()
+            .unwrap_or(1);
+        let vmax = self
+            .components
+            .iter()
+            .map(|c| c.sampling.1)
+            .max()
+            .unwrap_or(1);
+        let references: Vec<(Reference, (usize, usize))> = self
+            .components
+            .into_iter()
+            .map(|c| {
+                let reference = c
+                    .reference
+                    .ok_or_else(|| corrupt("no hierarchical frame"))?;
+                Ok((reference, c.sampling))
+            })
+            .collect::<Result<_>>()?;
+        let image_height = if self.height != 0 {
+            self.height as usize
+        } else {
+            references
+                .iter()
+                .find(|(_, (_, v))| *v == vmax)
+                .map(|(r, _)| r.height)
+                .ok_or_else(|| corrupt("no hierarchical frame"))?
+        };
+        for (reference, (h, v)) in &references {
+            let expected_w = (self.width as usize * h).div_ceil(hmax);
+            let expected_h = (image_height * v).div_ceil(vmax);
+            if reference.width != expected_w || reference.height != expected_h {
+                return Err(corrupt("final hierarchical frame does not match DHP"));
+            }
         }
-        super::transform(1, adobe)?;
-        Ok(Image {
-            width: self.width,
-            height: reference.height as u32,
-            components: 1,
-            precision: 8,
-            samples: reference
-                .samples
-                .into_iter()
-                .map(|sample| (sample as i16).clamp(0, 255) as u8)
-                .collect(),
-        })
+        let transform = super::transform(references.len(), adobe)?;
+        let planes: Vec<(super::Plane, (usize, usize))> = references
+            .into_iter()
+            .map(|(reference, sampling)| {
+                let clamped = reference
+                    .samples
+                    .into_iter()
+                    .map(|sample| u16::from((sample as i16).clamp(0, 255) as u8))
+                    .collect();
+                (
+                    super::Plane {
+                        width: reference.width,
+                        height: reference.height,
+                        stride: reference.width,
+                        samples: clamped,
+                    },
+                    sampling,
+                )
+            })
+            .collect();
+        Ok(super::assemble_image(
+            self.width,
+            image_height as u32,
+            8,
+            transform,
+            hmax,
+            vmax,
+            &planes,
+        ))
     }
 }
 

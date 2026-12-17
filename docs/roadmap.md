@@ -26,7 +26,7 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - **CI の 300 秒予算（予算超過中、対策実施待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用する実装は入っているが、最新の計測（2026-12-15）でも第 95 百分位は 1,976 秒と予算を超過している（[Issue #68](https://github.com/tett23/shem/issues/68)、[解消策の調査](research/2026-12-17-ci-budget-resolution.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
   [ADR 0113](adr/0113-share-macos-runner-for-required-ci.md)（未実装）で macOS ランナーの共用を進め、並列数、直列段、テスト実行時間の削減を進める。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。階層 JPEG の 8 ビット一成分 SOF0/SOF1 基準と SOF5 差分フレームも入れた（[ADR 0106](adr/0106-decode-hierarchical-jpeg.md)）。残るのは、多成分の階層 JPEG および SOF6、SOF7、SOF13〜15 である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。階層 JPEG の 8 ビット 1、3、4 成分の SOF0/SOF1 基準と SOF5 差分フレームも入れた（[ADR 0106](adr/0106-decode-hierarchical-jpeg.md)、[ADR 0115](adr/0115-decode-multicomponent-hierarchical-jpeg.md)）。残るのは、SOF6、SOF7、SOF13〜15 である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
