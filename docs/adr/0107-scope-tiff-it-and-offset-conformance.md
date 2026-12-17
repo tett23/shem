@@ -1,6 +1,6 @@
 # ADR 0107: TIFF/IT-SD とオフセット工程の適合範囲を規格本文から確定する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

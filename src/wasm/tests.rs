@@ -274,8 +274,45 @@ fn broken_pdf_input(data: &[u8], state: &mut u64, index: usize) -> Vec<u8> {
     bytes
 }
 
-fn broken_pdf_inputs(data: &[u8], mut state: u64) -> impl Iterator<Item = (usize, Vec<u8>)> + '_ {
-    (0..1_000).map(move |index| (index, broken_pdf_input(data, &mut state, index)))
+fn broken_pdf_inputs_range(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    mut state: u64,
+) -> impl Iterator<Item = (usize, Vec<u8>)> + '_ {
+    (start..end).map(move |index| (index, broken_pdf_input(data, &mut state, index)))
+}
+
+fn broken_pdf_inputs(data: &[u8], state: u64) -> impl Iterator<Item = (usize, Vec<u8>)> + '_ {
+    broken_pdf_inputs_range(data, 0, 1_000, state)
+}
+
+const KANIKOSEN_SEED: u64 = BROKEN_PDF_GROUPS[4].1;
+// The RNG state at the start of each 250-case slice of kanikosen.
+const KANIKOSEN_SPLITS: [(usize, usize, u64); 4] = [
+    (0, 250, KANIKOSEN_SEED),
+    (250, 500, 0xfbb3_6d95_b008_ccc4),
+    (500, 750, 0xe234_dadf_7355_c927),
+    (750, 1_000, 0x7cd0_27e7_93ae_2a66),
+];
+
+pub(crate) fn verify_kanikosen_split_boundaries(mismatches: &mut Vec<String>) {
+    let data = fixture("kanikosen");
+    let mut serial = KANIKOSEN_SEED;
+    let mut split_index = 0;
+    (0..1_000).for_each(|index| {
+        if split_index < KANIKOSEN_SPLITS.len() && index == KANIKOSEN_SPLITS[split_index].0 {
+            let expected = KANIKOSEN_SPLITS[split_index].2;
+            if expected != serial {
+                mismatches.push(format!(
+                    "kanikosen split {split_index} at {index}: expected {serial:#018x}, got {expected:#018x}"
+                ));
+            }
+            split_index += 1;
+        }
+        let _ = broken_pdf_input(&data, &mut serial, index);
+    });
+    assert_eq!(split_index, KANIKOSEN_SPLITS.len());
 }
 
 #[test]
@@ -300,11 +337,15 @@ fn adr0109_i2_same_wasm_inputs() {
 }
 
 fn assert_broken_pdfs_fail_without_a_panic((name, seed): (&str, u64)) {
+    assert_broken_pdfs_fail_without_a_panic_range(name, 0, 1_000, seed);
+}
+
+fn assert_broken_pdfs_fail_without_a_panic_range(name: &str, start: usize, end: usize, seed: u64) {
     // docs/adr/0018: in wasm a panic is a trap, so every input must give a
     // result or an error.
     let data = fixture(name);
     let mut panics = Vec::new();
-    broken_pdf_inputs(&data, seed).for_each(|(index, bytes)| {
+    broken_pdf_inputs_range(&data, start, end, seed).for_each(|(index, bytes)| {
         let result = std::panic::catch_unwind(|| {
             let mut m = Module::new();
             let ptr = put(&mut m, &bytes);
@@ -348,8 +389,27 @@ fn broken_pdfs_fail_without_a_panic_sample_marks() {
 }
 
 #[test]
-fn broken_pdfs_fail_without_a_panic_kanikosen() {
-    assert_broken_pdfs_fail_without_a_panic(BROKEN_PDF_GROUPS[4]);
+fn broken_pdfs_fail_without_a_panic_kanikosen_1() {
+    let (start, end, seed) = KANIKOSEN_SPLITS[0];
+    assert_broken_pdfs_fail_without_a_panic_range("kanikosen", start, end, seed);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_kanikosen_2() {
+    let (start, end, seed) = KANIKOSEN_SPLITS[1];
+    assert_broken_pdfs_fail_without_a_panic_range("kanikosen", start, end, seed);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_kanikosen_3() {
+    let (start, end, seed) = KANIKOSEN_SPLITS[2];
+    assert_broken_pdfs_fail_without_a_panic_range("kanikosen", start, end, seed);
+}
+
+#[test]
+fn broken_pdfs_fail_without_a_panic_kanikosen_4() {
+    let (start, end, seed) = KANIKOSEN_SPLITS[3];
+    assert_broken_pdfs_fail_without_a_panic_range("kanikosen", start, end, seed);
 }
 
 use crate::pdfcrypt;

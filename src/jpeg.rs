@@ -732,7 +732,12 @@ fn parse_dht(body: &[u8], tables: &mut Tables) -> Result<()> {
     Ok(())
 }
 
-fn parse_sos(body: &[u8], frame: &mut Frame, tables: &Tables) -> Result<Scan> {
+fn parse_sos(
+    body: &[u8],
+    frame: &mut Frame,
+    tables: &Tables,
+    is_hierarchical: bool,
+) -> Result<Scan> {
     let Some((&count, rest)) = body.split_first() else {
         return Err(corrupt("SOS segment too short"));
     };
@@ -809,6 +814,9 @@ fn parse_sos(body: &[u8], frame: &mut Frame, tables: &Tables) -> Result<Scan> {
         // The quantization table is latched at the component's first scan,
         // as libjpeg does.
         let component = &mut frame.components[index];
+        if is_hierarchical && component.quant.is_some() {
+            return Err(corrupt("a second scan of a hierarchical component"));
+        }
         if !frame.lossless && component.quant.is_none() {
             let tq = usize::from(component.tq);
             component.quant = Some(
@@ -1152,7 +1160,7 @@ fn decode_scan(
 // The stream of markers.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Transform {
+pub(super) enum Transform {
     None,
     YCbCr,
     Ycck,
@@ -1160,7 +1168,7 @@ enum Transform {
 
 /// The colour transform of docs/adr/0027: APP14's `transform` when there is
 /// one, otherwise YCbCr for three components and none for one and four.
-fn transform(components: usize, adobe: Option<u8>) -> Result<Transform> {
+pub(super) fn transform(components: usize, adobe: Option<u8>) -> Result<Transform> {
     match (components, adobe) {
         (1, _) => Ok(Transform::None),
         (3, None | Some(1)) => Ok(Transform::YCbCr),
@@ -1272,9 +1280,6 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 let Some(frame) = frame.as_mut() else {
                     return Err(corrupt("scan before the frame"));
                 };
-                if hierarchy.is_some() && frame.components[0].quant.is_some() {
-                    return Err(corrupt("a second scan of a hierarchical component"));
-                }
                 if frame.height == 0 {
                     let height = dnl_height(data, pos)?;
                     if let Some(hierarchy) = &hierarchy {
@@ -1283,7 +1288,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                     frame.allocate(height)?;
                     frame.dnl = true;
                 }
-                let scan = parse_sos(body, frame, &tables)?;
+                let scan = parse_sos(body, frame, &tables, hierarchy.is_some())?;
                 let ri = restart_interval;
                 pos = match (frame.lossless, frame.coding) {
                     (true, Coding::Huffman) => {
@@ -1330,9 +1335,11 @@ fn parse(data: &[u8]) -> Result<Parsed> {
 
 /// The samples of a component at its own resolution: `stride` samples a
 /// row, `blocks_h × 8` rows.
-struct Plane {
-    stride: usize,
-    samples: Vec<u16>,
+pub(super) struct Plane {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) stride: usize,
+    pub(super) samples: Vec<u16>,
 }
 
 fn plane(component: &mut Component, precision: u8, differential: bool) -> Result<Plane> {
@@ -1364,7 +1371,12 @@ fn plane(component: &mut Component, precision: u8, differential: bool) -> Result
             });
         });
     });
-    Ok(Plane { stride, samples })
+    Ok(Plane {
+        width: component.width,
+        height: component.height,
+        stride,
+        samples,
+    })
 }
 
 /// How a component is brought to the full resolution (jdsample.c's choice).
@@ -1392,15 +1404,8 @@ fn upsampling(hx: usize, vx: usize, width: usize) -> Upsampling {
 
 /// Writes the samples of row `y` of the image for one component into
 /// `out`, which has at least `2 × width` samples.
-fn upsample_row(
-    plane: &Plane,
-    component: &Component,
-    method: Upsampling,
-    y: usize,
-    width: usize,
-    out: &mut [u16],
-) {
-    let row = |r: usize| &plane.samples[r * plane.stride..r * plane.stride + component.width];
+fn upsample_row(plane: &Plane, method: Upsampling, y: usize, width: usize, out: &mut [u16]) {
+    let row = |r: usize| &plane.samples[r * plane.stride..r * plane.stride + plane.width];
     match method {
         Upsampling::Full => out[..width].copy_from_slice(&row(y)[..width]),
         Upsampling::Replicate(hx, vx) => {
@@ -1413,49 +1418,39 @@ fn upsample_row(
             let far = if y.is_multiple_of(2) {
                 r.saturating_sub(1)
             } else {
-                (r + 1).min(component.height - 1)
+                (r + 1).min(plane.height - 1)
             };
             h2v2_fancy(row(r), row(far), out);
         }
     }
 }
 
-/// Decodes a JPEG stream into its samples (docs/adr/0027).
-pub fn decode(data: &[u8]) -> Result<Image> {
-    let (mut frame, adobe) = match parse(data)? {
-        Parsed::Frame(frame, adobe) => (frame, adobe),
-        Parsed::Hierarchy(image) => return Ok(image),
-    };
-    let transform = transform(frame.components.len(), adobe)?;
-    if frame.lossless {
-        return decode_lossless(&frame, transform);
-    }
-    let precision = frame.precision;
-    let (width, height) = (frame.width as usize, frame.height as usize);
-    let count = frame.components.len();
-    let planes = frame
-        .components
-        .iter_mut()
-        .map(|c| plane(c, precision, false))
-        .collect::<Result<Vec<Plane>>>()?;
-    let methods: Vec<Upsampling> = frame
-        .components
+pub(super) fn assemble_image(
+    width: u32,
+    height: u32,
+    precision: u8,
+    transform: Transform,
+    hmax: usize,
+    vmax: usize,
+    planes: &[(Plane, (usize, usize))],
+) -> Image {
+    let (w, h) = (width as usize, height as usize);
+    let count = planes.len();
+    let methods: Vec<Upsampling> = planes
         .iter()
-        .map(|c| upsampling(frame.hmax / c.h, frame.vmax / c.v, c.width))
+        .map(|(p, (ch, cv))| upsampling(hmax / ch, vmax / cv, p.width))
         .collect();
     let max = (1u16 << precision) - 1;
-    let mut rows = vec![vec![0u16; 2 * width + 2]; count];
-    let mut samples = vec![0u8; width * height * count];
-    (0..height).for_each(|y| {
-        frame
-            .components
+    let mut rows = vec![vec![0u16; 2 * w + 2]; count];
+    let mut samples = vec![0u8; w * h * count];
+    (0..h).for_each(|y| {
+        planes
             .iter()
-            .zip(&planes)
             .zip(&methods)
             .zip(rows.iter_mut())
-            .for_each(|(((c, p), &m), row)| upsample_row(p, c, m, y, width, row));
-        let out = &mut samples[y * width * count..(y + 1) * width * count];
-        (0..width).for_each(|x| {
+            .for_each(|(((p, _), &m), row)| upsample_row(p, m, y, w, row));
+        let out = &mut samples[y * w * count..(y + 1) * w * count];
+        (0..w).for_each(|x| {
             let pixel = &mut out[x * count..(x + 1) * count];
             match transform {
                 Transform::None => {
@@ -1473,13 +1468,43 @@ pub fn decode(data: &[u8]) -> Result<Image> {
             }
         });
     });
-    Ok(Image {
-        width: frame.width,
-        height: frame.height,
+    Image {
+        width,
+        height,
         components: count as u8,
         precision,
         samples,
-    })
+    }
+}
+
+/// Decodes a JPEG stream into its samples (docs/adr/0027).
+pub fn decode(data: &[u8]) -> Result<Image> {
+    let (mut frame, adobe) = match parse(data)? {
+        Parsed::Frame(frame, adobe) => (frame, adobe),
+        Parsed::Hierarchy(image) => return Ok(image),
+    };
+    let transform = transform(frame.components.len(), adobe)?;
+    if frame.lossless {
+        return decode_lossless(&frame, transform);
+    }
+    let precision = frame.precision;
+    let planes = frame
+        .components
+        .iter_mut()
+        .map(|c| {
+            let sampling = (c.h, c.v);
+            plane(c, precision, false).map(|p| (p, sampling))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(assemble_image(
+        frame.width,
+        frame.height,
+        precision,
+        transform,
+        frame.hmax,
+        frame.vmax,
+        &planes,
+    ))
 }
 
 /// The length of the JPEG at the start of `data`, to the end of its EOI

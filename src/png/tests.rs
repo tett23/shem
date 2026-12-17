@@ -351,28 +351,55 @@ fn match_lengths_are_as_before() {
     }
 }
 
-#[test]
-fn zlib_streams_are_as_before() {
-    let inputs: Vec<Vec<u8>> = vec![
-        vec![],
-        b"abcabcabcabc".to_vec(),
-        vec![0; 100_000],
-        lcg(70_000, 5),
-        [lcg(32768, 9), lcg(32768, 9)[..1000].to_vec()].concat(),
-    ];
-    inputs
-        .iter()
-        .for_each(|d| assert_eq!(zlib(d), zlib_with(d, reference_match_length)));
-    // the filtered rows of the goldens of Golem's fixtures
+const PNG_ZLIB_GROUPS: usize = 4;
+
+fn golden_png_paths() -> Vec<std::path::PathBuf> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
         .collect();
     names.sort();
     names
+}
+
+fn golden_png_group(part: usize, total: usize) -> Vec<std::path::PathBuf> {
+    golden_png_paths()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % total == part)
+        .map(|(_, p)| p)
+        .collect()
+}
+
+#[test]
+fn adr0117_i1_i3_png_zlib_covers_all_goldens() {
+    let all = golden_png_paths();
+    assert!(!all.is_empty());
+    let mut covered: Vec<_> = (0..PNG_ZLIB_GROUPS)
+        .flat_map(|part| golden_png_group(part, PNG_ZLIB_GROUPS))
+        .collect();
+    covered.sort();
+    assert_eq!(covered, all);
+}
+
+fn assert_zlib_streams_group(part: usize) {
+    if part == 0 {
+        let inputs: Vec<Vec<u8>> = vec![
+            vec![],
+            b"abcabcabcabc".to_vec(),
+            vec![0; 100_000],
+            lcg(70_000, 5),
+            [lcg(32768, 9), lcg(32768, 9)[..1000].to_vec()].concat(),
+        ];
+        inputs
+            .iter()
+            .for_each(|d| assert_eq!(zlib(d), zlib_with(d, reference_match_length)));
+    }
+    // the filtered rows of the goldens of Golem's fixtures
+    golden_png_group(part, PNG_ZLIB_GROUPS)
         .iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "png"))
         .for_each(|p| {
             let c = crate::image::decode(&std::fs::read(p).unwrap()).unwrap();
             let rows: Vec<&[u8]> = c.pixels.chunks(c.width * 3).collect();
@@ -391,4 +418,24 @@ fn zlib_streams_are_as_before() {
                 p.display()
             );
         });
+}
+
+#[test]
+fn zlib_streams_are_as_before_1() {
+    assert_zlib_streams_group(0);
+}
+
+#[test]
+fn zlib_streams_are_as_before_2() {
+    assert_zlib_streams_group(1);
+}
+
+#[test]
+fn zlib_streams_are_as_before_3() {
+    assert_zlib_streams_group(2);
+}
+
+#[test]
+fn zlib_streams_are_as_before_4() {
+    assert_zlib_streams_group(3);
 }
