@@ -974,6 +974,8 @@ pub struct Scratch {
     spans: Vec<(i64, i64)>,
     pixels: Vec<(usize, usize, u8)>,
     alphas: Vec<u8>,
+    pub(crate) u_table: Vec<(usize, usize, u64)>,
+    pub(crate) mu_table: Vec<(usize, usize, u64)>,
 }
 
 /// The largest number of cells of a dense grid (docs/adr/0014).
@@ -1165,6 +1167,7 @@ pub(crate) fn visit_rows(
         spans,
         pixels,
         alphas,
+        ..
     } = scratch;
     match build_dense_grid(path, width, height, grid, spans) {
         DenseGrid::Empty => {}
@@ -2037,6 +2040,7 @@ impl Canvas {
             spans,
             pixels,
             alphas,
+            ..
         } = scratch;
         match build_dense_grid(path, width, height, grid, spans) {
             DenseGrid::Empty => {}
