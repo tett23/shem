@@ -488,13 +488,13 @@ struct Frame {
 }
 
 fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
-    let progressive = matches!(marker, 0xC2 | 0xCA);
+    let progressive = matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE);
     let coding = if marker >= 0xC8 {
         Coding::Arithmetic
     } else {
         Coding::Huffman
     };
-    let lossless = matches!(marker, 0xC3 | 0xCB);
+    let lossless = matches!(marker, 0xC3 | 0xC7 | 0xCB | 0xCF);
     let [precision, h1, h0, w1, w0, count, rest @ ..] = body else {
         return Err(corrupt("SOF segment too short"));
     };
@@ -576,7 +576,7 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame> {
         progressive,
         coding,
         lossless,
-        differential: marker == 0xC5,
+        differential: matches!(marker, 0xC5..=0xC7 | 0xCD..=0xCF),
         dnl: false,
         precision,
         width,
@@ -756,7 +756,12 @@ fn parse_sos(
         u32::from(params[2] & 15),
     );
     let kind = if frame.lossless {
-        if !(1..=7).contains(&ss) || se != 0 || ah != 0 || al >= u32::from(frame.precision) {
+        let valid_predictor = if frame.differential {
+            ss == 0
+        } else {
+            (1..=7).contains(&ss)
+        };
+        if !valid_predictor || se != 0 || ah != 0 || al >= u32::from(frame.precision) {
             return Err(corrupt(format!(
                 "lossless scan parameters Ss {ss} Se {se} Ah {ah} Al {al}"
             )));
@@ -814,7 +819,8 @@ fn parse_sos(
         // The quantization table is latched at the component's first scan,
         // as libjpeg does.
         let component = &mut frame.components[index];
-        if is_hierarchical && component.quant.is_some() {
+        if is_hierarchical && !frame.progressive && (component.quant.is_some() || component.scanned)
+        {
             return Err(corrupt("a second scan of a hierarchical component"));
         }
         if !frame.lossless && component.quant.is_none() {
@@ -893,10 +899,15 @@ fn decode_dc_first(
     dc_pred: &mut i32,
     dc: &Huffman,
     al: u32,
+    differential: bool,
 ) -> Result<()> {
     let t = dc.decode(input)?;
     let diff = input.receive_extend(u32::from(t))?;
-    *dc_pred = predict(*dc_pred, diff)?;
+    *dc_pred = if differential {
+        diff
+    } else {
+        predict(*dc_pred, diff)?
+    };
     store(block, 0, i64::from(*dc_pred) << al)
 }
 
@@ -1142,9 +1153,14 @@ fn decode_scan(
                 ac,
                 frame.differential,
             ),
-            (Kind::DcFirst, Some(dc), _) => {
-                decode_dc_first(input, block, &mut component.dc_pred, dc, scan.al)
-            }
+            (Kind::DcFirst, Some(dc), _) => decode_dc_first(
+                input,
+                block,
+                &mut component.dc_pred,
+                dc,
+                scan.al,
+                frame.differential,
+            ),
             (Kind::DcRefine, _, _) => decode_dc_refine(input, block, scan.al),
             (Kind::AcFirst, _, Some(ac)) => decode_ac_first(input, block, &mut eobrun, ac, scan),
             (Kind::AcRefine, _, Some(ac)) => decode_ac_refine(input, block, &mut eobrun, ac, scan),
@@ -1212,8 +1228,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
             0xD9 => break,
             0xD8 => return Err(corrupt("SOI marker twice")),
             0xD0..=0xD7 => return Err(corrupt("RST marker outside a scan")),
-            0xC5 if hierarchy.is_none() => return Err(unsupported("SOF5")),
-            0xC6..=0xC7 | 0xCD..=0xCF => {
+            0xC5..=0xC7 | 0xCD..=0xCF if hierarchy.is_none() => {
                 return Err(unsupported(format!("SOF{}", marker - 0xC0)));
             }
             0x01..=0xBF => return Err(corrupt(format!("marker FF{marker:02X}"))),
@@ -1231,7 +1246,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
         };
         pos += length;
         match marker {
-            0xC0..=0xC3 | 0xC5 | 0xC9..=0xCB => {
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
                 if hierarchy.is_none() && frame.is_some() {
                     return Err(corrupt("a second frame"));
                 }

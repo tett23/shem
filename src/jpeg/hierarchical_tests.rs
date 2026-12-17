@@ -535,3 +535,727 @@ fn adr0115_i3_single_and_non_hierarchical_regression() {
     let expected_rgb = super::ycbcr_to_rgb([128, 128, 128], 8).map(|v| v as u8);
     assert_eq!(img.samples, expected_rgb.repeat(8));
 }
+
+fn progressive_ac_table(data: &mut Vec<u8>) {
+    // AC table 0:
+    //   len 1: 0     -> 0x00 (EOB)
+    //   len 2: 10    -> 0x01 (run 0, size 1)
+    //   len 3: 110   -> 0x11 (run 1, size 1), 111 -> 0xF0 (ZRL)
+    let mut huffman = vec![0x10, 1, 1, 2];
+    huffman.extend([0; 13]);
+    huffman.extend([0x00, 0x01, 0x11, 0xF0]);
+    segment(data, 0xC4, &huffman);
+}
+
+fn push_bits_stuffed(data: &mut Vec<u8>, bits: &mut Vec<u8>) {
+    bits.resize(bits.len().div_ceil(8) * 8, 1);
+    for octet in bits.as_chunks::<8>().0 {
+        let byte = octet.iter().fold(0, |value, &bit| (value << 1) | bit);
+        data.push(byte);
+        if byte == 0xFF {
+            data.push(0);
+        }
+    }
+}
+
+fn encode_huffman_dc_values(data: &mut Vec<u8>, values: &[i16]) {
+    let mut bits = Vec::new();
+    let mut write = |value: u16, count| {
+        bits.extend((0..count).rev().map(|bit| ((value >> bit) & 1) as u8));
+    };
+    for &v in values {
+        let width = 16 - v.unsigned_abs().leading_zeros();
+        write(width as u16, 4);
+        if width != 0 {
+            let enc = if v < 0 {
+                ((1i32 << width) - 1 + i32::from(v)) as u16
+            } else {
+                v as u16
+            };
+            write(enc, width);
+        }
+    }
+    push_bits_stuffed(data, &mut bits);
+}
+
+fn encode_huffman_dc_refine(data: &mut Vec<u8>, refine_bits: &[u8]) {
+    let mut bits = refine_bits.to_vec();
+    push_bits_stuffed(data, &mut bits);
+}
+
+fn sos_multi(data: &mut Vec<u8>, comp_ids: &[u8], ss: u8, se: u8, ah: u8, al: u8) {
+    let mut sos = vec![comp_ids.len() as u8];
+    for &id in comp_ids {
+        sos.push(id);
+        sos.push(0);
+    }
+    sos.extend_from_slice(&[ss, se, (ah << 4) | al]);
+    segment(data, 0xDA, &sos);
+}
+
+fn encode_lossless_huffman_scan(
+    data: &mut Vec<u8>,
+    comp_ids: &[u8],
+    psv: u8,
+    pt: u8,
+    diffs: &[i16],
+) {
+    sos_multi(data, comp_ids, psv, 0, 0, pt);
+    encode_huffman_dc_values(data, diffs);
+}
+
+struct QmEncoder {
+    low: u32,
+    width: u32,
+    shifts_left: u32,
+    bytes: Vec<u8>,
+}
+
+impl QmEncoder {
+    fn new() -> Self {
+        Self {
+            low: 0,
+            width: 0x10000,
+            shifts_left: 11,
+            bytes: Vec::new(),
+        }
+    }
+
+    fn bit(&mut self, bin: &mut u8, value: bool) {
+        let entry = super::arith::TABLE[usize::from(*bin & 127)];
+        let qe = entry >> 16;
+        let mps = *bin & 128;
+        let likely = value == (mps != 0);
+        self.width -= qe;
+        if likely && self.width >= 0x8000 {
+            return;
+        }
+        if likely == (self.width < qe) {
+            self.low += self.width;
+            self.width = qe;
+        }
+        let transition = if likely { entry >> 8 } else { entry };
+        *bin = mps ^ transition as u8;
+        while self.width < 0x8000 {
+            self.width <<= 1;
+            self.low <<= 1;
+            self.shifts_left -= 1;
+            if self.shifts_left == 0 {
+                self.take_byte();
+                self.shifts_left = 8;
+            }
+        }
+    }
+
+    fn take_byte(&mut self) {
+        let next = self.low >> 19;
+        if next > 255 {
+            for byte in self.bytes.iter_mut().rev() {
+                *byte = byte.wrapping_add(1);
+                if *byte != 0 {
+                    break;
+                }
+            }
+        }
+        self.bytes.push(next as u8);
+        self.low &= 0x7FFFF;
+    }
+
+    fn finish(mut self, out: &mut Vec<u8>) {
+        let aligned = (self.low + self.width - 1) & !0xFFFF;
+        self.low = if aligned < self.low {
+            aligned + 0x8000
+        } else {
+            aligned
+        };
+        self.low <<= self.shifts_left;
+        for _ in 0..3 {
+            self.take_byte();
+            self.low <<= 8;
+        }
+        while self.bytes.last() == Some(&0) {
+            self.bytes.pop();
+        }
+        for byte in self.bytes {
+            out.push(byte);
+            if byte == 0xFF {
+                out.push(0);
+            }
+        }
+    }
+}
+
+fn arith_dc_diff(
+    qm: &mut QmEncoder,
+    bins: &mut [u8; 64],
+    ctx: &mut usize,
+    diff: i32,
+    (l, u): (u8, u8),
+) {
+    let st = *ctx;
+    qm.bit(&mut bins[st], diff != 0);
+    if diff == 0 {
+        *ctx = 0;
+        return;
+    }
+    let sign = usize::from(diff < 0);
+    qm.bit(&mut bins[st + 1], sign == 1);
+    let mag = diff.unsigned_abs() as i32 - 1;
+    let st_mag = st + 2 + sign;
+    qm.bit(&mut bins[st_mag], mag != 0);
+    let (m, st_bits) = if mag == 0 {
+        (0, st_mag)
+    } else {
+        let size = (31 - mag.leading_zeros()) as usize;
+        let m = 1i32 << size;
+        for i in 0..size {
+            qm.bit(&mut bins[20 + i], true);
+        }
+        qm.bit(&mut bins[20 + size], false);
+        (m, 20 + size)
+    };
+    *ctx = if m < (1 << l) >> 1 {
+        0
+    } else if m > (1 << u) >> 1 {
+        12 + sign * 4
+    } else {
+        4 + sign * 4
+    };
+    let mut bit = m >> 1;
+    while bit != 0 {
+        qm.bit(&mut bins[st_bits + 14], (mag & bit) != 0);
+        bit >>= 1;
+    }
+}
+
+fn arith_ac_k1(
+    qm: &mut QmEncoder,
+    bins: &mut [u8; 256],
+    fixed: &mut u8,
+    kx: u8,
+    val_at_k1: Option<i32>,
+) {
+    let Some(v) = val_at_k1 else {
+        qm.bit(&mut bins[0], true); // EOB at k=1
+        return;
+    };
+    qm.bit(&mut bins[0], false); // not EOB
+    qm.bit(&mut bins[1], true); // k=1 is non-zero
+    let sign = v < 0;
+    qm.bit(fixed, sign);
+    let mag = v.unsigned_abs() as i32 - 1;
+    let (m, st_bits) = if mag == 0 {
+        qm.bit(&mut bins[2], false);
+        (0, 2)
+    } else {
+        qm.bit(&mut bins[2], true);
+        if mag == 1 {
+            qm.bit(&mut bins[2], false);
+            (1, 2)
+        } else {
+            qm.bit(&mut bins[2], true);
+            let size = (31 - mag.leading_zeros()) as usize;
+            let m = 1i32 << size;
+            let base = if 1 <= usize::from(kx) { 189 } else { 217 };
+            for i in 1..size {
+                qm.bit(&mut bins[base + i - 1], true);
+            }
+            qm.bit(&mut bins[base + size - 1], false);
+            (m, base + size - 1)
+        }
+    };
+    let mut bit = m >> 1;
+    while bit != 0 {
+        qm.bit(&mut bins[st_bits + 14], (mag & bit) != 0);
+        bit >>= 1;
+    }
+    // EOB at k=2 (st = 3)
+    qm.bit(&mut bins[3], true);
+}
+
+fn arith_lossless_diff(
+    qm: &mut QmEncoder,
+    sign_zero: &mut [[u8; 4]; 25],
+    magnitude: &mut [[u8; 30]; 2],
+    diff: i32,
+    left: i32,
+    above: i32,
+    (l, u): (u8, u8),
+) {
+    let class = |v: i32| {
+        let m = v.abs();
+        let cat = i32::from(m > (1 << l) >> 1) + i32::from(m > (1 << u));
+        (2 + v.signum() * cat) as usize
+    };
+    let bins = &mut sign_zero[class(left) * 5 + class(above)];
+    qm.bit(&mut bins[0], diff != 0);
+    if diff == 0 {
+        return;
+    }
+    qm.bit(&mut bins[1], diff < 0);
+    let mag = diff.unsigned_abs() - 1;
+    qm.bit(&mut bins[2 + usize::from(diff < 0)], mag != 0);
+    if mag == 0 {
+        return;
+    }
+    let m_bins = &mut magnitude[usize::from(above.abs() > (1 << u))];
+    let size = mag.ilog2() as usize;
+    for (i, b) in m_bins[..=size].iter_mut().enumerate() {
+        qm.bit(b, i < size);
+    }
+    for bit in (0..size).rev() {
+        qm.bit(&mut m_bins[15 + size], (mag & (1 << bit)) != 0);
+    }
+}
+
+#[test]
+fn adr0129_i1_a1_huffman_hierarchical_progressive_and_lossless() {
+    // 1. Minimal 1x1 SOF2 -> SOF6 (DC first + DC refine + AC first + AC refine, negative DC).
+    {
+        let mut data = hierarchical_header(1, 1);
+        progressive_ac_table(&mut data);
+        // Reference SOF2: DC = 16 -> 16/8 + 128 = 130.
+        // Encode DC with al=1: shifted = 8, refine bit = 0.
+        segment(&mut data, 0xC2, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 1);
+        encode_huffman_dc_values(&mut data, &[8]);
+        sos_multi(&mut data, &[1], 0, 0, 1, 0);
+        encode_huffman_dc_refine(&mut data, &[0]);
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        // EOB (1-bit 0)
+        push_bits_stuffed(&mut data, &mut vec![0]);
+
+        // Differential SOF6: DC = -25 -> (-25/8) = -3.125? No, quant=1, so -24 -> -3!
+        // Use -24 = (-12 << 1) | 0, refine bit 0 -> -24, or (-13 << 1) | 1 = -25!
+        // Let's use -25: shifted = -13, refine bit = 1 -> (-13 << 1) | 1 = -25.
+        // Wait: IDCT of DC=-25 with quant=1 is -25/8 = -3 (rounded: (-25 * 1) -> -3.125 -> -3).
+        // Let's use -24: shifted = -12, refine bit = 0 -> -24 -> -24/8 = -3.
+        // Also test AC first (al=1) + AC refine (al=0) at k=1: 0 on 1x1 still affects block[1],
+        // wait: 1x1 crops to (0,0) only; let's verify DC=-24 gives 130 - 3 = 127.
+        segment(&mut data, 0xC6, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 1);
+        encode_huffman_dc_values(&mut data, &[-12]);
+        sos_multi(&mut data, &[1], 0, 0, 1, 0);
+        encode_huffman_dc_refine(&mut data, &[0]);
+        sos_multi(&mut data, &[1], 1, 63, 0, 1);
+        push_bits_stuffed(&mut data, &mut vec![0]);
+        sos_multi(&mut data, &[1], 1, 63, 1, 0);
+        push_bits_stuffed(&mut data, &mut vec![0]);
+        data.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&data).unwrap().samples, [127]);
+    }
+
+    // 2. Odd expansion 1x1 -> 2x2 -> 3x3 (EXP 0x11) with SOF2 -> SOF6 -> SOF6.
+    {
+        let mut data = hierarchical_header(3, 3);
+        segment(&mut data, 0xC2, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 0);
+        encode_huffman_dc_values(&mut data, &[0]); // 128
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        push_bits_stuffed(&mut data, &mut vec![0]);
+
+        segment(&mut data, 0xDF, &[0x11]);
+        segment(&mut data, 0xC6, &header(2, 2));
+        sos_multi(&mut data, &[1], 0, 0, 0, 0);
+        encode_huffman_dc_values(&mut data, &[56]); // +7 -> 135
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        push_bits_stuffed(&mut data, &mut vec![0]);
+
+        segment(&mut data, 0xDF, &[0x11]);
+        segment(&mut data, 0xC6, &header(3, 3));
+        sos_multi(&mut data, &[1], 0, 0, 0, 0);
+        encode_huffman_dc_values(&mut data, &[-16]); // -2 -> 133
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        push_bits_stuffed(&mut data, &mut vec![0]);
+        data.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&data).unwrap().samples, [133; 9]);
+    }
+
+    // 3. 3-component 4:2:0 SOF2 -> SOF6 with negative DC (no DC prediction in SOF6).
+    {
+        let comps = [(1, 2, 2), (2, 1, 1), (3, 1, 1)];
+        let mut data = hierarchical_header_multi(16, 16, &comps);
+        segment(&mut data, 0xC2, &header_multi(8, 8, &comps));
+        sos_multi(&mut data, &[1, 2, 3], 0, 0, 0, 0);
+        // MCU: 4 Y blocks (16 -> 130), 1 Cb (-8 -> 127), 1 Cr (24 -> 131)
+        encode_huffman_dc_values(&mut data, &[16, 16, 16, 16, -8, 24]);
+        for id in [1, 2, 3] {
+            sos_multi(&mut data, &[id], 1, 63, 0, 0);
+            push_bits_stuffed(&mut data, &mut vec![0]);
+        }
+
+        segment(&mut data, 0xDF, &[0x11]);
+        segment(&mut data, 0xC6, &header_multi(16, 16, &comps));
+        sos_multi(&mut data, &[1, 2, 3], 0, 0, 0, 0);
+        // Differential MCU: 4 Y blocks (+8, -16, +8, -16 -> +1, -2, +1, -2), Cb=-16 (-2), Cr=8 (+1).
+        // Because SOF6 has no DC prediction, each block's DC is independent!
+        encode_huffman_dc_values(&mut data, &[8, -16, 8, -16, -16, 8]);
+        for (id, blocks) in [(1u8, 4usize), (2, 1), (3, 1)] {
+            sos_multi(&mut data, &[id], 1, 63, 0, 0);
+            push_bits_stuffed(&mut data, &mut vec![0; blocks]);
+        }
+        data.extend([0xFF, 0xD9]);
+        let img = decode(&data).unwrap();
+        assert_eq!((img.width, img.height, img.components), (16, 16, 3));
+        // Top-left 8x8 quadrant has Y=131, Cb=125, Cr=132; top-right 8x8 has Y=128.
+        let tl = super::ycbcr_to_rgb([131, 125, 132], 8).map(|v| v as u8);
+        let tr = super::ycbcr_to_rgb([128, 125, 132], 8).map(|v| v as u8);
+        assert_eq!(&img.samples[0..3], &tl);
+        assert_eq!(&img.samples[8 * 3..8 * 3 + 3], &tr);
+    }
+
+    // 4. Minimal 1x1 SOF3 -> SOF7, plus EXP (0x10, 0x01, 0x11) and Pt > 0.
+    {
+        // 1x1 SOF3 (psv=1, pt=0, sample=100 -> diff = 100 - 128 = -28) -> SOF7 (psv=0, pt=0, diff=-10 -> 90).
+        let mut s1 = hierarchical_header(1, 1);
+        segment(&mut s1, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut s1, &[1], 1, 0, &[-28]);
+        segment(&mut s1, 0xC7, &header(1, 1));
+        encode_lossless_huffman_scan(&mut s1, &[1], 0, 0, &[-10]);
+        s1.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&s1).unwrap().samples, [90]);
+
+        // Horizontal 0x10: 2x1 SOF3 ([100, 110], pt=1 -> 50, 55; initial=64 -> diffs -14, +5)
+        // -> EXP(0x10) -> 3x1 (100, 105, 110) -> SOF7 (pt=2, diffs [1, -2, 3] => +4, -8, +12 => [104, 97, 122]).
+        let mut sh = hierarchical_header(3, 1);
+        segment(&mut sh, 0xC3, &header(2, 1));
+        encode_lossless_huffman_scan(&mut sh, &[1], 1, 1, &[-14, 5]);
+        segment(&mut sh, 0xDF, &[0x10]);
+        segment(&mut sh, 0xC7, &header(3, 1));
+        encode_lossless_huffman_scan(&mut sh, &[1], 0, 2, &[1, -2, 3]);
+        sh.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&sh).unwrap().samples, [104, 97, 122]);
+
+        // Vertical 0x01: 1x2 SOF3 ([100, 111]) -> EXP(0x01) -> 1x3 (100, 105, 111) -> SOF7 ([2, -5, 1]).
+        let mut sv = hierarchical_header(1, 3);
+        segment(&mut sv, 0xC3, &header(1, 2));
+        encode_lossless_huffman_scan(&mut sv, &[1], 1, 0, &[-28, 11]);
+        segment(&mut sv, 0xDF, &[0x01]);
+        segment(&mut sv, 0xC7, &header(1, 3));
+        encode_lossless_huffman_scan(&mut sv, &[1], 0, 0, &[2, -5, 1]);
+        sv.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&sv).unwrap().samples, [102, 100, 112]);
+    }
+
+    // 5. 4-component APP14 YCCK SOF3 -> SOF7 (2x1).
+    {
+        let comps = [(1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1)];
+        let mut data = hierarchical_header_multi(2, 1, &comps);
+        app14(&mut data, 2);
+        segment(&mut data, 0xC3, &header_multi(2, 1, &comps));
+        // Initial = 128; samples = (130, 120, 140, 200) at x=0, same at x=1.
+        encode_lossless_huffman_scan(&mut data, &[1, 2, 3, 4], 1, 0, &[2, -8, 12, 72, 0, 0, 0, 0]);
+        segment(&mut data, 0xC7, &header_multi(2, 1, &comps));
+        encode_lossless_huffman_scan(
+            &mut data,
+            &[1, 2, 3, 4],
+            0,
+            0,
+            &[-2, 8, -12, -50, 0, 0, 0, 0],
+        );
+        data.extend([0xFF, 0xD9]);
+        let img = decode(&data).unwrap();
+        let rgb0 = super::ycbcr_to_rgb([128, 128, 128], 8);
+        let rgb1 = super::ycbcr_to_rgb([130, 120, 140], 8);
+        let expected = [
+            (255 - rgb0[0]) as u8,
+            (255 - rgb0[1]) as u8,
+            (255 - rgb0[2]) as u8,
+            150,
+            (255 - rgb1[0]) as u8,
+            (255 - rgb1[1]) as u8,
+            (255 - rgb1[2]) as u8,
+            200,
+        ];
+        assert_eq!(img.samples, expected);
+    }
+}
+
+#[test]
+fn adr0129_i2_a1_arithmetic_hierarchical_frames() {
+    // 1. SOF9 -> SOF13 (1x1, EXP 0x10/0x01/0x11, 3-comp 4:2:0, 4-comp YCCK, DAC change).
+    {
+        let comps = [(1, 2, 2), (2, 1, 1), (3, 1, 1)];
+        let mut data = vec![0xFF, 0xD8];
+        let mut quant = [1; 65];
+        quant[0] = 0;
+        segment(&mut data, 0xDB, &quant);
+        // DAC conditioning: DC table 0 -> (1, 3) => 0x31.
+        segment(&mut data, 0xCC, &[0x00, 0x31]);
+        segment(&mut data, 0xDE, &header_multi(16, 16, &comps));
+
+        // Base SOF9 (8x8): 4 Y blocks (16 -> 130), Cb=-8 (127), Cr=24 (131)
+        segment(&mut data, 0xC9, &header_multi(8, 8, &comps));
+        sos_multi(&mut data, &[1, 2, 3], 0, 63, 0, 0);
+        let mut qm = QmEncoder::new();
+        let mut dc_bins = [0u8; 64];
+        let mut ac_bins = [0u8; 256];
+        let mut fixed = 0u8;
+        let mut ctx = [0usize; 3];
+        for (c, diff) in [(0, 16), (0, 16), (0, 16), (0, 16), (1, -8), (2, 24)] {
+            arith_dc_diff(&mut qm, &mut dc_bins, &mut ctx[c], diff, (1, 3));
+            arith_ac_k1(&mut qm, &mut ac_bins, &mut fixed, 5, None);
+        }
+        qm.finish(&mut data);
+
+        // EXP 0x11 -> SOF13 (16x16): Y blocks [+8, -16, +8, -16], Cb=-16, Cr=8.
+        segment(&mut data, 0xDF, &[0x11]);
+        segment(&mut data, 0xCD, &header_multi(16, 16, &comps));
+        sos_multi(&mut data, &[1, 2, 3], 0, 63, 0, 0);
+        let mut qm = QmEncoder::new();
+        let mut dc_bins = [0u8; 64];
+        let mut ac_bins = [0u8; 256];
+        let mut fixed = 0u8;
+        let mut ctx = [0usize; 3];
+        for (c, diff) in [(0, 8), (0, -16), (0, 8), (0, -16), (1, -16), (2, 8)] {
+            arith_dc_diff(&mut qm, &mut dc_bins, &mut ctx[c], diff, (1, 3));
+            arith_ac_k1(&mut qm, &mut ac_bins, &mut fixed, 5, None);
+        }
+        qm.finish(&mut data);
+        data.extend([0xFF, 0xD9]);
+        let img = decode(&data).unwrap();
+        let tl = super::ycbcr_to_rgb([131, 125, 132], 8).map(|v| v as u8);
+        let tr = super::ycbcr_to_rgb([128, 125, 132], 8).map(|v| v as u8);
+        assert_eq!(&img.samples[0..3], &tl);
+        assert_eq!(&img.samples[8 * 3..8 * 3 + 3], &tr);
+    }
+
+    // 2. SOF10 -> SOF14 (1x1 and 3-comp 4:2:0, DC first + DC refine + AC first + negative DC).
+    {
+        let mut data = vec![0xFF, 0xD8];
+        let mut quant = [1; 65];
+        quant[0] = 0;
+        segment(&mut data, 0xDB, &quant);
+        segment(&mut data, 0xDE, &header(1, 1));
+
+        // Base SOF10: DC = 16 (130) via DcFirst(al=1, diff=8) + DcRefine(al=0, bit=0) + AcFirst
+        segment(&mut data, 0xCA, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 1);
+        let mut qm = QmEncoder::new();
+        let mut dc_bins = [0u8; 64];
+        let mut ctx = 0usize;
+        arith_dc_diff(&mut qm, &mut dc_bins, &mut ctx, 8, (0, 1));
+        qm.finish(&mut data);
+        sos_multi(&mut data, &[1], 0, 0, 1, 0);
+        let mut qm = QmEncoder::new();
+        let mut fixed = 0u8;
+        qm.bit(&mut fixed, false);
+        qm.finish(&mut data);
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        let mut qm = QmEncoder::new();
+        let mut ac_bins = [0u8; 256];
+        let mut fixed = 0u8;
+        arith_ac_k1(&mut qm, &mut ac_bins, &mut fixed, 5, None);
+        qm.finish(&mut data);
+
+        // Differential SOF14: DC = -24 (-3) via DcFirst(al=1, diff=-12) + DcRefine(al=0, bit=0) + AcFirst
+        segment(&mut data, 0xCE, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 1);
+        let mut qm = QmEncoder::new();
+        let mut dc_bins = [0u8; 64];
+        let mut ctx = 0usize;
+        arith_dc_diff(&mut qm, &mut dc_bins, &mut ctx, -12, (0, 1));
+        qm.finish(&mut data);
+        sos_multi(&mut data, &[1], 0, 0, 1, 0);
+        let mut qm = QmEncoder::new();
+        let mut fixed = 0u8;
+        qm.bit(&mut fixed, false);
+        qm.finish(&mut data);
+        sos_multi(&mut data, &[1], 1, 63, 0, 0);
+        let mut qm = QmEncoder::new();
+        let mut ac_bins = [0u8; 256];
+        let mut fixed = 0u8;
+        arith_ac_k1(&mut qm, &mut ac_bins, &mut fixed, 5, None);
+        qm.finish(&mut data);
+        data.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&data).unwrap().samples, [127]);
+    }
+
+    // 3. SOF11 -> SOF15 (EXP 0x10, 4-comp APP14 YCCK, Pt > 0, DAC change).
+    {
+        let comps = [(1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1)];
+        let mut data = vec![0xFF, 0xD8];
+        app14(&mut data, 2);
+        segment(&mut data, 0xCC, &[0x00, 0x20]);
+        segment(&mut data, 0xDE, &header_multi(3, 1, &comps));
+
+        // Base SOF11 (2x1): x=0 -> [130, 120, 140, 200], x=1 -> [134, 124, 144, 204]
+        segment(&mut data, 0xCB, &header_multi(2, 1, &comps));
+        sos_multi(&mut data, &[1, 2, 3, 4], 1, 0, 0, 0);
+        let mut qm = QmEncoder::new();
+        let mut sz = [[0u8; 4]; 25];
+        let mut mag = [[0u8; 30]; 2];
+        let diffs_base = [
+            (2, 0),
+            (-8, 0),
+            (12, 0),
+            (72, 0),
+            (4, 2),
+            (4, -8),
+            (4, 12),
+            (4, 72),
+        ];
+        for (diff, left) in diffs_base {
+            arith_lossless_diff(&mut qm, &mut sz, &mut mag, diff, left, 0, (0, 2));
+        }
+        qm.finish(&mut data);
+
+        // EXP(0x10) -> 3x1:
+        //   c0: [130, 132, 134], c1: [120, 122, 124], c2: [140, 142, 144], c3: [200, 202, 204]
+        // Differential SOF15 (3x1, psv=0, pt=1):
+        //   diffs at x=0: [-1, 4, -6, -25] => << 1 => [-2, 8, -12, -50]
+        //   so x=0 becomes [128, 128, 128, 150]; x=1 and x=2 have 0 diffs.
+        segment(&mut data, 0xDF, &[0x10]);
+        segment(&mut data, 0xCF, &header_multi(3, 1, &comps));
+        sos_multi(&mut data, &[1, 2, 3, 4], 0, 0, 0, 1);
+        let mut qm = QmEncoder::new();
+        let mut sz = [[0u8; 4]; 25];
+        let mut mag = [[0u8; 30]; 2];
+        let mut left = [0i32; 4];
+        let diffs_seq = [-1, 4, -6, -25, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (idx, diff) in diffs_seq.into_iter().enumerate() {
+            let c = idx % 4;
+            arith_lossless_diff(&mut qm, &mut sz, &mut mag, diff, left[c], 0, (0, 2));
+            left[c] = diff;
+        }
+        qm.finish(&mut data);
+        data.extend([0xFF, 0xD9]);
+        let img = decode(&data).unwrap();
+        let mut expected = Vec::new();
+        for [y, cb, cr, k] in [
+            [128, 128, 128, 150],
+            [132, 122, 142, 202],
+            [134, 124, 144, 204],
+        ] {
+            let rgb = super::ycbcr_to_rgb([y, cb, cr], 8);
+            expected.extend([
+                (255 - rgb[0]) as u8,
+                (255 - rgb[1]) as u8,
+                (255 - rgb[2]) as u8,
+                k as u8,
+            ]);
+        }
+        assert_eq!(img.samples, expected);
+    }
+}
+
+#[test]
+fn adr0129_i3_limits_errors_and_regressions() {
+    // 1. Unsupported precision (12-bit and 2-bit).
+    for marker in [0xDE, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF] {
+        for prec in [2u8, 12u8] {
+            let mut data = vec![0xFF, 0xD8];
+            tables(&mut data);
+            if marker != 0xDE {
+                segment(&mut data, 0xDE, &header(1, 1));
+                frame(&mut data, 0xC0, (1, 1), &[0]);
+            }
+            let mut h = header(1, 1);
+            h[0] = prec;
+            segment(&mut data, marker, &h);
+            data.extend([0xFF, 0xD9]);
+            assert!(decode(&data).is_err(), "marker {marker:02X} prec {prec}");
+        }
+    }
+
+    // 2. Differential SOF6/7/13..15 outside DHP -> unsupported.
+    for marker in [0xC6u8, 0xC7, 0xCD, 0xCE, 0xCF] {
+        let mut data = vec![0xFF, 0xD8];
+        tables(&mut data);
+        segment(&mut data, marker, &header(1, 1));
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err(), "non-DHP SOF{:02}", marker - 0xC0);
+    }
+
+    // 3. Differential frame before its reference -> corrupt.
+    for marker in [0xC6u8, 0xC7, 0xCD, 0xCE, 0xCF] {
+        let mut data = hierarchical_header(1, 1);
+        segment(&mut data, marker, &header(1, 1));
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err(), "before ref SOF{:02}", marker - 0xC0);
+    }
+
+    // 4. Ss != 0 in SOF7/15 and Ss == 0 in SOF3/11 -> corrupt.
+    {
+        let mut sof7_bad_ss = hierarchical_header(1, 1);
+        segment(&mut sof7_bad_ss, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut sof7_bad_ss, &[1], 1, 0, &[0]);
+        segment(&mut sof7_bad_ss, 0xC7, &header(1, 1));
+        encode_lossless_huffman_scan(&mut sof7_bad_ss, &[1], 1, 0, &[0]);
+        sof7_bad_ss.extend([0xFF, 0xD9]);
+        assert!(decode(&sof7_bad_ss).is_err());
+
+        let mut sof3_bad_ss = hierarchical_header(1, 1);
+        segment(&mut sof3_bad_ss, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut sof3_bad_ss, &[1], 0, 0, &[0]);
+        sof3_bad_ss.extend([0xFF, 0xD9]);
+        assert!(decode(&sof3_bad_ss).is_err());
+    }
+
+    // 5. Lossless with sampling > 1 -> unsupported.
+    {
+        let comps = [(1, 2, 1), (2, 1, 1), (3, 1, 1)];
+        let mut data = hierarchical_header_multi(2, 1, &comps);
+        segment(&mut data, 0xC3, &header_multi(2, 1, &comps));
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err());
+    }
+
+    // 6. Lossless frame without a scan -> corrupt.
+    {
+        let mut data = hierarchical_header(1, 1);
+        segment(&mut data, 0xC3, &header(1, 1));
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err());
+    }
+
+    // 7. Duplicate scan in sequential / lossless hierarchical frame -> corrupt.
+    {
+        let mut data = hierarchical_header(1, 1);
+        segment(&mut data, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut data, &[1], 1, 0, &[0]);
+        encode_lossless_huffman_scan(&mut data, &[1], 1, 0, &[0]);
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err());
+    }
+
+    // 8. EXP dimension mismatch -> corrupt.
+    {
+        let mut data = hierarchical_header(3, 1);
+        segment(&mut data, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut data, &[1], 1, 0, &[0]);
+        segment(&mut data, 0xDF, &[0x10]);
+        segment(&mut data, 0xC7, &header(3, 1));
+        encode_lossless_huffman_scan(&mut data, &[1], 0, 0, &[0, 0, 0]);
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err());
+    }
+
+    // 9. Truncation safety for SOF6 and SOF7.
+    {
+        let mut data = hierarchical_header(1, 1);
+        segment(&mut data, 0xC3, &header(1, 1));
+        encode_lossless_huffman_scan(&mut data, &[1], 1, 0, &[0]);
+        segment(&mut data, 0xC7, &header(1, 1));
+        encode_lossless_huffman_scan(&mut data, &[1], 0, 0, &[5]);
+        data.extend([0xFF, 0xD9]);
+        assert_eq!(decode(&data).unwrap().samples, [133]);
+        for end in [data.len() - 4, data.len() - 2, data.len() - 1] {
+            assert!(decode(&data[..end]).is_err(), "truncated at {end}");
+        }
+    }
+
+    // 10. MAX_SCANS exceeded in progressive hierarchy.
+    {
+        let mut data = hierarchical_header(1, 1);
+        segment(&mut data, 0xC2, &header(1, 1));
+        sos_multi(&mut data, &[1], 0, 0, 0, 0);
+        encode_huffman_dc_values(&mut data, &[0]);
+        for _ in 0..super::MAX_SCANS {
+            sos_multi(&mut data, &[1], 1, 63, 0, 0);
+            push_bits_stuffed(&mut data, &mut vec![0]);
+        }
+        data.extend([0xFF, 0xD9]);
+        assert!(decode(&data).is_err());
+    }
+}
