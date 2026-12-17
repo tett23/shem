@@ -960,3 +960,137 @@ fn adr0125_i3_encode_png_round_trip_matches_canvas_pixels() {
         assert_eq!(unfilter(&raw, canvas.width, canvas.height), canvas.pixels);
     }
 }
+
+#[test]
+fn adr0132_i1_workspace_matches_encode_png_on_boundary_and_mixed_sizes() {
+    let mut canvases = vec![
+        Canvas {
+            width: 0,
+            height: 0,
+            pixels: vec![],
+        },
+        Canvas {
+            width: 0,
+            height: 4,
+            pixels: vec![],
+        },
+        Canvas {
+            width: 4,
+            height: 0,
+            pixels: vec![],
+        },
+        Canvas {
+            width: 1,
+            height: 1,
+            pixels: vec![42, 128, 255],
+        },
+        // Non-zero pixels followed by all-zero and equal-row canvases.
+        Canvas {
+            width: 16,
+            height: 16,
+            pixels: lcg(16 * 16 * 3, 77),
+        },
+        Canvas {
+            width: 16,
+            height: 16,
+            pixels: vec![0; 16 * 16 * 3],
+        },
+        Canvas {
+            width: 16,
+            height: 16,
+            pixels: (0..16)
+                .flat_map(|_| (0..16 * 3).map(|x| (x * 5) as u8))
+                .collect(),
+        },
+        // Exceeds WINDOW (32,768 B) with pseudo-random and periodic patterns.
+        Canvas {
+            width: 256,
+            height: 256,
+            pixels: lcg(256 * 256 * 3, 1234),
+        },
+        Canvas {
+            width: 256,
+            height: 256,
+            pixels: (0..256 * 256 * 3)
+                .map(|i| ((i * 7 + (i / 257)) & 0xff) as u8)
+                .collect(),
+        },
+        // Size fluctuations: 64x64 -> 512x512 -> 32x32.
+        Canvas {
+            width: 64,
+            height: 64,
+            pixels: lcg(64 * 64 * 3, 11),
+        },
+        Canvas {
+            width: 512,
+            height: 512,
+            pixels: lcg(512 * 512 * 3, 22),
+        },
+        Canvas {
+            width: 32,
+            height: 32,
+            pixels: lcg(32 * 32 * 3, 33),
+        },
+    ];
+    canvases.extend(adr0123_test_canvases());
+
+    let mut ws = PngWorkspace::default();
+    for (idx, canvas) in canvases.iter().enumerate() {
+        let expected = encode_png(canvas);
+        assert_eq!(
+            expected,
+            super::reference::encode_png(canvas),
+            "reference mismatch at index {idx}"
+        );
+        let actual = encode_png_with(canvas, &mut ws);
+        assert_eq!(
+            actual,
+            expected.as_slice(),
+            "workspace mismatch at index {idx}"
+        );
+    }
+}
+
+#[test]
+fn adr0132_i1_generation_wrap_resets_hash_table_cleanly() {
+    let mut ws = PngWorkspace::default();
+    // Warm up tables, then set generation just before u32::MAX wrap.
+    let warmup = Canvas {
+        width: 128,
+        height: 128,
+        pixels: lcg(128 * 128 * 3, 901),
+    };
+    assert_eq!(
+        encode_png_with(&warmup, &mut ws),
+        encode_png(&warmup).as_slice()
+    );
+
+    ws.generation = u32::MAX - 1;
+    let pages = [
+        Canvas {
+            width: 128,
+            height: 128,
+            pixels: lcg(128 * 128 * 3, 902),
+        },
+        Canvas {
+            width: 128,
+            height: 128,
+            pixels: lcg(128 * 128 * 3, 903),
+        },
+        Canvas {
+            width: 128,
+            height: 128,
+            pixels: lcg(128 * 128 * 3, 904),
+        },
+        Canvas {
+            width: 128,
+            height: 128,
+            pixels: warmup.pixels.clone(),
+        },
+    ];
+    for (idx, canvas) in pages.iter().enumerate() {
+        let expected = encode_png(canvas);
+        let actual = encode_png_with(canvas, &mut ws);
+        assert_eq!(actual, expected.as_slice(), "wrap page {idx} mismatch");
+    }
+}
