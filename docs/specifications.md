@@ -21,7 +21,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] [--profile [text|json]] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] [--profile [text|json]] [--profile-detail] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -35,7 +35,8 @@ shem --help
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
-- `--profile [text|json]`：処理段階ごとの経過時間、ワーカースレッド別稼働時間、階層 JPEG 復号内訳、および `GlobalAlloc` によるヒープ確保統計を標準エラーへ出力する（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。値を省略した場合は `text` とし、未指定時は環境変数 `SHEM_PROFILE`（`text`、`json`、または空文字列で無効）を参照する。出力ファイルバイト列、標準出力、終了コードは変更しない。
+- `--profile [text|json]`：処理段階ごとの経過時間、ワーカースレッド別稼働時間、階層 JPEG 復号内訳、および `GlobalAlloc` によるヒープ確保統計を標準エラーへ出力する（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)、[ADR 0133](adr/0133-reduce-builtin-profiler-overhead.md)）。値を省略した場合は `text` とし、未指定時は環境変数 `SHEM_PROFILE`（`text`、`json`、または空文字列で無効）を参照する。既定ではタイマー計測をフェーズ・ページ単位に留め、細粒度計測（`Canvas::fill` および階層 JPEG のフレーム・スキャン時間）は `0` とする。出力ファイルバイト列、標準出力、終了コードは変更しない。
+- `--profile-detail`：`--profile` または `SHEM_PROFILE` が有効なときに `Canvas::fill` および階層 JPEG フレーム・スキャン時間の細粒度計測を有効化し、JSON 出力の `detail` を `true` にする（[ADR 0133](adr/0133-reduce-builtin-profiler-overhead.md)）。未指定時は環境変数 `SHEM_PROFILE_DETAIL`（`1` / `true` で有効、`0` / `false` / 空で無効）を参照する。`--profile` が無効な状態で `--profile-detail` を単独指定した場合は使い方の誤りとする。
 - 環境変数 `SHEM_SYSTEM_FONT_DIRS`：[システムフォントによる代替](#システムフォントによる代替)で探すディレクトリ。`:` で区切る。空の文字列ならシステムフォントを使わない。無ければ既定の場所を探す（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
@@ -62,7 +63,7 @@ shem --help
 
 ## 表紙とブックカバーのプレビュー
 
-`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
+`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
 `--box` の既定は `trim`、`--dpi` の既定は 150 とする。
 
 加工指示は明示して渡す。
@@ -207,7 +208,7 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 
 ### 製版コマンド
 
-`shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]]` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
+`shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
 製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 

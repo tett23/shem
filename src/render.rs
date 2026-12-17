@@ -3288,33 +3288,35 @@ impl<'a> Session<'a> {
 
     fn render_to_workspace(&self, ws: &mut Workspace, page: usize) -> Result<PageLayout> {
         let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::RenderToWorkspace);
-        if let Pages::Borrowed(pages) = self.pages {
-            let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
-            let taken = self.parsed[page]
+        let result = if let Pages::Borrowed(pages) = self.pages
+            && let Some(p) = pages.get(page)
+            && let Some(PreparedPage { mut ops, plan }) = self.parsed[page]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if let Some(PreparedPage { mut ops, plan }) = taken {
-                return interpret_ops(
-                    (self.doc, self.dpi, (&self.fonts, &self.pictures)),
-                    p,
-                    true,
-                    ws,
-                    &mut ops,
-                    false,
-                    &mut plan.map_or(Marking::Strict, Plan::replay),
-                )
-                .map_err(|e| e.at_page(p.index + 1));
-            }
-        }
-        interpret(
-            self.doc,
-            self.page(page)?,
-            self.dpi,
-            true,
-            (&self.fonts, &self.pictures),
-            ws,
-        )
+                .take()
+        {
+            interpret_ops(
+                (self.doc, self.dpi, (&self.fonts, &self.pictures)),
+                p,
+                true,
+                ws,
+                &mut ops,
+                false,
+                &mut plan.map_or(Marking::Strict, Plan::replay),
+            )
+            .map_err(|e| e.at_page(p.index + 1))
+        } else {
+            interpret(
+                self.doc,
+                self.page(page)?,
+                self.dpi,
+                true,
+                (&self.fonts, &self.pictures),
+                ws,
+            )
+        };
+        crate::profile::add_canvas_fill_ns(ws.scratch.take_canvas_fill_ns());
+        result
     }
 
     /// Checks the pages on at most `jobs` threads, and returns the error of

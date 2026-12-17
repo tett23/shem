@@ -1,10 +1,11 @@
 //! Built-in phase, worker, hierarchical JPEG, and allocation profiler (docs/adr/0131).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use crate::json::{self, Value};
 
@@ -17,6 +18,7 @@ pub enum ProfileFormat {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileReport {
     pub schema_version: u32,
+    pub detail: bool,
     pub command: String,
     pub jobs: usize,
     pub pages: usize,
@@ -86,17 +88,64 @@ pub struct JpegMarkerProfile {
 
 /// Global toggle checked by `ProfilingAllocator` with a single relaxed load.
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Fine-grained timing toggle (`--profile-detail` / `SHEM_PROFILE_DETAIL=1`).
+pub static DETAIL_ENABLED: AtomicBool = AtomicBool::new(false);
 
 static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 static REALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 static DEALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
-static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
 static PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Default)]
+struct AllocAccum {
+    alloc_count: u64,
+    realloc_count: u64,
+    dealloc_count: u64,
+    alloc_bytes: u64,
+    live_delta_bytes: i128,
+    peak_bytes: u64,
+}
+
+thread_local! {
+    static ALLOC_LOCAL: Cell<AllocAccum> = const {
+        Cell::new(AllocAccum {
+            alloc_count: 0,
+            realloc_count: 0,
+            dealloc_count: 0,
+            alloc_bytes: 0,
+            live_delta_bytes: 0,
+            peak_bytes: 0,
+        })
+    };
+    static IN_ALLOC_HOOK: Cell<bool> = const { Cell::new(false) };
+}
 
 #[inline]
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn is_detail_enabled() -> bool {
+    DETAIL_ENABLED.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn with_alloc_accum(f: impl FnOnce(&mut AllocAccum)) {
+    let _ = IN_ALLOC_HOOK.try_with(|in_hook| {
+        if in_hook.get() {
+            return;
+        }
+        in_hook.set(true);
+        let _ = ALLOC_LOCAL.try_with(|cell| {
+            let mut acc = cell.get();
+            f(&mut acc);
+            cell.set(acc);
+        });
+        in_hook.set(false);
+    });
 }
 
 #[inline]
@@ -112,8 +161,15 @@ pub fn record_realloc_enter(new_size: usize) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-    add_live_bytes(new_size as u64);
+    with_alloc_accum(|acc| {
+        let bytes = new_size as u64;
+        acc.realloc_count += 1;
+        acc.alloc_bytes += bytes;
+        acc.live_delta_bytes += i128::from(bytes);
+        if acc.live_delta_bytes > 0 {
+            acc.peak_bytes = acc.peak_bytes.max(acc.live_delta_bytes as u64);
+        }
+    });
 }
 
 #[inline]
@@ -121,7 +177,9 @@ pub fn record_realloc_exit(old_size: usize) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    sub_live_bytes(old_size as u64);
+    with_alloc_accum(|acc| {
+        acc.live_delta_bytes -= i128::from(old_size as u64);
+    });
 }
 
 #[inline]
@@ -129,31 +187,47 @@ pub fn record_dealloc(size: usize) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    DEALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-    sub_live_bytes(size as u64);
+    with_alloc_accum(|acc| {
+        acc.dealloc_count += 1;
+        acc.live_delta_bytes -= i128::from(size as u64);
+    });
 }
 
 #[cold]
 fn record_alloc_inner(size: u64) {
-    ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-    add_live_bytes(size);
-}
-
-#[inline]
-fn add_live_bytes(bytes: u64) {
-    ALLOC_BYTES.fetch_add(bytes, Ordering::Relaxed);
-    let now = LIVE_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK_BYTES.fetch_max(now, Ordering::Relaxed);
-}
-
-#[inline]
-fn sub_live_bytes(bytes: u64) {
-    let _ = LIVE_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-        Some(v.saturating_sub(bytes))
+    with_alloc_accum(|acc| {
+        acc.alloc_count += 1;
+        acc.alloc_bytes += size;
+        acc.live_delta_bytes += i128::from(size);
+        if acc.live_delta_bytes > 0 {
+            acc.peak_bytes = acc.peak_bytes.max(acc.live_delta_bytes as u64);
+        }
     });
 }
 
+fn flush_alloc_local() {
+    let Ok(acc) = ALLOC_LOCAL.try_with(|cell| cell.replace(AllocAccum::default())) else {
+        return;
+    };
+    if acc.alloc_count == 0
+        && acc.realloc_count == 0
+        && acc.dealloc_count == 0
+        && acc.alloc_bytes == 0
+        && acc.live_delta_bytes == 0
+        && acc.peak_bytes == 0
+    {
+        return;
+    }
+    ALLOC_COUNT.fetch_add(acc.alloc_count, Ordering::Relaxed);
+    REALLOC_COUNT.fetch_add(acc.realloc_count, Ordering::Relaxed);
+    DEALLOC_COUNT.fetch_add(acc.dealloc_count, Ordering::Relaxed);
+    ALLOC_BYTES.fetch_add(acc.alloc_bytes, Ordering::Relaxed);
+    LIVE_BYTES.fetch_add(acc.live_delta_bytes as i64, Ordering::Relaxed);
+    PEAK_BYTES.fetch_add(acc.peak_bytes, Ordering::Relaxed);
+}
+
 fn reset_alloc_counters() {
+    let _ = ALLOC_LOCAL.try_with(|cell| cell.set(AllocAccum::default()));
     ALLOC_COUNT.store(0, Ordering::Relaxed);
     REALLOC_COUNT.store(0, Ordering::Relaxed);
     DEALLOC_COUNT.store(0, Ordering::Relaxed);
@@ -164,15 +238,18 @@ fn reset_alloc_counters() {
 
 fn read_alloc_profile() -> AllocProfile {
     let alloc_bytes = ALLOC_BYTES.load(Ordering::Relaxed);
-    let live_bytes = LIVE_BYTES.load(Ordering::Relaxed);
-    let peak_bytes = PEAK_BYTES.load(Ordering::Relaxed).max(live_bytes);
+    let live_bytes = LIVE_BYTES.load(Ordering::Relaxed).max(0) as u64;
+    let peak_bytes = PEAK_BYTES
+        .load(Ordering::Relaxed)
+        .max(live_bytes)
+        .min(alloc_bytes);
     AllocProfile {
         alloc_count: ALLOC_COUNT.load(Ordering::Relaxed),
         realloc_count: REALLOC_COUNT.load(Ordering::Relaxed),
         dealloc_count: DEALLOC_COUNT.load(Ordering::Relaxed),
         alloc_bytes,
         live_bytes,
-        peak_bytes: peak_bytes.min(alloc_bytes),
+        peak_bytes,
     }
 }
 
@@ -215,6 +292,26 @@ pub fn resolve_profile_option(
         Some("json") => Ok(Some(ProfileFormat::Json)),
         Some(other) => Err(format!("SHEM_PROFILE must be text or json: {other}")),
     }
+}
+
+pub fn resolve_profile_detail_option(
+    profile_enabled: bool,
+    cli_detail: bool,
+    env_val: Option<&str>,
+) -> Result<bool, String> {
+    let env_detail = match env_val {
+        None | Some("") | Some("0") | Some("false") => false,
+        Some("1") | Some("true") => true,
+        Some(other) => {
+            return Err(format!(
+                "SHEM_PROFILE_DETAIL must be 1, true, 0, or false: {other}"
+            ));
+        }
+    };
+    if !profile_enabled && cli_detail {
+        return Err("--profile-detail requires --profile or SHEM_PROFILE".to_owned());
+    }
+    Ok(profile_enabled && (cli_detail || env_detail))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +438,7 @@ mod platform {
     use std::time::Instant;
 
     struct SessionState {
+        detail: bool,
         command: String,
         jobs: usize,
         explicit_pages: Option<usize>,
@@ -357,6 +455,7 @@ mod platform {
     }
 
     fn flush_local(elapsed_ns: Option<u128>) {
+        flush_alloc_local();
         let taken = LOCAL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
         let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let Some(state) = guard.as_mut() else {
@@ -383,12 +482,13 @@ mod platform {
     }
 
     impl SessionGuard {
-        pub fn start(command: &str, jobs: usize) -> Self {
+        pub fn start(command: &str, jobs: usize, detail: bool) -> Self {
             LOCAL.with(|cell| *cell.borrow_mut() = LocalAccum::default());
             reset_alloc_counters();
             {
                 let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
                 *guard = Some(SessionState {
+                    detail,
                     command: command.to_owned(),
                     jobs,
                     explicit_pages: None,
@@ -398,6 +498,7 @@ mod platform {
                     jpeg: JpegNs::default(),
                 });
             }
+            DETAIL_ENABLED.store(detail, Ordering::SeqCst);
             ENABLED.store(true, Ordering::SeqCst);
             Self { active: true }
         }
@@ -405,6 +506,7 @@ mod platform {
         pub fn finish(mut self, exit_code: i32) -> Option<ProfileReport> {
             self.active = false;
             ENABLED.store(false, Ordering::SeqCst);
+            DETAIL_ENABLED.store(false, Ordering::SeqCst);
             flush_local(None);
             let alloc = read_alloc_profile();
             let state = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take()?;
@@ -439,6 +541,7 @@ mod platform {
                 .collect();
             Some(ProfileReport {
                 schema_version: 1,
+                detail: state.detail,
                 command: state.command,
                 jobs: state.jobs,
                 pages,
@@ -475,6 +578,7 @@ mod platform {
         fn drop(&mut self) {
             if self.active {
                 ENABLED.store(false, Ordering::SeqCst);
+                DETAIL_ENABLED.store(false, Ordering::SeqCst);
                 let _ = SESSION.lock().map(|mut g| *g = None);
             }
         }
@@ -514,11 +618,43 @@ mod platform {
     impl PhaseGuard {
         #[inline]
         pub fn enter(phase: Phase) -> Self {
-            if !is_enabled() {
+            if !is_enabled() || (phase == Phase::CanvasFill && !is_detail_enabled()) {
                 return Self(None);
             }
             Self(Some((phase, Instant::now())))
         }
+    }
+
+    pub struct DetailTimer(Option<Instant>);
+
+    impl DetailTimer {
+        #[inline]
+        pub fn start() -> Self {
+            if !is_enabled() || !is_detail_enabled() {
+                return Self(None);
+            }
+            Self(Some(Instant::now()))
+        }
+
+        #[inline]
+        pub fn finish_into(self, target_ns: &mut u64) {
+            if let Some(start) = self.0 {
+                let ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                *target_ns = target_ns.saturating_add(ns);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn add_canvas_fill_ns(ns: u64) {
+        if ns == 0 || !is_enabled() || !is_detail_enabled() {
+            return;
+        }
+        LOCAL.with(|cell| {
+            cell.borrow_mut()
+                .phases
+                .add(Phase::CanvasFill, u128::from(ns));
+        });
     }
 
     impl Drop for PhaseGuard {
@@ -562,7 +698,7 @@ mod platform {
     impl JpegSubGuard {
         #[inline]
         pub fn enter(sub: JpegSubPhase) -> Self {
-            if !is_enabled() {
+            if !is_enabled() || !is_detail_enabled() {
                 return Self(None);
             }
             Self(Some((sub, Instant::now())))
@@ -593,6 +729,15 @@ mod platform {
             if !is_enabled() {
                 return Self(None);
             }
+            if !is_detail_enabled() {
+                let name = marker_name(marker);
+                LOCAL.with(|cell| {
+                    let mut local = cell.borrow_mut();
+                    local.jpeg.frames += 1;
+                    local.jpeg.markers.entry(name).or_default().frames += 1;
+                });
+                return Self(None);
+            }
             Self(Some((marker, Instant::now())))
         }
     }
@@ -620,6 +765,15 @@ mod platform {
         #[inline]
         pub fn enter(marker: u8) -> Self {
             if !is_enabled() {
+                return Self(None);
+            }
+            if !is_detail_enabled() {
+                let name = marker_name(marker);
+                LOCAL.with(|cell| {
+                    let mut local = cell.borrow_mut();
+                    local.jpeg.scans += 1;
+                    local.jpeg.markers.entry(name).or_default().scans += 1;
+                });
                 return Self(None);
             }
             Self(Some((marker, Instant::now())))
@@ -670,7 +824,7 @@ mod platform {
 
     pub struct SessionGuard;
     impl SessionGuard {
-        pub fn start(_command: &str, _jobs: usize) -> Self {
+        pub fn start(_command: &str, _jobs: usize, _detail: bool) -> Self {
             Self
         }
         pub fn finish(self, _exit_code: i32) -> Option<ProfileReport> {
@@ -687,6 +841,17 @@ mod platform {
             Self
         }
     }
+    pub struct DetailTimer;
+    impl DetailTimer {
+        #[inline]
+        pub fn start() -> Self {
+            Self
+        }
+        #[inline]
+        pub fn finish_into(self, _target_ns: &mut u64) {}
+    }
+    #[inline]
+    pub fn add_canvas_fill_ns(_ns: u64) {}
     pub struct WorkerGuard;
     impl WorkerGuard {
         #[inline]
@@ -720,9 +885,9 @@ mod platform {
 }
 
 pub use platform::{
-    JpegFrameGuard, JpegScanGuard, JpegSubGuard, PhaseGuard, SessionGuard, WorkerGuard,
-    add_worker_page, record_jpeg_hierarchy_image, record_jpeg_unsupported_marker, set_jobs,
-    set_pages,
+    DetailTimer, JpegFrameGuard, JpegScanGuard, JpegSubGuard, PhaseGuard, SessionGuard,
+    WorkerGuard, add_canvas_fill_ns, add_worker_page, record_jpeg_hierarchy_image,
+    record_jpeg_unsupported_marker, set_jobs, set_pages,
 };
 
 fn marker_name(marker: u8) -> String {
@@ -736,8 +901,8 @@ pub fn format_text(report: &ProfileReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "shem profile: command={} jobs={} pages={} exit={} total_us={}",
-        report.command, report.jobs, report.pages, report.exit_code, report.total_us
+        "shem profile: command={} detail={} jobs={} pages={} exit={} total_us={}",
+        report.command, report.detail, report.jobs, report.pages, report.exit_code, report.total_us
     );
     let p = &report.phases;
     let _ = writeln!(
@@ -882,6 +1047,7 @@ pub fn format_json(report: &ProfileReport) -> String {
         "schemaVersion".into(),
         num_u64(u64::from(report.schema_version)),
     );
+    root.insert("detail".into(), Value::Bool(report.detail));
     root.insert("command".into(), Value::Text(report.command.clone()));
     root.insert("jobs".into(), num_usize(report.jobs));
     root.insert("pages".into(), num_usize(report.pages));
@@ -910,9 +1076,13 @@ pub fn write_report(report: &ProfileReport, format: ProfileFormat, err: &mut dyn
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn adr0131_i3_disabled_profiler_skips_tracking_and_overhead() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!is_enabled());
+        assert!(!is_detail_enabled());
         reset_alloc_counters();
         record_alloc(1024);
         record_realloc_enter(2048);
@@ -924,5 +1094,52 @@ mod tests {
         let _w = WorkerGuard::enter(0);
         let _f = JpegFrameGuard::enter(0xC5);
         assert!(!is_enabled());
+    }
+
+    #[test]
+    fn adr0133_i2_thread_local_alloc_accum_flushes_at_worker_and_session_exit() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = SessionGuard::start("test", 2, false);
+        assert!(is_enabled());
+        assert!(!is_detail_enabled());
+
+        // Main thread allocation before workers
+        record_alloc(100);
+        record_realloc_enter(200);
+        record_realloc_exit(100);
+        record_dealloc(50);
+
+        let handles: Vec<_> = (0..2)
+            .map(|id| {
+                std::thread::spawn(move || {
+                    let _worker = WorkerGuard::enter(id);
+                    record_alloc(1000);
+                    record_alloc(500);
+                    // Cross-thread-like dealloc exceeding local alloc in worker 1
+                    record_dealloc(if id == 1 { 2000 } else { 500 });
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let report = guard.finish(0).expect("profile report");
+        assert!(!report.detail);
+        assert_eq!(report.alloc.alloc_count, 5);
+        assert_eq!(report.alloc.realloc_count, 1);
+        assert_eq!(report.alloc.dealloc_count, 3);
+        assert_eq!(report.alloc.alloc_bytes, 3300);
+        // Net live: (100+200-100-50) + (1500-500) + (1500-2000) = 150 + 1000 - 500 = 650
+        assert_eq!(report.alloc.live_bytes, 650);
+        assert!(report.alloc.alloc_bytes >= report.alloc.peak_bytes);
+        assert!(report.alloc.peak_bytes >= report.alloc.live_bytes);
+
+        // Disabled profiler must not accumulate into thread-local or global
+        record_alloc(4096);
+        assert_eq!(
+            ALLOC_LOCAL.try_with(|c| c.get().alloc_bytes).unwrap_or(0),
+            0
+        );
     }
 }
