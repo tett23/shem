@@ -1,6 +1,6 @@
 # ADR 0130: 3D 製本プレビューの両ビュー回転とローカルプレビュー画面
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
