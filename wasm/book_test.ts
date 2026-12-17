@@ -160,3 +160,272 @@ Deno.test("book dimensions and preview input diagnostics", () => {
     /Opening angle/,
   );
 });
+
+Deno.test("adr0131_i1_i2_i3_wasm_preview_profiler", async () => {
+  const { openBookPreviewPdf } = await import("./book-pdf.ts");
+  const { mountBookPreview } = await import("./book-view.ts");
+
+  type MockElement = {
+    tag: string;
+    width: number;
+    height: number;
+    value: string;
+    valueAsNumber: number;
+    checked: boolean;
+    hidden: boolean;
+    textContent: string | null;
+    clientWidth: number;
+    style: Record<string, string>;
+    dataset: Record<string, string>;
+    children: MockElement[];
+    append(...nodes: (MockElement | string)[]): void;
+    replaceChildren(...nodes: MockElement[]): void;
+    setAttribute(name: string, value: string): void;
+    add(opt: { text: string; value: string }): void;
+    addEventListener(): void;
+    removeEventListener(): void;
+    remove(): void;
+    getContext(kind: string): Record<string, unknown> | null;
+  };
+
+  function makeEl(tag: string, webgl2: boolean): MockElement {
+    const el: MockElement = {
+      tag,
+      width: 0,
+      height: 0,
+      value: "",
+      valueAsNumber: 1,
+      checked: false,
+      hidden: false,
+      textContent: "",
+      clientWidth: 400,
+      style: {},
+      dataset: {},
+      children: [],
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n !== "string") el.children.push(n);
+        }
+      },
+      replaceChildren(...nodes) {
+        el.children = [...nodes];
+      },
+      setAttribute() {},
+      add(opt) {
+        if (!el.value) el.value = opt.value;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {},
+      getContext(kind: string) {
+        if (kind === "2d") {
+          return {
+            putImageData(img: { data: Uint8ClampedArray }) {
+              el.dataset.pixels = Array.from(img.data).join(",");
+            },
+            drawImage() {},
+          };
+        }
+        if (kind === "webgl2" && webgl2) {
+          return {
+            getExtension() {
+              return { loseContext() {} };
+            },
+          };
+        }
+        return null;
+      },
+    };
+    return el;
+  }
+
+  const g = globalThis as unknown as {
+    document: { createElement(tag: string): MockElement };
+    Option: new (
+      text: string,
+      value: string,
+    ) => { text: string; value: string };
+    ImageData: new (data: Uint8ClampedArray, w: number, h: number) => {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+    };
+    ResizeObserver: new (cb: () => void) => {
+      observe(): void;
+      disconnect(): void;
+    };
+  };
+  const origDoc = g.document;
+  const origOpt = g.Option;
+  const origImg = g.ImageData;
+  const origRo = g.ResizeObserver;
+  const origNow = performance.now;
+
+  let webgl2Enabled = false;
+  let nowCalls = 0;
+  let clock = 100;
+
+  try {
+    g.document = {
+      createElement(tag: string) {
+        return makeEl(tag, webgl2Enabled);
+      },
+    };
+    g.Option = function (text: string, value: string) {
+      return { text, value };
+    } as unknown as typeof g.Option;
+    g.ImageData = function (data: Uint8ClampedArray, w: number, h: number) {
+      return { data, width: w, height: h };
+    } as unknown as typeof g.ImageData;
+    g.ResizeObserver = function () {
+      return { observe() {}, disconnect() {} };
+    } as unknown as typeof g.ResizeObserver;
+    performance.now = () => {
+      nowCalls += 1;
+      clock += 0.5;
+      return clock;
+    };
+
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const rgbaOffset = 4096;
+    new Uint8Array(memory.buffer, rgbaOffset, 16).set([
+      10,
+      20,
+      30,
+      255,
+      40,
+      50,
+      60,
+      255,
+      70,
+      80,
+      90,
+      255,
+      100,
+      110,
+      120,
+      255,
+    ]);
+    const geomJson = new TextEncoder().encode(JSON.stringify(page(1)));
+    const geomOffset = 2048;
+    new Uint8Array(memory.buffer, geomOffset, geomJson.length).set(geomJson);
+
+    const wasm = {
+      memory,
+      shem_alloc: () => 512,
+      shem_free: () => {},
+      shem_open_book: () => 1,
+      shem_page_count: () => 1,
+      shem_book_page_geometry: () => 1,
+      shem_book_geometry_ptr: () => geomOffset,
+      shem_book_geometry_len: () => geomJson.length,
+      shem_render: () => 1,
+      shem_image_ptr: () => rgbaOffset,
+      shem_image_width: () => 2,
+      shem_image_height: () => 2,
+      shem_error_ptr: () => 0,
+      shem_error_len: () => 0,
+      shem_close: () => {},
+    };
+
+    // 1. Disabled profiler: performance.now() must not be called, profile() is undefined
+    const pdfOff = openBookPreviewPdf(
+      wasm,
+      new Uint8Array([1, 2, 3]),
+      72,
+      undefined,
+      { profile: false },
+    );
+    const canvasOff = pdfOff.pages[0].image() as unknown as MockElement;
+    assert(pdfOff.profile() === undefined, "disabled pdf profile()");
+    const hostOff = makeEl("div", false);
+    const viewOff = mountBookPreview(hostOff as unknown as HTMLElement, {
+      pages: pdfOff.pages,
+      binding: "left",
+      profile: false,
+    });
+    await viewOff.ready;
+    assert(viewOff.profile() === undefined, "disabled view profile()");
+    assert(
+      nowCalls === 0,
+      `expected 0 performance.now() calls, got ${nowCalls}`,
+    );
+    viewOff.close();
+    pdfOff.close();
+
+    // 2. Enabled profiler (2D path)
+    const pdfOn = openBookPreviewPdf(
+      wasm,
+      new Uint8Array([1, 2, 3]),
+      72,
+      undefined,
+      { profile: true },
+    );
+    const canvasOn = pdfOn.pages[0].image() as unknown as MockElement;
+    assert(
+      canvasOff.dataset.pixels === canvasOn.dataset.pixels,
+      "2D pixels must match",
+    );
+    const pdfProf = pdfOn.profile();
+    assert(pdfProf !== undefined, "enabled pdf profile()");
+    assert(pdfProf.entries.length === 1, "one 2d entry");
+    assert(pdfProf.entries[0].mode === "2d", "mode 2d");
+    assert(
+      Number.isFinite(pdfProf.entries[0].shemRenderMs) &&
+        pdfProf.entries[0].shemRenderMs >= 0,
+      "shemRenderMs",
+    );
+    assert(
+      Number.isFinite(pdfProf.entries[0].rgbaTransferMs) &&
+        pdfProf.entries[0].rgbaTransferMs >= 0,
+      "rgbaTransferMs",
+    );
+    assert(pdfProf.entries[0].webgl2PrepareMs === 0, "webgl2PrepareMs 0 in 2d");
+
+    const hostOn = makeEl("div", false);
+    const viewOn = mountBookPreview(hostOn as unknown as HTMLElement, {
+      pages: pdfOn.pages,
+      binding: "left",
+      profile: true,
+    });
+    await viewOn.ready;
+    const viewProf = viewOn.profile();
+    assert(viewProf !== undefined, "enabled view profile()");
+    assert(viewProf.entries.length >= 1, "at least one domDrawMs entry");
+    assert(
+      Number.isFinite(viewProf.entries[0].domDrawMs) &&
+        viewProf.entries[0].domDrawMs >= 0,
+      "domDrawMs",
+    );
+    viewOn.close();
+    pdfOn.close();
+
+    // 3. Enabled profiler (WebGL2 path)
+    webgl2Enabled = true;
+    const pdfGl = openBookPreviewPdf(
+      wasm,
+      new Uint8Array([1, 2, 3]),
+      72,
+      () => ({ close() {} }),
+      { profile: true },
+    );
+    pdfGl.pages[0].image();
+    const glProf = pdfGl.profile();
+    assert(
+      glProf !== undefined && glProf.entries[0].mode === "webgl2",
+      "webgl2 mode",
+    );
+    assert(
+      Number.isFinite(glProf.entries[0].webgl2PrepareMs) &&
+        glProf.entries[0].webgl2PrepareMs >= 0,
+      "webgl2PrepareMs",
+    );
+    pdfGl.close();
+  } finally {
+    g.document = origDoc;
+    g.Option = origOpt;
+    g.ImageData = origImg;
+    g.ResizeObserver = origRo;
+    performance.now = origNow;
+  }
+});

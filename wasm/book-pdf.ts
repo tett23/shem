@@ -34,6 +34,26 @@ export type PreviewPage = Readonly<{
   image(stock?: PaperStock): CanvasImageSource | Promise<CanvasImageSource>;
 }>;
 
+export type BookPdfProfileEntry = Readonly<{
+  page: number;
+  mode: "2d" | "webgl2";
+  shemRenderMs: number;
+  rgbaTransferMs: number;
+  webgl2PrepareMs: number;
+  totalMs: number;
+}>;
+
+export type BookPdfProfile = Readonly<{
+  entries: readonly BookPdfProfileEntry[];
+  totalShemRenderMs: number;
+  totalRgbaTransferMs: number;
+  totalWebgl2PrepareMs: number;
+}>;
+
+export type BookPdfOptions = Readonly<{
+  profile?: boolean;
+}>;
+
 function decoded(wasm: BookPdfExports, ptr: number, len: number): string {
   return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, len));
 }
@@ -60,7 +80,12 @@ export function openBookPreviewPdf(
   pdf: Uint8Array,
   dpi: number,
   proof?: BookPaperProof,
-): { pages: readonly PreviewPage[]; close(): void } {
+  options?: BookPdfOptions,
+): {
+  pages: readonly PreviewPage[];
+  close(): void;
+  profile(): BookPdfProfile | undefined;
+} {
   if (!Number.isSafeInteger(dpi) || dpi < 1 || dpi > 1200) {
     throw new RangeError("DPI must be an integer from 1 to 1200.");
   }
@@ -75,6 +100,9 @@ export function openBookPreviewPdf(
   }
   if (!doc) throw failure(wasm);
   let closed = false;
+  const entries: BookPdfProfileEntry[] | undefined = options?.profile === true
+    ? []
+    : undefined;
   const renderProof = proof ??
     (supportsPaperProof(wasm)
       ? (canvas, document, page, stock) =>
@@ -83,6 +111,7 @@ export function openBookPreviewPdf(
 
   function image(page: number, stock?: PaperStock): HTMLCanvasElement {
     if (closed) throw new Error("The preview document is closed.");
+    const totalStart = entries ? performance.now() : 0;
     if (renderProof) {
       const proofCanvas = document.createElement("canvas");
       // Acquire the context with the proof adapter's attributes so it can be
@@ -95,6 +124,7 @@ export function openBookPreviewPdf(
       if (proofGl) {
         let view: { close(): void } | undefined;
         try {
+          const glStart = entries ? performance.now() : 0;
           view = renderProof(proofCanvas, doc, page, stock);
           const copy = document.createElement("canvas");
           copy.width = proofCanvas.width;
@@ -102,6 +132,17 @@ export function openBookPreviewPdf(
           const context = copy.getContext("2d");
           if (!context) throw new Error("Canvas is unavailable.");
           context.drawImage(proofCanvas, 0, 0);
+          if (entries) {
+            const now = performance.now();
+            entries.push({
+              page,
+              mode: "webgl2",
+              shemRenderMs: 0,
+              rgbaTransferMs: 0,
+              webgl2PrepareMs: now - glStart,
+              totalMs: now - totalStart,
+            });
+          }
           return copy;
         } catch {
           // Some PDFs cannot be separated or have no usable output profile.
@@ -115,7 +156,9 @@ export function openBookPreviewPdf(
         }
       }
     }
+    const renderStart = entries ? performance.now() : 0;
     if (!wasm.shem_render(doc, page)) throw failure(wasm);
+    const renderEnd = entries ? performance.now() : 0;
     const width = wasm.shem_image_width(doc);
     const height = wasm.shem_image_height(doc);
     const rgba = new Uint8ClampedArray(
@@ -129,6 +172,17 @@ export function openBookPreviewPdf(
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Canvas is unavailable.");
     context.putImageData(new ImageData(rgba, width, height), 0, 0);
+    if (entries) {
+      const now = performance.now();
+      entries.push({
+        page,
+        mode: "2d",
+        shemRenderMs: renderEnd - renderStart,
+        rgbaTransferMs: now - renderEnd,
+        webgl2PrepareMs: 0,
+        totalMs: now - totalStart,
+      });
+    }
     return canvas;
   }
 
@@ -136,6 +190,23 @@ export function openBookPreviewPdf(
     if (closed) return;
     closed = true;
     wasm.shem_close(doc);
+  }
+  function profile(): BookPdfProfile | undefined {
+    if (!entries) return undefined;
+    let totalShemRenderMs = 0;
+    let totalRgbaTransferMs = 0;
+    let totalWebgl2PrepareMs = 0;
+    for (const entry of entries) {
+      totalShemRenderMs += entry.shemRenderMs;
+      totalRgbaTransferMs += entry.rgbaTransferMs;
+      totalWebgl2PrepareMs += entry.webgl2PrepareMs;
+    }
+    return {
+      entries: entries.slice(),
+      totalShemRenderMs,
+      totalRgbaTransferMs,
+      totalWebgl2PrepareMs,
+    };
   }
   try {
     const pages = Array.from(
@@ -150,7 +221,7 @@ export function openBookPreviewPdf(
         return { geometry, image: (stock?: PaperStock) => image(page, stock) };
       },
     );
-    return { pages, close };
+    return { pages, close, profile };
   } catch (error) {
     close();
     throw error;

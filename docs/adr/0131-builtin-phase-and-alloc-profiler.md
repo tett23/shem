@@ -1,6 +1,6 @@
 # ADR 0131: フェーズ別とスレッド別とアロケーションの計測を内蔵するプロファイラを追加する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

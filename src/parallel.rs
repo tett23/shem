@@ -36,6 +36,7 @@ where
 {
     let threads = jobs.get().min(count);
     if threads <= 1 {
+        let _worker = crate::profile::WorkerGuard::enter(0);
         let mut state = init();
         return (0..count).try_for_each(|i| task(&mut state, i).map_err(|e| (i, e)));
     }
@@ -43,9 +44,11 @@ where
     let stop = AtomicBool::new(false);
     let failures: Mutex<Vec<(usize, E)>> = Mutex::new(Vec::new());
     let panic = std::thread::scope(|scope| {
+        let (next, stop, failures, init, task) = (&next, &stop, &failures, &init, &task);
         let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
+            .map(|worker_id| {
+                scope.spawn(move || {
+                    let _worker = crate::profile::WorkerGuard::enter(worker_id);
                     let mut state = init();
                     while !stop.load(Ordering::SeqCst) {
                         let i = next.fetch_add(1, Ordering::SeqCst);
