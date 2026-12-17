@@ -1,6 +1,6 @@
 # ADR 0120: PNG フィルタ選択の 1 パス化と Adler-32 計算を高速化する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
