@@ -1,6 +1,6 @@
 # ADR 0117: 残る重量 Rust 単体テストを分割して並列化する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
