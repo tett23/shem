@@ -1,6 +1,6 @@
 # ADR 0129: PDF の DCTDecode で残る階層 JPEG フレーム（SOF6、SOF7、SOF13〜15）を復元する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
