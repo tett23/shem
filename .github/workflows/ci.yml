@@ -97,7 +97,18 @@ jobs:
     steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ env.RUNNER_LABEL == 'macos-15' && 0 || 1 }}
           persist-credentials: false
+      - name: Check translations on macOS
+        id: translations
+        if: env.RUNNER_LABEL == 'macos-15'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          sh scripts/test-check-translations.sh
+          sh scripts/check-translations.sh range "$BASE_SHA" "$HEAD_SHA"
       - name: Install Rust
         run: rustup toolchain install
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -172,19 +183,23 @@ jobs:
     if: needs.classify.outputs.docs_only == 'false'
     name: rust (macos-15)
     runs-on: macos-15
+    outputs:
+      translations_passed: ${{ steps.translations.outcome == 'success' }}
     env:
       RUNNER_LABEL: macos-15
       NATIVE_DEBUG_CACHE_PROFILE: native-debug-test-debug0
     steps: *rust-steps
 
   # Retain the existing check names. Document-only changes check translations
-  # in adr without starting either translation test job.
+  # in adr without starting either translation test job, and code changes
+  # report the macOS translation result from rust-macos via an Ubuntu job
+  # (docs/adr/0113).
   translations-linux:
     needs: classify
     if: needs.classify.outputs.docs_only == 'false'
     name: translations (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    steps: &translation-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -198,11 +213,15 @@ jobs:
         run: sh scripts/check-translations.sh range "$BASE_SHA" "$HEAD_SHA"
 
   translations-macos:
-    needs: classify
-    if: needs.classify.outputs.docs_only == 'false'
+    needs: [classify, rust-macos]
+    if: always() && !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'false'
     name: translations (macos-15)
-    runs-on: macos-15
-    steps: *translation-steps
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require macOS translation check result
+        env:
+          TRANSLATIONS_PASSED: ${{ needs.rust-macos.outputs.translations_passed }}
+        run: test "$TRANSLATIONS_PASSED" = true
 
   # Build the release binary and check PNG structure/pixels in the same job
   # so the required `png` check finishes without an extra runner wait
