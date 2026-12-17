@@ -1,6 +1,6 @@
 # ADR 0115: PDF の DCTDecode で多成分の階層 JPEG を復元する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
