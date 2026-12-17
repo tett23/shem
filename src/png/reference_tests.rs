@@ -553,3 +553,75 @@ fn costs_of_long_rows_are_the_sums_of_the_filtered_bytes() {
     assert_eq!(filter_cost(0, &vec![128; 1 << 24], None), 1 << 31);
     assert_eq!(filter_cost(0, &vec![128; 1 << 25], None), 1 << 32);
 }
+
+#[test]
+fn adr0120_i1_png_bytes_identical() {
+    let mut rng = Rng(0x0120_0001);
+    let widths = [
+        0usize, 1, 2, 3, 4, 15, 16, 17, 63, 64, 65, 255, 256, 257, 512, 1024,
+    ];
+    let heights = [0usize, 1, 2, 5];
+    for &w in &widths {
+        for &h in &heights {
+            if w > 128 && h > 2 {
+                continue;
+            }
+            // 均一画素 (0, 128, 255)
+            for &val in &[0u8, 128, 255] {
+                let canvas = Canvas {
+                    width: w,
+                    height: h,
+                    pixels: vec![val; w * h * 3],
+                };
+                assert_eq!(
+                    encode_png(&canvas),
+                    old::encode_png(&canvas),
+                    "uniform {val}: {w}x{h}"
+                );
+            }
+            // グラデーション
+            let grad: Vec<u8> = (0..w * h * 3)
+                .map(|i| ((i * 7 + i / 3) % 256) as u8)
+                .collect();
+            let grad_canvas = Canvas {
+                width: w,
+                height: h,
+                pixels: grad,
+            };
+            assert_eq!(
+                encode_png(&grad_canvas),
+                old::encode_png(&grad_canvas),
+                "gradient: {w}x{h}"
+            );
+            // 乱数画素
+            let rand_pixels: Vec<u8> = (0..w * h * 3).map(|_| rng.below(256) as u8).collect();
+            let rand_canvas = Canvas {
+                width: w,
+                height: h,
+                pixels: rand_pixels,
+            };
+            assert_eq!(
+                encode_png(&rand_canvas),
+                old::encode_png(&rand_canvas),
+                "random: {w}x{h}"
+            );
+        }
+    }
+    // Golem ゴールデン画像
+    let golden_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
+    let mut paths: Vec<_> = std::fs::read_dir(golden_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let canvas = crate::image::decode(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            encode_png(&canvas),
+            old::encode_png(&canvas),
+            "golden: {}",
+            path.display()
+        );
+    }
+}

@@ -12,39 +12,25 @@ const MAX_BITS: usize = 15;
 pub fn adler32(data: &[u8]) -> u32 {
     const MOD: u32 = 65521;
     // 5552 is the largest n for which the sums cannot overflow u32 (zlib's NMAX).
-    // The bytes of a chunk are taken 16 at a time, into 16 lanes: lane l
-    // sums its bytes (A_l) and, after each block, A_l again (B_l). Over n
-    // bytes, a grows by Σ A_l and b by n a + Σ (16 B_l − l A_l), the sums of
-    // the bytes one by one (docs/adr/0015). The rest goes byte by byte.
+    // The bytes of a chunk are taken 32 at a time, into 32 lanes: at most
+    // 5552 / 32 = 173 blocks fit in a chunk, so 173 * 255 = 44115 fits in u16.
+    // Over n bytes, a grows by Σ pa[l] and b by n a + Σ (32 pb[l] − l pa[l])
+    // (docs/adr/0015, docs/adr/0120). The rest goes byte by byte.
     let (a, b) = data.chunks(5552).fold((1u32, 0u32), |(a, b), chunk| {
-        let (blocks, rest) = chunk.as_chunks::<16>();
+        let (blocks, rest) = chunk.as_chunks::<32>();
         let n = (chunk.len() - rest.len()) as u64;
-        // The blocks go in parts of at most 256, whose lane sums fit in u16
-        // (256 · 255): over a part of m blocks, A_l grows by its sum P_l,
-        // and B_l by m A_l + Q_l, with Q_l the sum of the running P_l.
-        let (lanes_a, lanes_b) =
-            blocks
-                .chunks(256)
-                .fold(([0u32; 16], [0u32; 16]), |(mut la, mut lb), part| {
-                    let (pa, pb) =
-                        part.iter()
-                            .fold(([0u16; 16], [0u32; 16]), |(mut pa, mut pb), block| {
-                                (0..16).for_each(|l| {
-                                    pa[l] += u16::from(block[l]);
-                                    pb[l] += u32::from(pa[l]);
-                                });
-                                (pa, pb)
-                            });
-                    let m = part.len() as u32;
-                    (0..16).for_each(|l| {
-                        lb[l] += m * la[l] + pb[l];
-                        la[l] += u32::from(pa[l]);
-                    });
-                    (la, lb)
+        let (pa, pb) = blocks
+            .iter()
+            .fold(([0u16; 32], [0u32; 32]), |(mut pa, mut pb), block| {
+                (0..32).for_each(|l| {
+                    pa[l] += u16::from(block[l]);
+                    pb[l] += u32::from(pa[l]);
                 });
-        let sum_a: u64 = lanes_a.iter().map(|&v| u64::from(v)).sum();
-        let sum_b: u64 = (0..16)
-            .map(|l| 16 * u64::from(lanes_b[l]) - l as u64 * u64::from(lanes_a[l]))
+                (pa, pb)
+            });
+        let sum_a: u64 = pa.iter().map(|&v| u64::from(v)).sum();
+        let sum_b: u64 = (0..32)
+            .map(|l| 32 * u64::from(pb[l]) - l as u64 * u64::from(pa[l]))
             .sum();
         let a64 = u64::from(a) + sum_a;
         let b64 = u64::from(b) + n * u64::from(a) + sum_b;

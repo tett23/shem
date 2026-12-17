@@ -735,6 +735,7 @@ macro_rules! with_filtered {
 }
 
 /// The sum of the bytes of the row filtered by `kind`, as signed values.
+#[cfg(test)]
 fn filter_cost(kind: u8, row: &[u8], prev: Option<&[u8]>) -> u64 {
     // A row of at most 2^24 bytes sums to at most 2^31, so its sum is kept
     // in u32, which the compiler adds up in fewer steps than u64.
@@ -751,6 +752,7 @@ fn filter_cost(kind: u8, row: &[u8], prev: Option<&[u8]>) -> u64 {
 }
 
 /// Writes the row filtered by `kind` into `out`, of the length of the row.
+#[cfg(test)]
 fn filter_into(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) {
     let (out_first, out_rest) = out.split_at_mut(BPP.min(row.len()));
     with_filtered!(kind, row, prev, |first, rest| {
@@ -759,30 +761,92 @@ fn filter_into(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) {
     })
 }
 
-/// The filter type with the smallest sum of the filtered bytes as signed
-/// values; the lowest type wins a tie. The types are tried in order, and a
-/// sum of 0 ends the search, since no later type can be smaller.
-fn choose_kind(row: &[u8], prev: Option<&[u8]>) -> u8 {
-    let mut best = (u64::MAX, 0u8);
-    for kind in 0..5u8 {
-        let sum = filter_cost(kind, row, prev);
-        if sum < best.0 {
-            best = (sum, kind);
-        }
-        if best.0 == 0 {
-            break;
+/// Applies filter `kind` to `row` (with optional previous row `prev`), writing
+/// the filtered bytes into `out` and returning the sum of signed absolute values.
+fn filter_row_and_cost(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) -> u64 {
+    let (out_first, out_rest) = out.split_at_mut(BPP.min(row.len()));
+    let cost = |b: u8| u32::from((b as i8).unsigned_abs());
+    if row.len() <= 1 << 24 {
+        with_filtered!(kind, row, prev, |first, rest| {
+            let mut sum = 0u32;
+            for (o, b) in out_first.iter_mut().zip(first) {
+                *o = b;
+                sum += cost(b);
+            }
+            for (o, b) in out_rest.iter_mut().zip(rest) {
+                *o = b;
+                sum += cost(b);
+            }
+            u64::from(sum)
+        })
+    } else {
+        with_filtered!(kind, row, prev, |first, rest| {
+            let mut sum = 0u64;
+            for (o, b) in out_first.iter_mut().zip(first) {
+                *o = b;
+                sum += u64::from(cost(b));
+            }
+            for (o, b) in out_rest.iter_mut().zip(rest) {
+                *o = b;
+                sum += u64::from(cost(b));
+            }
+            sum
+        })
+    }
+}
+
+/// Selects the best filter for `row` using `best_row` and `cand_row` scratch
+/// buffers in a single pass, returning `(best_kind, best_is_raw)`.
+/// When `best_is_raw` is true (`best_kind == 0`), the unfiltered `row` itself
+/// holds the winning bytes; otherwise `best_row` holds them.
+fn choose_filter_into(
+    row: &[u8],
+    prev: Option<&[u8]>,
+    best_row: &mut Vec<u8>,
+    cand_row: &mut Vec<u8>,
+) -> u8 {
+    let cost = |b: u8| u32::from((b as i8).unsigned_abs());
+    let mut best_cost = if row.len() <= 1 << 24 {
+        u64::from(row.iter().copied().map(cost).sum::<u32>())
+    } else {
+        row.iter().copied().map(|b| u64::from(cost(b))).sum()
+    };
+    let mut best_kind = 0u8;
+    if best_cost == 0 {
+        return 0;
+    }
+    // When `prev` is `None`, kind 2 equals kind 0 and kind 4 equals kind 1,
+    // so the lowest kind always wins ties among those pairs.
+    let kinds: &[u8] = if prev.is_some() {
+        &[1, 2, 3, 4]
+    } else {
+        &[1, 3]
+    };
+    for &kind in kinds {
+        let sum = filter_row_and_cost(kind, row, prev, cand_row);
+        if sum < best_cost {
+            best_cost = sum;
+            best_kind = kind;
+            std::mem::swap(best_row, cand_row);
+            if best_cost == 0 {
+                break;
+            }
         }
     }
-    best.1
+    best_kind
 }
 
 /// The filter type and the filtered row with the smallest sum of the bytes
 /// as signed values; the lowest type wins a tie.
 pub fn choose_filter(row: &[u8], prev: Option<&[u8]>) -> (u8, Vec<u8>) {
-    let kind = choose_kind(row, prev);
-    let mut out = vec![0; row.len()];
-    filter_into(kind, row, prev, &mut out);
-    (kind, out)
+    let mut best_row = vec![0u8; row.len()];
+    let mut cand_row = vec![0u8; row.len()];
+    let kind = choose_filter_into(row, prev, &mut best_row, &mut cand_row);
+    if kind == 0 {
+        (0, row.to_vec())
+    } else {
+        (kind, best_row)
+    }
 }
 
 fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -802,13 +866,15 @@ pub fn encode_png(canvas: &Canvas) -> Vec<u8> {
         .collect();
     // The filtered rows, each after its filter type, in one buffer.
     let mut raw = vec![0u8; (stride + 1) * rows.len()];
+    let mut best_row = vec![0u8; stride];
+    let mut cand_row = vec![0u8; stride];
     raw.chunks_mut(stride + 1)
         .zip(rows.iter().enumerate())
         .for_each(|(out, (y, row))| {
             let prev = (y > 0).then(|| rows[y - 1]);
-            let kind = choose_kind(row, prev);
+            let kind = choose_filter_into(row, prev, &mut best_row, &mut cand_row);
             out[0] = kind;
-            filter_into(kind, row, prev, &mut out[1..]);
+            out[1..].copy_from_slice(if kind == 0 { row } else { &best_row });
         });
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend((canvas.width as u32).to_be_bytes());

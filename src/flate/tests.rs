@@ -278,3 +278,43 @@ fn rejects_bad_zlib_headers() {
     let method = [0x77, 0x85];
     assert!(inflate_zlib(&method, 1 << 26).is_err());
 }
+
+fn adler32_naive(data: &[u8]) -> u32 {
+    const MOD: u32 = 65521;
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % MOD;
+        b = (b + a) % MOD;
+    }
+    (b << 16) | a
+}
+
+#[test]
+fn adr0120_i2_adler32_exact() {
+    let mut state = 0x0120_0002u64;
+    let mut next_u8 = || -> u8 {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) as u8
+    };
+    let mut lengths: Vec<usize> = (0..=100).collect();
+    for base in [256usize, 512, 1024, 4096, 5552, 6000] {
+        for offset in -18isize..=18 {
+            if let Ok(len) = usize::try_from(base as isize + offset) {
+                lengths.push(len);
+            }
+        }
+    }
+    lengths.extend([11103, 11104, 11105, 16656, 20000]);
+    lengths.sort_unstable();
+    lengths.dedup();
+    for &len in &lengths {
+        let zeros = vec![0u8; len];
+        assert_eq!(adler32(&zeros), adler32_naive(&zeros), "zeros len={len}");
+        let maxes = vec![255u8; len];
+        assert_eq!(adler32(&maxes), adler32_naive(&maxes), "maxes len={len}");
+        let rand: Vec<u8> = (0..len).map(|_| next_u8()).collect();
+        assert_eq!(adler32(&rand), adler32_naive(&rand), "rand len={len}");
+    }
+}
