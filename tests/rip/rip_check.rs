@@ -9,7 +9,7 @@ use shem::rip_input::check::{Observation, PageSize, Plan, Stage, Value, assemble
 use shem::rip_input::digest;
 
 #[allow(dead_code)]
-#[path = "../src/json.rs"]
+#[path = "../../src/json.rs"]
 mod json;
 
 const PLAN: &[u8] = br#"{

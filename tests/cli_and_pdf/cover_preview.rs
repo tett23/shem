@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "common/icc_profile.rs"]
+#[path = "../common/icc_profile.rs"]
 mod icc_profile;
 
 fn scratch(name: &str) -> PathBuf {

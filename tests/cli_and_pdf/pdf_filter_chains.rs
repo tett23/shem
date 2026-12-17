@@ -228,7 +228,7 @@ fn adr0035_a1_filter_chain_keeps_page_pixels() {
 
 #[test]
 fn adr0035_a2_image_allows_byte_filters_before_jpeg() {
-    let bytes = include_bytes!("fixtures/jpeg/gray.jpg");
+    let bytes = include_bytes!("../fixtures/jpeg/gray.jpg");
     let frame = shem::jpeg::decode(bytes).unwrap();
     assert_eq!(frame.components, 1);
     let mut hex = String::new();

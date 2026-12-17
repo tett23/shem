@@ -81,7 +81,7 @@ fn adr0090_a1_help_rejects_missing_and_unknown_arguments() {
     }
 }
 
-#[path = "common/icc_profile.rs"]
+#[path = "../common/icc_profile.rs"]
 mod icc_profile;
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -99,7 +99,7 @@ fn production_pdf(second_page: &[u8]) -> Vec<u8> {
         stream.extend_from_slice(b"\nendstream");
         stream
     };
-    let xmp = include_bytes!("../src/rip_input/pdfx4/test-xmp.xml");
+    let xmp = include_bytes!("../../src/rip_input/pdfx4/test-xmp.xml");
     let objects = [
         b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [7 0 R] /Metadata 9 0 R >>".to_vec(),
         concat!(

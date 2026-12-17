@@ -1,6 +1,6 @@
 //! The PDFs that Golem writes are in the subset of v0.1 (docs/adr/0002).
 
-mod common;
+use crate::common;
 
 use shem::content;
 use shem::pdf::{Document, Object};

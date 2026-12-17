@@ -44,3 +44,25 @@ pub mod wasm;
 #[cfg(test)]
 #[path = "../tests/common/pdfcrypt.rs"]
 mod pdfcrypt;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adr0118_i1_debug_checks_enabled() {
+        const {
+            assert!(
+                cfg!(debug_assertions),
+                "debug_assertions must remain enabled in [profile.test]"
+            );
+        }
+        let overflowed = std::panic::catch_unwind(|| {
+            let max = std::hint::black_box(u8::MAX);
+            let one = std::hint::black_box(1u8);
+            let _ = max + one;
+        });
+        assert!(
+            overflowed.is_err(),
+            "overflow-checks must remain enabled in [profile.test]"
+        );
+    }
+}

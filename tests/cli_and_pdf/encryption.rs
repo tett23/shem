@@ -1,6 +1,6 @@
 //! Encrypted PDFs read with passwords (docs/adr/0063).
 
-#[path = "common/pdfcrypt.rs"]
+#[path = "../common/pdfcrypt.rs"]
 mod pdfcrypt;
 
 use pdfcrypt::{Encryption, Obj, sample_objects, write};
