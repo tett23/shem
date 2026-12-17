@@ -1,6 +1,6 @@
 # ADR 0123: Deflate のハッシュ連鎖探索上限を 128 から 4 へ引き下げる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
