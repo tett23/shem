@@ -1,6 +1,6 @@
 # ADR 0126: 直前行と一致する行で PNG フィルタ種別 2 を即決する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

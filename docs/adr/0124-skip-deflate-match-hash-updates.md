@@ -1,6 +1,6 @@
 # ADR 0124: Deflate の一致区間におけるハッシュ更新を先頭位置のみに限定する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
