@@ -1,6 +1,6 @@
 use std::process::Command;
 
-#[path = "common/type1.rs"]
+#[path = "../common/type1.rs"]
 mod type1;
 
 #[test]

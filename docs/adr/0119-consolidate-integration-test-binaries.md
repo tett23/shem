@@ -1,6 +1,6 @@
 # ADR 0119: 統合テストバイナリを主題別に統合してリンク時間を短縮する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

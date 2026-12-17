@@ -3,9 +3,7 @@
 //! macOS aarch64. To make the goldens again after an intended change of
 //! the pixels or of the PNG, run it with SHEM_UPDATE_GOLDEN=1.
 
-mod common;
-
-use common::images;
+use crate::common::images;
 use shem::image::decode;
 use shem::png::encode_png;
 
