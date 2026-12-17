@@ -21,7 +21,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] [--profile [text|json]] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -35,6 +35,7 @@ shem --help
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- `--profile [text|json]`：処理段階ごとの経過時間、ワーカースレッド別稼働時間、階層 JPEG 復号内訳、および `GlobalAlloc` によるヒープ確保統計を標準エラーへ出力する（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。値を省略した場合は `text` とし、未指定時は環境変数 `SHEM_PROFILE`（`text`、`json`、または空文字列で無効）を参照する。出力ファイルバイト列、標準出力、終了コードは変更しない。
 - 環境変数 `SHEM_SYSTEM_FONT_DIRS`：[システムフォントによる代替](#システムフォントによる代替)で探すディレクトリ。`:` で区切る。空の文字列ならシステムフォントを使わない。無ければ既定の場所を探す（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
@@ -61,7 +62,7 @@ shem --help
 
 ## 表紙とブックカバーのプレビュー
 
-`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
+`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
 `--box` の既定は `trim`、`--dpi` の既定は 150 とする。
 
 加工指示は明示して渡す。
@@ -206,7 +207,7 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 
 ### 製版コマンド
 
-`shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
+`shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]]` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
 製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 
@@ -495,13 +496,13 @@ PNG は最後に描いた確定世代から作る。別の世代が指定され�
 
 ### ブラウザの製本プレビュー
 
-[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。
+[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?, options?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。`options.profile` を `true` にすると、`profile()` からページ描画ごとの `shemRenderMs`、`rgbaTransferMs`、`webgl2PrepareMs` を取得できる（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。
 `shem_open_book` で開いたハンドルの通常描画とソフトプルーフは、ネイティブの `trim` と同じ矩形を使う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 `shem_book_page_geometry(doc, page)` は0始まりのページ番号で座標情報を準備し、成功時に1を返す。
 `shem_book_geometry_ptr(doc)` と `shem_book_geometry_len(doc)` はその JSON を指す。
 座標情報は [ADR 0088](adr/0088-page-coordinate-map.md) の実描画行列と採用したボックス名を含む。Wasm 上では矩形と `UserUnit` の値も行列と同じ Q32.32 の十進整数文字列とする。
 
-[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。
+[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。`settings.profile` を `true` にすると、`profile()` から `draw` ごとの `domDrawMs` を取得できる（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。
 本文の葉数はページ数を2で割って切り上げ、本文の厚みは紙1枚の厚みと葉数の積とする。
 奇数ページの最後にはプレビュー用の白面を表示する。
 指定された背幅は表紙に適用し、本文の厚みは別に表示する。

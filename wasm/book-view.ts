@@ -10,9 +10,22 @@ import {
 import type { PreviewPage } from "./book-pdf.ts";
 import type { PaperStock } from "./paper.ts";
 
+export type BookViewProfileEntry = Readonly<{
+  generation: number;
+  view: "closed" | "open" | "cover" | "spread";
+  domDrawMs: number;
+  totalMs: number;
+}>;
+
+export type BookViewProfile = Readonly<{
+  entries: readonly BookViewProfileEntry[];
+  totalDomDrawMs: number;
+}>;
+
 export type BookPreviewInput = Omit<BookLayoutInput, "pages" | "cover"> & {
   pages: readonly PreviewPage[];
   cover?: PreviewPage;
+  profile?: boolean;
 };
 type View = "closed" | "open" | "cover" | "spread";
 type RectMm = { x: number; y: number; width: number; height: number };
@@ -148,6 +161,8 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   };
   let binding: Binding = input.binding;
   let layout = layoutBookPreview(settings);
+  const profileEntries: BookViewProfileEntry[] | undefined =
+    input.profile === true ? [] : undefined;
   const book = div({ display: "grid", gap: "8px" });
   const controls = div({
     display: "flex",
@@ -492,6 +507,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   }
 
   async function draw() {
+    const totalStart = profileEntries ? performance.now() : 0;
     const current = ++generation;
     const view = selector.value as View;
     const index = spread.valueAsNumber - 1;
@@ -515,6 +531,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
         cover ? undefined : bodyImage(pair.right),
       ]);
       if (closed || current !== generation) return;
+      const domStart = profileEntries ? performance.now() : 0;
       const height = Math.max(h, layout.coverFrame?.heightMm ?? 0);
       const width = Math.max(
         layout.coverWidthMm ?? 2 * w,
@@ -532,6 +549,15 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       frame.dataset.view = view;
       scene.replaceChildren(frame);
       status.textContent = describe(view, index);
+      if (profileEntries) {
+        const now = performance.now();
+        profileEntries.push({
+          generation: current,
+          view,
+          domDrawMs: now - domStart,
+          totalMs: now - totalStart,
+        });
+      }
     } catch (error) {
       if (!closed && current === generation) {
         scene.replaceChildren();
@@ -552,6 +578,17 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       return layout;
     },
     ready,
+    profile(): BookViewProfile | undefined {
+      if (!profileEntries) return undefined;
+      let totalDomDrawMs = 0;
+      for (const entry of profileEntries) {
+        totalDomDrawMs += entry.domDrawMs;
+      }
+      return {
+        entries: profileEntries.slice(),
+        totalDomDrawMs,
+      };
+    },
     close() {
       closed = true;
       controls.removeEventListener("input", draw);

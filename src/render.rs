@@ -3287,6 +3287,7 @@ impl<'a> Session<'a> {
     }
 
     fn render_to_workspace(&self, ws: &mut Workspace, page: usize) -> Result<PageLayout> {
+        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::RenderToWorkspace);
         if let Pages::Borrowed(pages) = self.pages {
             let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
             let taken = self.parsed[page]
@@ -3322,6 +3323,7 @@ impl<'a> Session<'a> {
     pub fn check_pages(&self, pages: &[usize], jobs: NonZeroUsize) -> Result<()> {
         pages.iter().try_for_each(|&p| self.page(p).map(|_| ()))?;
         crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
+            let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CheckPages);
             self.check_with(ws, pages[k])
         })
         .map_err(|(_, e)| e)
@@ -3338,6 +3340,7 @@ impl<'a> Session<'a> {
         };
         pages.iter().try_for_each(|&p| self.page(p).map(|_| ()))?;
         crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
+            let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CheckPages);
             let index = pages[k];
             let page = &source[index];
             let mut ops = Vec::with_capacity(content::estimated_ops(page.contents.len()));
@@ -3394,6 +3397,7 @@ impl<'a> Session<'a> {
             .map_err(PageError::Render)?;
         crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
             let canvas = self.render_with(ws, pages[k]).map_err(PageError::Render)?;
+            crate::profile::add_worker_page();
             consume(pages[k], canvas).map_err(|e| PageError::Consume(pages[k], e))
         })
         .map_err(|(_, e)| e)

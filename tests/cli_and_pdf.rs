@@ -12,6 +12,8 @@ mod encryption;
 mod fuzz_regressions;
 #[path = "cli_and_pdf/pdf_filter_chains.rs"]
 mod pdf_filter_chains;
+#[path = "cli_and_pdf/profile.rs"]
+mod profile;
 
 #[allow(dead_code)]
 #[path = "../src/json.rs"]
