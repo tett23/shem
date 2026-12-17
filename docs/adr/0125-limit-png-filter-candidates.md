@@ -1,6 +1,6 @@
 # ADR 0125: PNG 行フィルタ選択の候補から Paeth を除外する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

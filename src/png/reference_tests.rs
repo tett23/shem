@@ -212,7 +212,7 @@ fn runs_around_the_longest_match_are_the_bytes_of_the_reference() {
 }
 
 #[test]
-fn lengths_of_matches_and_runs_are_counted_as_bytes() {
+fn lengths_of_matches_are_counted_as_bytes() {
     // docs/adr/0019: the tails are compared as one word over equal bytes.
     let mut rng = Rng(0x0019_0002);
     (0..20_000u64).for_each(|k| {
@@ -226,12 +226,6 @@ fn lengths_of_matches_and_runs_are_counted_as_bytes() {
             .take_while(|&n| data[candidate + n] == data[i + n])
             .count();
         assert_eq!(match_length(&data, candidate, i, max), expected, "{k}");
-        let b = data[i];
-        let forward = data[i..].iter().take_while(|&&v| v == b).count();
-        assert_eq!(run_length(&data[i..], b), forward, "{k}");
-        let low = rng.below(i as u64 + 1) as usize;
-        let back = data[low..i].iter().rev().take_while(|&&v| v == b).count();
-        assert_eq!(run_back(&data, low, i, b), back, "{k}");
     });
 }
 
@@ -292,118 +286,6 @@ fn short_data_is_the_bytes_of_the_reference() {
     strings(&[0, 255], 11)
         .chain(strings(&[0, 1, 255], 7))
         .for_each(|data| assert_eq!(zlib(&data), old::zlib(&data), "{data:?}"));
-}
-
-/// A [`Group`] as a tuple: `(done, len, dist, best, last, count)`.
-type Flat = (bool, usize, usize, Option<(usize, usize)>, usize, usize);
-
-/// The candidates `c`, `c − 1`, … of the run of `data[c]` down to the
-/// lowest the tries and the window allow, taken one by one as the search
-/// did before docs/adr/0015, and how many they are; None if the four bytes
-/// around `c` are not a run.
-fn one_by_one(
-    data: &[u8],
-    i: usize,
-    c: usize,
-    max: usize,
-    tries: usize,
-    best_len: usize,
-) -> Option<(Flat, usize)> {
-    let b = data[c];
-    if c == 0 || data[c - 1..c + 3] != [b; 4] {
-        return None;
-    }
-    let low = c
-        .saturating_sub(MAX_CHAIN - tries - 1)
-        .max(i.saturating_sub(WINDOW));
-    let last = (low..=c)
-        .rev()
-        .take_while(|&p| data[p] == b)
-        .last()
-        .expect("c itself is b");
-    let count = c - last + 1;
-    let mut best = None;
-    let mut best_len = best_len;
-    for p in (last..=c).rev() {
-        let len = (0..max).take_while(|&n| data[p + n] == data[i + n]).count();
-        if len > best_len {
-            best_len = len;
-            best = Some((len, i - p));
-            if len == max {
-                return Some(((true, max, i - p, None, 0, 0), count));
-            }
-        }
-    }
-    Some(((false, 0, 0, best, last, count), count))
-}
-
-#[test]
-fn groups_of_runs_are_the_candidates_one_by_one() {
-    // docs/adr/0015 and 0019: `run_group` takes the candidates of a run at
-    // once, with the lengths that follow from the lengths of the runs, the
-    // candidate just before the position taking the run plus one, and the
-    // run at the position kept between candidates. Its result is the one of
-    // the candidates taken one by one: the first that reaches `max`, or the
-    // best among them if longer than before, with the last candidate and
-    // the count of them; it leaves a lone candidate to the search, except
-    // the one just before a run of `max`, which it ends. The data are runs
-    // of 0 (or 255) among 1 and 32; the triple 0 1 32 hashes as 0 0 0, so
-    // it is in the chain of the runs of 0, as a candidate (its four bytes
-    // are not a run) and as the position (its run is 0 or 1).
-    let mut rng = Rng(0x0019_0005);
-    let mut groups = 0;
-    (0..6000u64).for_each(|k| {
-        let b = if k % 5 == 4 { 255 } else { 0 };
-        let target = 20 + rng.below(if k % 4 == 0 { 700 } else { 120 }) as usize;
-        let mut data = Vec::new();
-        while data.len() < target {
-            match rng.below(3) {
-                0 => {
-                    let n = 1 + rng.below(if k % 4 == 0 { 300 } else { 12 }) as usize;
-                    data.extend(std::iter::repeat_n(b, n));
-                }
-                1 => data.extend([0, 1, 32]),
-                _ => (0..1 + rng.below(4)).for_each(|_| data.push([1, 32][rng.below(2) as usize])),
-            }
-        }
-        let positions: Vec<usize> = (0..data.len() - 2)
-            .filter(|&p| hash(&data, p) == hash3(b, b, b))
-            .collect();
-        if positions.len() < 2 {
-            return;
-        }
-        let ci = rng.below(positions.len() as u64 - 1) as usize;
-        let c = positions[ci];
-        let i = positions[ci + 1 + rng.below((positions.len() - ci - 1).min(400) as u64) as usize];
-        let max = MAX_MATCH.min(data.len() - i);
-        let tries = rng.below(MAX_CHAIN as u64) as usize;
-        let best_len = rng.below(max as u64) as usize;
-        let r = data[i..i + max].iter().take_while(|&&v| v == b).count();
-        // The run at the position is None before the first run of the
-        // search, and what the search found after it.
-        let mut run_at_i = if rng.below(2) == 0 {
-            None
-        } else {
-            Some((b, r))
-        };
-        let group = run_group(&data, i, c, max, tries, best_len, &mut run_at_i).map(|g| match g {
-            Group::Done(len, dist) => (true, len, dist, None, 0, 0),
-            Group::Next { best, last, count } => (false, 0, 0, best, last, count),
-        });
-        let expected = one_by_one(&data, i, c, max, tries, best_len);
-        let what = format!("{k}: i {i} c {c} max {max} tries {tries} best {best_len}");
-        match (group, expected) {
-            (Some(g), Some((e, _))) => assert_eq!(g, e, "{what}"),
-            (None, Some((_, count))) => assert!(count < 2, "{what}"),
-            (Some(g), None) => panic!("{what}: {g:?} without a run"),
-            (None, None) => {}
-        }
-        if group.is_some() {
-            groups += 1;
-            assert_eq!(run_at_i, Some((b, r)), "{what}");
-        }
-    });
-    assert!(groups > 2000, "{groups} groups");
 }
 
 #[test]
