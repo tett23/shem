@@ -112,27 +112,51 @@ fn rectangles_off_the_canvas_add_few_cells() {
     assert!(adds <= 200 * (4 * 200 + 8), "{adds}");
 }
 
-#[test]
-fn coverages_of_paths_off_the_canvas_equal_the_reference() {
+const COVERAGE_SEED: u64 = 0x0022_0001;
+// The RNG state at the start of each dimension in the original serial coverage test.
+const COVERAGE_GROUPS: [(usize, usize, usize, u64); 5] = [
+    (40, 30, 60, COVERAGE_SEED),
+    (300, 300, 20, 0x3cf3_6ec9_b220_72fb),
+    (1, 1, 40, 0xeeed_c3b9_5c46_2e6a),
+    (1, 40, 30, 0xd339_dccd_ad68_aefb),
+    (40, 1, 30, 0xaea6_601f_03cc_8b9d),
+];
+
+fn assert_coverages_of_paths_off_the_canvas((w, h, n, seed): (usize, usize, usize, u64)) {
     // Segments and curves between points anywhere in i32, near the canvas
     // and on its edges, on canvases of a dense grid and of sorted cells.
-    let mut rng = Rng(0x0022_0001);
-    [
-        (40, 30, 60),
-        (300, 300, 20),
-        (1, 1, 40),
-        (1, 40, 30),
-        (40, 1, 30),
-    ]
-    .iter()
-    .for_each(|&(w, h, n)| {
-        let mut scratch = Scratch::default();
-        let frame = Frame::around(w, h, 0);
-        (0..n).for_each(|_| {
-            let cmds = random_cmds_from(&mut rng, true, |rng| mixed_point(rng, w, h));
-            assert_coverage(&cmds, &frame, w, h, &mut scratch, format_args!(""));
-        });
+    let mut rng = Rng(seed);
+    let mut scratch = Scratch::default();
+    let frame = Frame::around(w, h, 0);
+    (0..n).for_each(|_| {
+        let cmds = random_cmds_from(&mut rng, true, |rng| mixed_point(rng, w, h));
+        assert_coverage(&cmds, &frame, w, h, &mut scratch, format_args!(""));
     });
+}
+
+#[test]
+fn coverages_of_paths_off_the_canvas_equal_the_reference_40x30() {
+    assert_coverages_of_paths_off_the_canvas(COVERAGE_GROUPS[0]);
+}
+
+#[test]
+fn coverages_of_paths_off_the_canvas_equal_the_reference_300x300() {
+    assert_coverages_of_paths_off_the_canvas(COVERAGE_GROUPS[1]);
+}
+
+#[test]
+fn coverages_of_paths_off_the_canvas_equal_the_reference_1x1() {
+    assert_coverages_of_paths_off_the_canvas(COVERAGE_GROUPS[2]);
+}
+
+#[test]
+fn coverages_of_paths_off_the_canvas_equal_the_reference_1x40() {
+    assert_coverages_of_paths_off_the_canvas(COVERAGE_GROUPS[3]);
+}
+
+#[test]
+fn coverages_of_paths_off_the_canvas_equal_the_reference_40x1() {
+    assert_coverages_of_paths_off_the_canvas(COVERAGE_GROUPS[4]);
 }
 
 #[test]
@@ -229,6 +253,62 @@ fn stroke_case(rng: &mut Rng, w: usize, h: usize, index: usize) -> (i64, Vec<Cmd
     (half, cmds)
 }
 
+const STROKE_SPLIT_GROUPS: [(usize, usize, usize, usize, u64); 7] = [
+    (40, 30, 0, 20, STROKE_SEED),
+    (40, 30, 20, 40, 0x3cbb_3103_a7e6_c67e),
+    (40, 30, 40, 60, 0x84d1_84e5_726b_5095),
+    (40, 30, 60, 80, 0x4ddb_8a21_a703_048d),
+    (300, 300, 0, 10, 0x6aff_d8e3_3ba6_82c6),
+    (300, 300, 10, 20, 0x1427_34a9_2936_2c6a),
+    (1, 1, 0, 30, 0xc762_0dd6_2ead_64d3),
+];
+
+#[test]
+fn adr0117_i1_i2_split_boundaries_match() {
+    let mut mismatches = Vec::new();
+    let mut cov_rng = Rng(COVERAGE_SEED);
+    for &(w, h, n, expected_seed) in &COVERAGE_GROUPS {
+        if expected_seed != cov_rng.0 {
+            mismatches.push(format!(
+                "coverage {w}x{h}: expected {:#018x}, got {expected_seed:#018x}",
+                cov_rng.0
+            ));
+        }
+        for _ in 0..n {
+            let _ = random_cmds_from(&mut cov_rng, true, |rng| mixed_point(rng, w, h));
+        }
+    }
+
+    let mut stroke_rng = Rng(STROKE_SEED);
+    let mut split_idx = 0;
+    for &(w, h, n, _) in &STROKE_GROUPS {
+        for index in 0..n {
+            if split_idx < STROKE_SPLIT_GROUPS.len()
+                && (w, h, index)
+                    == (
+                        STROKE_SPLIT_GROUPS[split_idx].0,
+                        STROKE_SPLIT_GROUPS[split_idx].1,
+                        STROKE_SPLIT_GROUPS[split_idx].2,
+                    )
+            {
+                let expected_seed = STROKE_SPLIT_GROUPS[split_idx].4;
+                if expected_seed != stroke_rng.0 {
+                    mismatches.push(format!(
+                        "stroke {w}x{h} at {index}: expected {:#018x}, got {expected_seed:#018x}",
+                        stroke_rng.0
+                    ));
+                }
+                split_idx += 1;
+            }
+            let _ = stroke_case(&mut stroke_rng, w, h, index);
+        }
+    }
+    assert_eq!(split_idx, STROKE_SPLIT_GROUPS.len());
+
+    crate::wasm::tests::verify_kanikosen_split_boundaries(&mut mismatches);
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
 #[test]
 fn adr0109_i1_same_raster_inputs() {
     let mut serial = Rng(STROKE_SEED);
@@ -248,13 +328,13 @@ fn adr0109_i1_same_raster_inputs() {
     );
 }
 
-fn assert_strokes_of_paths_off_the_canvas(group: (usize, usize, usize, u64)) {
+fn assert_strokes_of_paths_off_the_canvas(group: (usize, usize, usize, usize, u64)) {
     // The outline of a glyph of Tr 2 is flattened within a margin of
     // 16 · half + 16, then filled and stroked: both equal the reference.
-    let (w, h, n, seed) = group;
+    let (w, h, start, end, seed) = group;
     let mut rng = Rng(seed);
     let mut scratch = Scratch::default();
-    (0..n).for_each(|index| {
+    (start..end).for_each(|index| {
         let (half, cmds) = stroke_case(&mut rng, w, h, index);
         let frame = Frame::around(w, h, 16 * half + 16);
         assert_coverage(
@@ -276,18 +356,38 @@ fn assert_strokes_of_paths_off_the_canvas(group: (usize, usize, usize, u64)) {
 }
 
 #[test]
-fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30() {
-    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[0]);
+fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30_1() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[0]);
 }
 
 #[test]
-fn strokes_of_paths_off_the_canvas_equal_the_reference_300x300() {
-    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[1]);
+fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30_2() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[1]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30_3() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[2]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_40x30_4() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[3]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_300x300_1() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[4]);
+}
+
+#[test]
+fn strokes_of_paths_off_the_canvas_equal_the_reference_300x300_2() {
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[5]);
 }
 
 #[test]
 fn strokes_of_paths_off_the_canvas_equal_the_reference_1x1() {
-    assert_strokes_of_paths_off_the_canvas(STROKE_GROUPS[2]);
+    assert_strokes_of_paths_off_the_canvas(STROKE_SPLIT_GROUPS[6]);
 }
 
 #[test]
