@@ -644,3 +644,96 @@ fn segments_across_the_range_meet_the_canvas_as_divided() {
     });
     assert!(n > 1000, "{n}");
 }
+
+#[test]
+fn adr0122_i1_row_piece_and_curve_exact() {
+    let area = Area::new(32, 32);
+    let wu = area.width as i32 * ONE;
+    // Single-column, column-boundary, and cross-column segments (horizontal, vertical, diagonal).
+    let segs: &[(Point, Point)] = &[
+        ((0, 0), (0, ONE - 1)),
+        ((0, 10), (ONE - 1, 10)),
+        ((10, 20), (200, 150)),
+        ((200, 150), (10, 20)),
+        ((ONE - 1, 5), (0, ONE - 1)),
+        ((wu - ONE, 0), (wu - 1, ONE - 1)),
+        ((wu - 1, ONE - 1), (wu - ONE, 0)),
+        ((ONE - 1, 10), (ONE, 20)),
+        ((ONE, 20), (ONE - 1, 10)),
+        ((ONE - 10, 10), (ONE * 3 + 10, 200)),
+        ((-1, 10), (10, 20)),
+        ((wu - 10, 10), (wu, 20)),
+    ];
+    for &(p0, p1) in segs {
+        assert_eq!(
+            cells_of(p0, p1, area),
+            divided_within(p0, p1, area),
+            "{p0:?} {p1:?}"
+        );
+    }
+
+    let mut rng = Rng(0x0122_a11c_e000_0001);
+    for _ in 0..500 {
+        let col = rng.range(0, area.width) as i32 * ONE;
+        let row = rng.range(0, area.height) as i32 * ONE;
+        let p0 = (
+            col + rng.range(0, ONE64) as i32,
+            row + rng.range(0, ONE64) as i32,
+        );
+        let p1 = (
+            col + rng.range(0, ONE64) as i32,
+            row + rng.range(0, ONE64) as i32,
+        );
+        assert_eq!(
+            cells_of(p0, p1, area),
+            divided_within(p0, p1, area),
+            "single-col {p0:?} {p1:?}"
+        );
+    }
+    for _ in 0..500 {
+        let p0 = (
+            rng.range(-ONE64, wu as i64 + ONE64) as i32,
+            rng.range(-ONE64, area.height * ONE64 + ONE64) as i32,
+        );
+        let p1 = (
+            rng.range(-ONE64, wu as i64 + ONE64) as i32,
+            rng.range(-ONE64, area.height * ONE64 + ONE64) as i32,
+        );
+        assert_eq!(
+            cells_of(p0, p1, area),
+            divided_within(p0, p1, area),
+            "cross-col {p0:?} {p1:?}"
+        );
+    }
+
+    let (w, h) = (32, 32);
+    let frame = Frame::around(w, h, 0);
+    let mut scratch = Scratch::default();
+    for i in 0..60 {
+        let cmds = random_cmds_from(&mut rng, true, |r| mixed_point(r, w, h));
+        assert_coverage(
+            &cmds,
+            &frame,
+            w,
+            h,
+            &mut scratch,
+            format_args!("adr0122 curve #{i} "),
+        );
+    }
+    // Degenerate curves (zero length, collinear, far outside).
+    let degen = [
+        Cmd::Move((100, 100)),
+        Cmd::Curve((100, 100), (100, 100), (100, 100)),
+        Cmd::Curve((100, 100), (200, 200), (300, 300)),
+        Cmd::Curve((-10000, -10000), (10000, -10000), (10000, 10000)),
+        Cmd::Close,
+    ];
+    assert_coverage(
+        &degen,
+        &frame,
+        w,
+        h,
+        &mut scratch,
+        format_args!("adr0122 degen "),
+    );
+}
