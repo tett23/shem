@@ -1125,8 +1125,7 @@ fn build_dense_grid(
 fn visit_sparse_rows(
     path: &Path,
     rule: FillRule,
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     cells: &mut Vec<Cell>,
     pixels: &mut Vec<(usize, usize, u8)>,
     alphas: &mut Vec<u8>,
@@ -1209,7 +1208,7 @@ pub(crate) fn visit_rows(
                 });
         }
         DenseGrid::Sparse => {
-            visit_sparse_rows(path, rule, width, height, cells, pixels, alphas, visit);
+            visit_sparse_rows(path, rule, (width, height), cells, pixels, alphas, visit);
         }
     }
 }
@@ -2071,8 +2070,7 @@ impl Canvas {
                 visit_sparse_rows(
                     path,
                     rule,
-                    width,
-                    height,
+                    (width, height),
                     cells,
                     pixels,
                     alphas,
