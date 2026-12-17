@@ -1,6 +1,6 @@
 # ADR 0132: PNG エンコードの作業領域を再利用し、全クリアを省いて一時確保を削減する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0134: 画像デコードとサンプリング描画を高速化する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

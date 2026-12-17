@@ -1,6 +1,6 @@
 # ADR 0133: 内蔵プロファイラのタイマー粒度とアロケーション加算のオーバーヘッドを削減する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
