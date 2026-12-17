@@ -23,10 +23,10 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 
 ## v0.x：Golem に追従し、v1 に向けて広げる
 
-- **CI の 300 秒予算（実装済み、受けいれの確かめ待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用してプルリクエストの必須チェックを短縮する実装は入っている。
-  実装後の初回試行 20 件では、第 95 百分位は 347 秒だった。300 秒以下であることの確かめが残る（[計測結果](research/2026-12-13-ci-latency-and-rust-profile.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
+- **CI の 300 秒予算（予算超過中、対策実施待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用する実装は入っているが、最新の計測（2026-12-15）でも第 95 百分位は 1,976 秒と予算を超過している（[Issue #68](https://github.com/tett23/shem/issues/68)、[解消策の調査](research/2026-12-17-ci-budget-resolution.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
+  [ADR 0113](adr/0113-share-macos-runner-for-required-ci.md)（未実装）で macOS ランナーの共用を進め、並列数、直列段、テスト実行時間の削減を進める。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。残るのは、JPEG の階層の符号化である。
+- 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。階層 JPEG の 8 ビット一成分 SOF0/SOF1 基準と SOF5 差分フレームも入れた（[ADR 0106](adr/0106-decode-hierarchical-jpeg.md)）。残るのは、多成分の階層 JPEG および SOF6、SOF7、SOF13〜15 である。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 
 ## v1：汎用の PDF のラスタライザ
@@ -46,17 +46,15 @@ v1 では、Golem 以外の生成系が書く PDF も描く、汎用の PDF の�
 
 印刷所へ試料を渡したあとの手順は[校正と製版の実機照合](#校正と製版の実機照合)に置く。
 
-### 第 2 段以降
-
-後続の実装単位とその前提は [ADR 0034 の実装順](adr/0034-sequence-static-pdf-rendering.md#依存関係と実装順) にある。
+[ADR 0034](adr/0034-sequence-static-pdf-rendering.md) の実装単位 1a〜4c はすべて実装した。
 
 ## RIP の検査に向けた規格調査（時期未定）
 
-分版、網点、TIFF 6.0 の検査と、印刷所と合意した条件での実機照合は、次の規格の購入を待たずに進める。
+分版、網点、TIFF 6.0 の検査と、印刷所と合意した条件での実機照合は、次の規格の購入を待たずに進める（調査手順は [ADR 0107](adr/0107-scope-tiff-it-and-offset-conformance.md)）。
 
-- **TIFF/IT の網点済みデータ**：[ISO 12639:2004](https://www.iso.org/standard/34342.html) の完全版を購入し、プレビュー版に収録されていない 7.9 節と関連表を調べる。
+- **TIFF/IT の網点済みデータ**：[ISO 12639:2004](https://www.iso.org/standard/34342.html) の完全版を購入し、プレビュー版に収録されていない 7.9 節と関連表を調べる（[ADR 0107](adr/0107-scope-tiff-it-and-offset-conformance.md)）。
   TIFF/IT-SD の必須タグと版ごとの画素の格納方法を確認し、通常の 1 ビット TIFF に加えて必要な検査を整理する。
-- **オフセット印刷の工程管理**：[ISO 12647-2:2013](https://www.iso.org/standard/57833.html) を購入し、印刷条件ごとの測定方法と許容差を調べる。
+- **オフセット印刷の工程管理**：[ISO 12647-2:2013](https://www.iso.org/standard/57833.html) を購入し、印刷条件ごとの測定方法と許容差を調べる（[ADR 0107](adr/0107-scope-tiff-it-and-offset-conformance.md)）。
   規格に基づく判定と印刷所ごとの受け入れ条件を区別し、実機で記録する測定項目を整理する。
 
 ## 目視検査の項目
