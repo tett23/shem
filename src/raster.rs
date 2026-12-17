@@ -227,7 +227,8 @@ impl Path {
         self.curve_to_flat_limited([c1, c2, p], frame, limit, usize::MAX);
     }
 
-    /// As for `curve_to_flat_within`, stopping before the path exceeds `max_points`.
+    /// The maximum number of points allowed in the `(i32, i32)` dense grid
+    /// so that accumulated cell `area` (`<= FULL` per edge) never overflows `i32`.
     pub(crate) fn curve_to_flat_limited(
         &mut self,
         [c1, c2, p]: [Point; 3],
@@ -236,14 +237,26 @@ impl Path {
         max_points: usize,
     ) -> bool {
         let start = self.current_point().unwrap_or(c1);
-        // After the first point, the subpath is open: the others are pushed.
         let mut first = true;
+        if max_points == usize::MAX {
+            return try_flatten_curve_into([start, c1, c2, p], frame, flatness, |q| {
+                if first {
+                    self.line_to(q);
+                    first = false;
+                } else {
+                    self.points.push(q);
+                }
+                true
+            });
+        }
+        // After the first point, the subpath is open: the others are pushed.
+        let first_added = if self.starts.last().is_none_or(|&(_, closed)| closed) {
+            2
+        } else {
+            1
+        };
         try_flatten_curve_into([start, c1, c2, p], frame, flatness, |q| {
-            let added = if first && self.starts.last().is_none_or(|&(_, closed)| closed) {
-                2
-            } else {
-                1
-            };
+            let added = if first { first_added } else { 1 };
             if added > max_points.saturating_sub(self.points.len()) {
                 return false;
             }
@@ -343,10 +356,16 @@ impl Frame {
         )
     }
 
-    /// Whether the four points are all in one region beyond the frame.
-    fn holds(&self, a: Point, b: Point, c: Point, d: Point) -> bool {
-        let (xlo, xhi, ylo, yhi) = Frame::bounds(a, b, c, d);
+    /// Whether the precomputed bounds are all in one region beyond the frame.
+    #[inline]
+    fn holds_bounds(&self, (xlo, xhi, ylo, yhi): (i64, i64, i64, i64)) -> bool {
         yhi <= self.top || ylo >= self.bottom || xlo >= self.right || xhi <= self.left
+    }
+
+    /// Whether the four points are all in one region beyond the frame.
+    #[cfg(test)]
+    fn holds(&self, a: Point, b: Point, c: Point, d: Point) -> bool {
+        self.holds_bounds(Frame::bounds(a, b, c, d))
     }
 
     /// Whether both ends of a segment are in one region beyond the frame.
@@ -356,12 +375,18 @@ impl Frame {
         yhi <= self.top || ylo >= self.bottom || xlo >= self.right || xhi <= self.left
     }
 
+    /// Whether some point of the precomputed bounds is in a region beyond the frame.
+    #[inline]
+    fn reaches_bounds(&self, (xlo, xhi, ylo, yhi): (i64, i64, i64, i64)) -> bool {
+        ylo <= self.top || yhi >= self.bottom || xhi >= self.right || xlo <= self.left
+    }
+
     /// Whether some point of the bounds of the four points is in a region
     /// beyond the frame. If none is, no curve within those bounds is held
     /// by a region, so the curves split from one need not be checked.
+    #[cfg(test)]
     fn reaches(&self, a: Point, b: Point, c: Point, d: Point) -> bool {
-        let (xlo, xhi, ylo, yhi) = Frame::bounds(a, b, c, d);
-        ylo <= self.top || yhi >= self.bottom || xhi >= self.right || xlo <= self.left
+        self.reaches_bounds(Frame::bounds(a, b, c, d))
     }
 }
 
@@ -416,20 +441,49 @@ fn try_flatten_curve_into(
     limit: i64,
     mut emit: impl FnMut(Point) -> bool,
 ) -> bool {
-    // The regions are checked only for a curve whose bounds reach one:
-    // the control points of the curves split from it, and so their
-    // bounds, are within its bounds.
-    fn split(
-        [a, b, c, d]: [Point; 4],
+    // Once a curve is strictly inside the frame (`!reaches`), all midpoint
+    // subdivisions remain inside, so `holds` never triggers in that subtree.
+    fn split_plain(
+        curve: [Point; 4],
         depth: u32,
-        frame: Option<&Frame>,
         limit: i64,
         emit: &mut impl FnMut(Point) -> bool,
     ) -> bool {
-        if depth >= MAX_DEPTH
-            || flatness(a, b, c, d) <= limit
-            || frame.is_some_and(|f| f.holds(a, b, c, d))
-        {
+        let mut stack: [([Point; 4], u32); MAX_DEPTH as usize + 1] =
+            [([(0, 0); 4], 0); MAX_DEPTH as usize + 1];
+        stack[0] = (curve, depth);
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let ([a, b, c, d], depth) = stack[sp];
+            if depth >= MAX_DEPTH || flatness(a, b, c, d) <= limit {
+                if !emit(d) {
+                    return false;
+                }
+                continue;
+            }
+            let ab = mid(a, b);
+            let bc = mid(b, c);
+            let cd = mid(c, d);
+            let abc = mid(ab, bc);
+            let bcd = mid(bc, cd);
+            let m = mid(abc, bcd);
+            // Push right child first so left child is popped and visited first.
+            stack[sp] = ([m, bcd, cd, d], depth + 1);
+            stack[sp + 1] = ([a, ab, abc, m], depth + 1);
+            sp += 2;
+        }
+        true
+    }
+
+    fn split_framed(
+        [a, b, c, d]: [Point; 4],
+        depth: u32,
+        frame: &Frame,
+        limit: i64,
+        emit: &mut impl FnMut(Point) -> bool,
+    ) -> bool {
+        if depth >= MAX_DEPTH || flatness(a, b, c, d) <= limit {
             return emit(d);
         }
         let ab = mid(a, b);
@@ -438,11 +492,31 @@ fn try_flatten_curve_into(
         let abc = mid(ab, bc);
         let bcd = mid(bc, cd);
         let m = mid(abc, bcd);
-        split([a, ab, abc, m], depth + 1, frame, limit, emit)
-            && split([m, bcd, cd, d], depth + 1, frame, limit, emit)
+        let next_depth = depth + 1;
+        for child in [[a, ab, abc, m], [m, bcd, cd, d]] {
+            let bounds = Frame::bounds(child[0], child[1], child[2], child[3]);
+            let ok = if frame.holds_bounds(bounds) {
+                emit(child[3])
+            } else if !frame.reaches_bounds(bounds) {
+                split_plain(child, next_depth, limit, emit)
+            } else {
+                split_framed(child, next_depth, frame, limit, emit)
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
     }
-    let frame = frame.reaches(p0, p1, p2, p3).then_some(frame);
-    split([p0, p1, p2, p3], 0, frame, limit, &mut emit)
+
+    let bounds = Frame::bounds(p0, p1, p2, p3);
+    if frame.holds_bounds(bounds) {
+        return emit(p3);
+    }
+    if !frame.reaches_bounds(bounds) {
+        return split_plain([p0, p1, p2, p3], 0, limit, &mut emit);
+    }
+    split_framed([p0, p1, p2, p3], 0, frame, limit, &mut emit)
 }
 
 /// The points of [`flatten_curve`] with the flatness `limit` in the units
@@ -896,7 +970,7 @@ fn alpha(value: i64, rule: FillRule) -> u8 {
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
     cells: Vec<Cell>,
-    grid: Vec<(i64, i64)>,
+    grid: Vec<(i32, i32)>,
     spans: Vec<(i64, i64)>,
     pixels: Vec<(usize, usize, u8)>,
     alphas: Vec<u8>,
@@ -904,6 +978,10 @@ pub struct Scratch {
 
 /// The largest number of cells of a dense grid (docs/adr/0014).
 const MAX_GRID: i64 = 1 << 16;
+
+/// The largest number of points allowed in the `(i32, i32)` dense grid
+/// so that accumulated cell `area` (`<= FULL` per edge) never overflows `i32`.
+const MAX_DENSE_POINTS: usize = (i32::MAX as usize) / (FULL as usize); // 16_383
 
 /// The pixels a path covers on a `width` × `height` canvas, as (x, y,
 /// opacity) in the order of rows and columns, without the empty ones. Every
@@ -992,6 +1070,85 @@ pub fn visit_coverage(
     });
 }
 
+enum DenseGrid {
+    Empty,
+    Ready { row0: i64, col0: i64, cols: i64 },
+    Sparse,
+}
+
+fn build_dense_grid(
+    path: &Path,
+    width: usize,
+    height: usize,
+    grid: &mut Vec<(i32, i32)>,
+    spans: &mut Vec<(i64, i64)>,
+) -> DenseGrid {
+    let Some((row0, row1, col0, col1)) = grid_bounds(path, width, height) else {
+        return DenseGrid::Empty;
+    };
+    let cols = col1 - col0 + 1;
+    let rows = row1 - row0 + 1;
+    let Some(total) = rows.checked_mul(cols) else {
+        return DenseGrid::Sparse;
+    };
+    if total > MAX_GRID || path.points().len() > MAX_DENSE_POINTS {
+        return DenseGrid::Sparse;
+    }
+    // The grid is zero between fills: it only grows, and the slots a
+    // fill touches are zeroed after its sweep.
+    if grid.len() < total as usize {
+        grid.resize(total as usize, (0, 0));
+    }
+    // The first and the last slot of each row that a cell was added to.
+    spans.clear();
+    spans.resize(rows as usize, (i64::MAX, i64::MIN));
+    let mut add = |row: i32, col: i32, cover: i64, area: i64| {
+        let (row, col) = (i64::from(row), i64::from(col).max(-1));
+        if (row0..=row1).contains(&row) && col <= col1 {
+            let (i, j) = ((row - row0) as usize, col - col0);
+            let slot = &mut grid[i * cols as usize + j as usize];
+            debug_assert!(i32::try_from(cover).is_ok());
+            debug_assert!(i32::try_from(area).is_ok());
+            debug_assert!(slot.0.checked_add(cover as i32).is_some());
+            debug_assert!(slot.1.checked_add(area as i32).is_some());
+            slot.0 += cover as i32;
+            slot.1 += area as i32;
+            let span = &mut spans[i];
+            *span = (span.0.min(j), span.1.max(j));
+        }
+    };
+    let area = Area::new(width, height);
+    for_each_edge(path, |a, b| render_line(&mut add, a, b, area));
+    DenseGrid::Ready { row0, col0, cols }
+}
+
+fn visit_sparse_rows(
+    path: &Path,
+    rule: FillRule,
+    width: usize,
+    height: usize,
+    cells: &mut Vec<Cell>,
+    pixels: &mut Vec<(usize, usize, u8)>,
+    alphas: &mut Vec<u8>,
+    mut visit: impl FnMut(usize, usize, &[u8]),
+) {
+    cells.clear();
+    let mut add = |row, col, cover, area| cells.push((row, col, cover, area));
+    let area = Area::new(width, height);
+    for_each_edge(path, |a, b| render_line(&mut add, a, b, area));
+    merge(cells);
+    pixels.clear();
+    sweep_into(cells, rule, width, height, pixels);
+    pixels.chunk_by(|a, b| a.1 == b.1).for_each(|row| {
+        let (x0, y) = (row[0].0, row[0].1);
+        let x1 = row[row.len() - 1].0;
+        alphas.clear();
+        alphas.resize(x1 - x0 + 1, 0);
+        row.iter().for_each(|&(x, _, a)| alphas[x - x0] = a);
+        visit(y, x0, alphas);
+    });
+}
+
 /// Calls `visit(y, x, opacities)` with the pixels of [`coverage`] by runs of
 /// a row: the pixels from `x` have the opacities, 0 included, in order. The
 /// runs come in the order of the pixels, and no run is empty.
@@ -1010,88 +1167,50 @@ pub(crate) fn visit_rows(
         pixels,
         alphas,
     } = scratch;
-    let Some((row0, row1, col0, col1)) = grid_bounds(path, width, height) else {
-        return;
-    };
-    let cols = col1 - col0 + 1;
-    let rows = row1 - row0 + 1;
-    if rows * cols <= MAX_GRID {
-        // The grid is zero between fills: it only grows, and the slots a
-        // fill touches are zeroed after its sweep.
-        if grid.len() < (rows * cols) as usize {
-            grid.resize((rows * cols) as usize, (0, 0));
-        }
-        // The first and the last slot of each row that a cell was added to.
-        spans.clear();
-        spans.resize(rows as usize, (i64::MAX, i64::MIN));
-        let mut add = |row: i32, col: i32, cover: i64, area: i64| {
-            let (row, col) = (i64::from(row), i64::from(col).max(-1));
-            if (row0..=row1).contains(&row) && col <= col1 {
-                let (i, j) = ((row - row0) as usize, col - col0);
-                let slot = &mut grid[i * cols as usize + j as usize];
-                slot.0 += cover;
-                slot.1 += area;
-                let span = &mut spans[i];
-                *span = (span.0.min(j), span.1.max(j));
-            }
-        };
-        let area = Area::new(width, height);
-        for_each_edge(path, |a, b| render_line(&mut add, a, b, area));
-        // Each row is swept from the left over the slots between the first
-        // and the last added to: a slot of 0 gives the pixel of the span it
-        // is in (docs/adr/0015), so the slots before the first give no
-        // pixel, and those after the last the pixel of the cover of the row,
-        // as the columns right of the grid do. The slot of column −1, if
-        // any, only adds its cover.
-        let w = width as i64;
-        let left = i64::from(col0 < 0);
-        grid.chunks_mut(cols as usize)
-            .zip(spans.iter())
-            .zip(row0..)
-            .filter(|((_, span), _)| span.0 <= span.1)
-            .for_each(|((slots, &(lo, hi)), row)| {
-                let first = lo.max(left);
-                let mut cover = slots[lo as usize..first as usize]
-                    .iter()
-                    .map(|&(c, _)| c)
-                    .sum::<i64>();
-                alphas.clear();
-                if first <= hi {
-                    alphas.extend(
-                        slots[first as usize..=hi as usize]
-                            .iter()
-                            .map(|&(c, area)| {
-                                cover += c;
-                                alpha(cover * 2 * ONE64 - area, rule)
-                            }),
-                    );
-                    visit(row as usize, (col0 + first) as usize, alphas);
-                }
-                slots[lo as usize..=hi as usize].fill((0, 0));
-                let a = alpha(cover * 2 * ONE64, rule);
-                let tail = col0 + hi + 1;
-                if a > 0 && tail < w {
+    match build_dense_grid(path, width, height, grid, spans) {
+        DenseGrid::Empty => {}
+        DenseGrid::Ready { row0, col0, cols } => {
+            // Each row is swept from the left over the slots between the first
+            // and the last added to: a slot of 0 gives the pixel of the span it
+            // is in (docs/adr/0015), so the slots before the first give no
+            // pixel, and those after the last the pixel of the cover of the row,
+            // as the columns right of the grid do. The slot of column −1, if
+            // any, only adds its cover.
+            let w = width as i64;
+            let left = i64::from(col0 < 0);
+            grid.chunks_mut(cols as usize)
+                .zip(spans.iter())
+                .zip(row0..)
+                .filter(|((_, span), _)| span.0 <= span.1)
+                .for_each(|((slots, &(lo, hi)), row)| {
+                    let first = lo.max(left);
+                    let mut cover: i64 = slots[lo as usize..first as usize]
+                        .iter()
+                        .map(|&(c, _)| i64::from(c))
+                        .sum();
                     alphas.clear();
-                    alphas.resize((w - tail) as usize, a);
-                    visit(row as usize, tail as usize, alphas);
-                }
-            });
-    } else {
-        cells.clear();
-        let mut add = |row, col, cover, area| cells.push((row, col, cover, area));
-        let area = Area::new(width, height);
-        for_each_edge(path, |a, b| render_line(&mut add, a, b, area));
-        merge(cells);
-        pixels.clear();
-        sweep_into(cells, rule, width, height, pixels);
-        pixels.chunk_by(|a, b| a.1 == b.1).for_each(|row| {
-            let (x0, y) = (row[0].0, row[0].1);
-            let x1 = row[row.len() - 1].0;
-            alphas.clear();
-            alphas.resize(x1 - x0 + 1, 0);
-            row.iter().for_each(|&(x, _, a)| alphas[x - x0] = a);
-            visit(y, x0, alphas);
-        });
+                    if first <= hi {
+                        alphas.extend(slots[first as usize..=hi as usize].iter().map(
+                            |&(c, area)| {
+                                cover += i64::from(c);
+                                alpha(cover * 2 * ONE64 - i64::from(area), rule)
+                            },
+                        ));
+                        visit(row as usize, (col0 + first) as usize, alphas);
+                    }
+                    slots[lo as usize..=hi as usize].fill((0, 0));
+                    let a = alpha(cover * 2 * ONE64, rule);
+                    let tail = col0 + hi + 1;
+                    if a > 0 && tail < w {
+                        alphas.clear();
+                        alphas.resize((w - tail) as usize, a);
+                        visit(row as usize, tail as usize, alphas);
+                    }
+                });
+        }
+        DenseGrid::Sparse => {
+            visit_sparse_rows(path, rule, width, height, cells, pixels, alphas, visit);
+        }
     }
 }
 
@@ -1904,22 +2023,70 @@ impl Canvas {
         paint_bytes(&mut self.pixels[i..i + 3], a, rgb);
     }
 
-    /// Fills a path with a color, compositing the pixels of each run of a
-    /// row as it is swept ([`visit_rows`]); the same pixels as
-    /// [`Canvas::paint`] of the coverage.
+    /// Fills a path with a color, compositing the pixels directly from the
+    /// `(i32, i32)` dense grid when within limits, or falling back to the
+    /// `i64` sparse path; the same pixels as [`Canvas::paint`] of the coverage.
     pub fn fill(&mut self, path: &Path, rule: FillRule, rgb: [u8; 3], scratch: &mut Scratch) {
         let (width, height) = (self.width, self.height);
         // Black, the color of most fills, has no term of its own: the
         // products c · a are 0.
         let black = rgb == [0, 0, 0];
-        visit_rows(path, rule, width, height, scratch, |y, x0, alphas| {
-            let run = &mut self.pixels[(y * width + x0) * 3..][..alphas.len() * 3];
-            if black {
-                paint_run(run, alphas, paint_black);
-            } else {
-                paint_run(run, alphas, |p, a| paint_bytes(p, a, rgb));
+        let Scratch {
+            cells,
+            grid,
+            spans,
+            pixels,
+            alphas,
+        } = scratch;
+        match build_dense_grid(path, width, height, grid, spans) {
+            DenseGrid::Empty => {}
+            DenseGrid::Ready { row0, col0, cols } => {
+                if black {
+                    fill_dense_direct::<true>(
+                        &mut self.pixels,
+                        width,
+                        grid,
+                        spans,
+                        row0,
+                        col0,
+                        cols,
+                        rule,
+                        rgb,
+                    );
+                } else {
+                    fill_dense_direct::<false>(
+                        &mut self.pixels,
+                        width,
+                        grid,
+                        spans,
+                        row0,
+                        col0,
+                        cols,
+                        rule,
+                        rgb,
+                    );
+                }
             }
-        });
+            DenseGrid::Sparse => {
+                visit_sparse_rows(
+                    path,
+                    rule,
+                    width,
+                    height,
+                    cells,
+                    pixels,
+                    alphas,
+                    |y, x0, row_alphas| {
+                        let run = &mut self.pixels[(y * width + x0) * 3..][..row_alphas.len() * 3];
+                        if black {
+                            paint_run(run, row_alphas, paint_black);
+                        } else {
+                            paint_run(run, row_alphas, |p, a| paint_bytes(p, a, rgb));
+                        }
+                    },
+                );
+            }
+        }
     }
 
     /// [`Canvas::fill`] within a clip: the opacity of each pixel is
@@ -2069,6 +2236,79 @@ pub fn paint_on(
         Some(capture) => capture.paint_pixel(canvas, x, y, a, rgb),
         None => canvas.paint_pixel(x, y, a, rgb),
     }
+}
+
+/// Composites dense-grid rows directly into `pixels` without an intermediate `alphas` buffer.
+#[allow(clippy::too_many_arguments)]
+fn fill_dense_direct<const BLACK: bool>(
+    pixels: &mut [u8],
+    width: usize,
+    grid: &mut [(i32, i32)],
+    spans: &[(i64, i64)],
+    row0: i64,
+    col0: i64,
+    cols: i64,
+    rule: FillRule,
+    rgb: [u8; 3],
+) {
+    let w = width as i64;
+    let left = i64::from(col0 < 0);
+    grid.chunks_mut(cols as usize)
+        .zip(spans.iter())
+        .zip(row0..)
+        .filter(|((_, span), _)| span.0 <= span.1)
+        .for_each(|((slots, &(lo, hi)), row)| {
+            let first = lo.max(left);
+            let mut cover: i64 = slots[lo as usize..first as usize]
+                .iter()
+                .map(|&(c, _)| i64::from(c))
+                .sum();
+            let row_base = row as usize * width * 3;
+            if first <= hi {
+                let x0 = (col0 + first) as usize;
+                let run_len = (hi - first + 1) as usize;
+                let run = &mut pixels[row_base + x0 * 3..][..run_len * 3];
+                for (p, &(c, area)) in run
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(&slots[first as usize..=hi as usize])
+                {
+                    cover += i64::from(c);
+                    let a = alpha(cover * 2 * ONE64 - i64::from(area), rule);
+                    if BLACK {
+                        paint_black(p, a);
+                    } else {
+                        paint_bytes(p, a, rgb);
+                    }
+                }
+            }
+            slots[lo as usize..=hi as usize].fill((0, 0));
+            let a = alpha(cover * 2 * ONE64, rule);
+            let tail = col0 + hi + 1;
+            if a > 0 && tail < w {
+                let tail_run = &mut pixels[row_base + tail as usize * 3..row_base + width * 3];
+                if a == 255 {
+                    if BLACK {
+                        tail_run.fill(0);
+                    } else {
+                        tail_run
+                            .as_chunks_mut::<3>()
+                            .0
+                            .iter_mut()
+                            .for_each(|p| *p = rgb);
+                    }
+                } else {
+                    for p in tail_run.as_chunks_mut::<3>().0.iter_mut() {
+                        if BLACK {
+                            paint_black(p, a);
+                        } else {
+                            paint_bytes(p, a, rgb);
+                        }
+                    }
+                }
+            }
+        });
 }
 
 /// Paints the pixels of `run`, three bytes each, with the opacities.

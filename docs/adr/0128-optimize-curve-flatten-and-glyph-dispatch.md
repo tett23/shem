@@ -1,6 +1,6 @@
 # ADR 0128: 曲線平坦化とグリフ描画のディスパッチをバイト一致のまま局所最適化する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

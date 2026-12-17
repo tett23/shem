@@ -737,3 +737,365 @@ fn adr0122_i1_row_piece_and_curve_exact() {
         format_args!("adr0122 degen "),
     );
 }
+
+/// Independent i64 sparse reference implementation of `Canvas::fill` via `BTreeMap` + `sweep`.
+fn reference_fill_i64(path: &Path, rule: FillRule, rgb: [u8; 3], base: &Canvas) -> Canvas {
+    let (w, h) = (base.width, base.height);
+    let mut map: std::collections::BTreeMap<(i32, i32), (i64, i64)> =
+        std::collections::BTreeMap::new();
+    let mut add = |row: i32, col: i32, cover: i64, area: i64| {
+        let e = map.entry((row, col)).or_insert((0, 0));
+        e.0 += cover;
+        e.1 += area;
+    };
+    let area = Area::new(w, h);
+    for_each_edge(path, |a, b| render_line(&mut add, a, b, area));
+    let cells: Vec<Cell> = map
+        .into_iter()
+        .map(|((r, c), (cover, area))| (r, c, cover, area))
+        .collect();
+    let cov = sweep(&cells, rule, w, h);
+    let mut out = base.clone();
+    out.paint(&cov, rgb);
+    out
+}
+
+fn reference_visit_rows(
+    path: &Path,
+    rule: FillRule,
+    w: usize,
+    h: usize,
+) -> Vec<(usize, usize, Vec<u8>)> {
+    let mut rows = Vec::new();
+    let mut scratch = Scratch::default();
+    visit_rows(path, rule, w, h, &mut scratch, |y, x0, alphas| {
+        rows.push((y, x0, alphas.to_vec()));
+    });
+    rows
+}
+
+#[test]
+fn adr0127_i1_dense_direct_composite_matches_reference() {
+    let mut scratch = Scratch::default();
+    let cases: Vec<(usize, usize, Path)> = vec![
+        // Empty path
+        (8, 8, Path::new()),
+        // Single-point subpath
+        (8, 8, {
+            let mut p = Path::new();
+            p.move_to((2 * ONE, 2 * ONE));
+            p
+        }),
+        // Completely outside canvas
+        (8, 8, {
+            let mut p = Path::new();
+            p.move_to((20 * ONE, 20 * ONE));
+            p.line_to((25 * ONE, 20 * ONE));
+            p.line_to((25 * ONE, 25 * ONE));
+            p
+        }),
+        // 1x1 canvas: only col -1 (left of canvas)
+        (1, 1, {
+            let mut p = Path::new();
+            p.move_to((-2 * ONE, 0));
+            p.line_to((-ONE, 0));
+            p.line_to((-ONE, ONE));
+            p.line_to((-2 * ONE, ONE));
+            p
+        }),
+        // 1x1 canvas: includes col 0 and col -1
+        (1, 1, {
+            let mut p = Path::new();
+            p.move_to((-ONE, 0));
+            p.line_to((ONE / 2, 0));
+            p.line_to((ONE / 2, ONE));
+            p.line_to((-ONE, ONE));
+            p
+        }),
+        // Right tail (tail < width)
+        (16, 4, {
+            let mut p = Path::new();
+            p.move_to((-ONE, 0));
+            p.line_to((3 * ONE + 128, 0));
+            p.line_to((3 * ONE + 128, 3 * ONE));
+            p.line_to((-ONE, 3 * ONE));
+            p
+        }),
+        // Exact MAX_GRID boundary: 256 x 256 = 65_536 cells
+        (256, 256, {
+            let mut p = Path::new();
+            p.move_to((0, 0));
+            p.line_to((256 * ONE - 1, 0));
+            p.line_to((256 * ONE - 1, 256 * ONE - 1));
+            p.line_to((0, 256 * ONE - 1));
+            p
+        }),
+    ];
+
+    for (idx, (w, h, path)) in cases.iter().enumerate() {
+        let mut base = Canvas::new(*w, *h);
+        for (k, b) in base.pixels.iter_mut().enumerate() {
+            *b = ((k * 37 + idx * 13) % 251) as u8;
+        }
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            for rgb in [[0, 0, 0], [37, 140, 211]] {
+                let expected = reference_fill_i64(path, rule, rgb, &base);
+                let mut got = base.clone();
+                got.fill(path, rule, rgb, &mut scratch);
+                assert_eq!(
+                    got.pixels, expected.pixels,
+                    "case {idx} rule={rule:?} rgb={rgb:?}"
+                );
+            }
+            // Verify visit_rows against coverage
+            let mut cov_from_rows = Vec::new();
+            for (y, x0, alphas) in reference_visit_rows(path, rule, *w, *h) {
+                for (dx, &a) in alphas.iter().enumerate() {
+                    if a > 0 {
+                        cov_from_rows.push((x0 + dx, y, a));
+                    }
+                }
+            }
+            let expected_cov = sweep(
+                &{
+                    let mut map: std::collections::BTreeMap<(i32, i32), (i64, i64)> =
+                        std::collections::BTreeMap::new();
+                    let mut add = |row: i32, col: i32, cover: i64, area: i64| {
+                        let e = map.entry((row, col)).or_insert((0, 0));
+                        e.0 += cover;
+                        e.1 += area;
+                    };
+                    for_each_edge(path, |a, b| render_line(&mut add, a, b, Area::new(*w, *h)));
+                    map.into_iter()
+                        .map(|((r, c), (cover, area))| (r, c, cover, area))
+                        .collect::<Vec<Cell>>()
+                },
+                rule,
+                *w,
+                *h,
+            );
+            assert_eq!(
+                cov_from_rows, expected_cov,
+                "visit_rows case {idx} {rule:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0127_i2_dense_grid_i32_boundary_and_sparse_fallback() {
+    let mut scratch = Scratch::default();
+
+    // 1. Overlapping edges near MAX_DENSE_POINTS (16_383 vs 16_384 points).
+    // Each 2-point subpath (255, 0) -> (255, 256) -> (255, 0) would cancel out, so
+    // use a single closed path that goes down at x=255 and returns outside the canvas at x=4*ONE.
+    let build_overlap = |n_points: usize| -> Path {
+        let mut p = Path::new();
+        p.move_to((255, 0));
+        while p.points().len() + 3 <= n_points {
+            p.line_to((255, ONE));
+            p.line_to((4 * ONE, ONE));
+            p.line_to((4 * ONE, 0));
+            if p.points().len() < n_points {
+                p.line_to((255, 0));
+            }
+        }
+        while p.points().len() < n_points {
+            p.line_to((255, ONE));
+        }
+        p
+    };
+    for n in [16_383usize, 16_384usize] {
+        let path = build_overlap(n);
+        assert_eq!(path.points().len(), n);
+        let base = Canvas::new(4, 2);
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let expected = reference_fill_i64(&path, rule, [12, 34, 56], &base);
+            let mut got = base.clone();
+            got.fill(&path, rule, [12, 34, 56], &mut scratch);
+            assert_eq!(got.pixels, expected.pixels, "overlap n={n} {rule:?}");
+        }
+    }
+
+    // 2. MAX_GRID + 1 boundary (rows * cols = 65_537 > 65_536) -> sparse fallback.
+    {
+        let (w, h) = (65_537, 1);
+        let mut path = Path::new();
+        path.move_to((0, 0));
+        path.line_to((65_537 * ONE - 1, 0));
+        path.line_to((65_537 * ONE - 1, ONE));
+        path.line_to((0, ONE));
+        let base = Canvas::new(w, h);
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let expected = reference_fill_i64(&path, rule, [0, 0, 0], &base);
+            let mut got = base.clone();
+            got.fill(&path, rule, [0, 0, 0], &mut scratch);
+            assert_eq!(got.pixels, expected.pixels, "max_grid+1 {rule:?}");
+        }
+    }
+
+    // 3. Extreme i32::MIN..=i32::MAX coordinates crossing a small canvas.
+    {
+        let mut path = Path::new();
+        path.move_to((i32::MIN, i32::MIN));
+        path.line_to((i32::MAX, i32::MAX));
+        path.line_to((i32::MAX, i32::MIN));
+        path.line_to((i32::MIN, i32::MAX));
+        let base = Canvas::new(16, 16);
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let expected = reference_fill_i64(&path, rule, [200, 100, 50], &base);
+            let mut got = base.clone();
+            got.fill(&path, rule, [200, 100, 50], &mut scratch);
+            assert_eq!(got.pixels, expected.pixels, "extreme coords {rule:?}");
+        }
+    }
+}
+
+/// Previous recursive `try_flatten_curve_into` implementation for ADR 0128 verification.
+fn previous_try_flatten_curve_into(
+    [p0, p1, p2, p3]: [Point; 4],
+    frame: &Frame,
+    limit: i64,
+    mut emit: impl FnMut(Point) -> bool,
+) -> bool {
+    fn split(
+        [a, b, c, d]: [Point; 4],
+        depth: u32,
+        frame: Option<&Frame>,
+        limit: i64,
+        emit: &mut impl FnMut(Point) -> bool,
+    ) -> bool {
+        if depth >= MAX_DEPTH
+            || flatness(a, b, c, d) <= limit
+            || frame.is_some_and(|f| f.holds(a, b, c, d))
+        {
+            return emit(d);
+        }
+        let ab = mid(a, b);
+        let bc = mid(b, c);
+        let cd = mid(c, d);
+        let abc = mid(ab, bc);
+        let bcd = mid(bc, cd);
+        let m = mid(abc, bcd);
+        split([a, ab, abc, m], depth + 1, frame, limit, emit)
+            && split([m, bcd, cd, d], depth + 1, frame, limit, emit)
+    }
+    let frame = frame.reaches(p0, p1, p2, p3).then_some(frame);
+    split([p0, p1, p2, p3], 0, frame, limit, &mut emit)
+}
+
+fn previous_curve_to_flat_limited(
+    path: &mut Path,
+    [c1, c2, p]: [Point; 3],
+    frame: &Frame,
+    flatness: i64,
+    max_points: usize,
+) -> bool {
+    let start = path.current_point().unwrap_or(c1);
+    let mut first = true;
+    previous_try_flatten_curve_into([start, c1, c2, p], frame, flatness, |q| {
+        let added = if first && path.starts.last().is_none_or(|&(_, closed)| closed) {
+            2
+        } else {
+            1
+        };
+        if added > max_points.saturating_sub(path.points.len()) {
+            return false;
+        }
+        if first {
+            path.line_to(q);
+            first = false;
+        } else {
+            path.points.push(q);
+        }
+        true
+    })
+}
+
+#[test]
+fn adr0128_i1_curve_flatten_matches_previous() {
+    let frame = Frame::around(32, 32, 0);
+    let mut curves: Vec<[Point; 4]> = vec![
+        // Zero-length degenerate
+        [(100, 100), (100, 100), (100, 100), (100, 100)],
+        // Collinear
+        [(100, 100), (200, 200), (300, 300), (400, 400)],
+        // Flatness == FLATNESS (16) and FLATNESS + 1 (17)
+        [(0, 0), (100, 16), (200, 0), (300, 0)],
+        [(0, 0), (100, 17), (200, 0), (300, 0)],
+        // Fully inside (!frame.reaches)
+        [(100, 100), (500, 2000), (3000, 500), (4000, 4000)],
+        // Fully outside (frame.holds)
+        [(-500, -500), (-1000, -200), (-200, -1000), (-100, -100)],
+        // Boundary touching and crossing
+        [(-1, 100), (4000, 5000), (-100, 2000), (8000, 100)],
+        [(0, 0), (0, 32 * ONE), (32 * ONE, 0), (32 * ONE, 32 * ONE)],
+    ];
+
+    let mut rng = Rng(0x0128_cafe_babe_0001);
+    for _ in 0..120 {
+        curves.push([
+            mixed_point(&mut rng, 32, 32),
+            mixed_point(&mut rng, 32, 32),
+            mixed_point(&mut rng, 32, 32),
+            mixed_point(&mut rng, 32, 32),
+        ]);
+    }
+
+    for (idx, &pts) in curves.iter().enumerate() {
+        for &f in &[&frame, &Frame::NONE] {
+            for max_emit in [0usize, 1, 2, 5, 17, usize::MAX] {
+                let mut got = Vec::new();
+                let mut exp = Vec::new();
+                let got_ok = try_flatten_curve_into(pts, f, FLATNESS, |q| {
+                    if got.len() >= max_emit {
+                        return false;
+                    }
+                    got.push(q);
+                    true
+                });
+                let exp_ok = previous_try_flatten_curve_into(pts, f, FLATNESS, |q| {
+                    if exp.len() >= max_emit {
+                        return false;
+                    }
+                    exp.push(q);
+                    true
+                });
+                assert_eq!(
+                    (got_ok, got),
+                    (exp_ok, exp),
+                    "try_flatten_curve_into idx={idx} max_emit={max_emit}"
+                );
+            }
+
+            for closed_start in [false, true] {
+                for max_points in [0usize, 1, 2, 3, 10, usize::MAX] {
+                    let mut p_got = Path::new();
+                    let mut p_exp = Path::new();
+                    if !closed_start {
+                        p_got.move_to(pts[0]);
+                        p_exp.move_to(pts[0]);
+                    }
+                    let ok_got = p_got.curve_to_flat_limited(
+                        [pts[1], pts[2], pts[3]],
+                        f,
+                        FLATNESS,
+                        max_points,
+                    );
+                    let ok_exp = previous_curve_to_flat_limited(
+                        &mut p_exp,
+                        [pts[1], pts[2], pts[3]],
+                        f,
+                        FLATNESS,
+                        max_points,
+                    );
+                    assert_eq!(
+                        (ok_got, p_got.points()),
+                        (ok_exp, p_exp.points()),
+                        "curve_to_flat_limited idx={idx} closed={closed_start} max={max_points}"
+                    );
+                }
+            }
+        }
+    }
+}

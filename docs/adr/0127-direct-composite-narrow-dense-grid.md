@@ -1,6 +1,6 @@
 # ADR 0127: 密グリッドの i32 狭幅化と Canvas::fill の直接合成によりラスタライズを高速化する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
