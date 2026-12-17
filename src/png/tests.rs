@@ -439,3 +439,146 @@ fn zlib_streams_are_as_before_3() {
 fn zlib_streams_are_as_before_4() {
     assert_zlib_streams_group(3);
 }
+
+fn adr0123_boundary_inputs() -> Vec<Vec<u8>> {
+    vec![
+        vec![],
+        vec![42],
+        vec![7; 3],
+        vec![7; 4],
+        vec![7; 5],
+        vec![7; 258],
+        vec![7; 32_768],
+        vec![7; 100_000],
+        b"abcabcabcabc".to_vec(),
+        (0..1024).map(|i| (i % 7) as u8).collect(),
+        lcg(70_000, 5),
+        [lcg(32_768, 9), lcg(32_768, 9)[..1000].to_vec()].concat(),
+    ]
+}
+
+fn adr0123_test_canvases() -> Vec<Canvas> {
+    vec![
+        Canvas {
+            width: 0,
+            height: 0,
+            pixels: vec![],
+        },
+        Canvas {
+            width: 1,
+            height: 1,
+            pixels: vec![10, 20, 30],
+        },
+        Canvas {
+            width: 64,
+            height: 64,
+            pixels: vec![128; 64 * 64 * 3],
+        },
+        Canvas {
+            width: 32,
+            height: 32,
+            pixels: (0..32 * 32 * 3).map(|i| (i % 13) as u8).collect(),
+        },
+        Canvas {
+            width: 32,
+            height: 32,
+            pixels: lcg(32 * 32 * 3, 17),
+        },
+    ]
+}
+
+#[test]
+fn adr0123_i1_png_and_zlib_deterministic_on_boundary_inputs() {
+    for input in adr0123_boundary_inputs() {
+        let first = zlib(&input);
+        assert_eq!(zlib(&input), first, "zlib len={}", input.len());
+        assert_eq!(zlib(&input), first, "zlib len={}", input.len());
+    }
+    for canvas in adr0123_test_canvases() {
+        let first = encode_png(&canvas);
+        assert_eq!(
+            encode_png(&canvas),
+            first,
+            "png {}x{}",
+            canvas.width,
+            canvas.height
+        );
+        assert_eq!(
+            encode_png(&canvas),
+            first,
+            "png {}x{}",
+            canvas.width,
+            canvas.height
+        );
+    }
+}
+
+#[test]
+fn adr0123_i2_zlib_and_png_match_reference_with_max_chain_4() {
+    for input in adr0123_boundary_inputs() {
+        assert_eq!(
+            zlib(&input),
+            super::reference::zlib(&input),
+            "zlib len={}",
+            input.len()
+        );
+    }
+    for canvas in adr0123_test_canvases() {
+        assert_eq!(
+            encode_png(&canvas),
+            super::reference::encode_png(&canvas),
+            "png {}x{}",
+            canvas.width,
+            canvas.height
+        );
+    }
+    for path in golden_png_paths() {
+        let canvas = crate::image::decode(&std::fs::read(&path).unwrap()).unwrap();
+        let rows: Vec<&[u8]> = canvas.pixels.chunks(canvas.width * 3).collect();
+        let raw: Vec<u8> = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(y, row)| {
+                let (k, f) = choose_filter(row, if y == 0 { None } else { Some(rows[y - 1]) });
+                std::iter::once(k).chain(f)
+            })
+            .collect();
+        assert_eq!(
+            zlib(&raw),
+            super::reference::zlib(&raw),
+            "golden zlib {}",
+            path.display()
+        );
+        assert_eq!(
+            encode_png(&canvas),
+            super::reference::encode_png(&canvas),
+            "golden png {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn adr0123_i3_png_and_zlib_round_trip_valid() {
+    for input in adr0123_boundary_inputs() {
+        assert_eq!(
+            inflate_zlib(&zlib(&input), 1 << 26).unwrap(),
+            input,
+            "zlib round-trip len={}",
+            input.len()
+        );
+    }
+    for canvas in adr0123_test_canvases() {
+        let png = encode_png(&canvas);
+        let cs = chunks(&png);
+        let names: Vec<&str> = cs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["IHDR", "IDAT", "IEND"]);
+        let mut expected_ihdr = Vec::with_capacity(13);
+        expected_ihdr.extend((canvas.width as u32).to_be_bytes());
+        expected_ihdr.extend((canvas.height as u32).to_be_bytes());
+        expected_ihdr.extend([8, 2, 0, 0, 0]);
+        assert_eq!(cs[0].1, expected_ihdr);
+        let raw = inflate_zlib(&cs[1].1, 1 << 26).unwrap();
+        assert_eq!(unfilter(&raw, canvas.width, canvas.height), canvas.pixels);
+    }
+}
