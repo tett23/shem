@@ -1,6 +1,6 @@
 # ADR 0116: プルリクエスト CI の直列段とジョブ数を削減する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
