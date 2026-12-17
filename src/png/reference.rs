@@ -121,7 +121,7 @@ fn length_and_distance(w: &mut BitWriter, length: usize, distance: usize) {
 
 const WINDOW: usize = 32768;
 const HASH_BITS: u32 = 15;
-const MAX_CHAIN: usize = 128;
+const MAX_CHAIN: usize = 4;
 const MAX_MATCH: usize = 258;
 const MIN_MATCH: usize = 3;
 
@@ -150,7 +150,7 @@ fn match_length(data: &[u8], candidate: usize, i: usize, max: usize) -> usize {
 }
 
 /// Raw Deflate: one block with the fixed Huffman code, greedy LZ77 over a
-/// window of 32 KiB with hash chains of at most 128 candidates. The
+/// window of 32 KiB with hash chains of at most 4 candidates. The
 /// longest match wins; among equal lengths, the nearest.
 fn deflate(data: &[u8]) -> Vec<u8> {
     deflate_with(data, match_length)
