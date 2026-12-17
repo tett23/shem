@@ -975,6 +975,8 @@ pub struct Scratch {
     pixels: Vec<(usize, usize, u8)>,
     alphas: Vec<u8>,
     canvas_fill_ns: u64,
+    pub(crate) u_table: Vec<(usize, usize, u64)>,
+    pub(crate) mu_table: Vec<(usize, usize, u64)>,
 }
 
 impl Scratch {
@@ -2046,6 +2048,7 @@ impl Canvas {
             pixels,
             alphas,
             canvas_fill_ns,
+            ..
         } = scratch;
         match build_dense_grid(path, width, height, grid, spans) {
             DenseGrid::Empty => {}

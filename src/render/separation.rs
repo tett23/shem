@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
 use crate::pdf::{Dict, Document, Object, Stream};
 use crate::picture::{self, ContoneImage};
-use crate::raster::{FillRule, Path, visit_coverage};
+use crate::raster::{FillRule, Path, visit_coverage, visit_rows};
 use crate::transparency as alpha;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -600,22 +600,36 @@ impl Renderer<'_> {
             let output = renderer.separation.as_mut().expect("the planar target");
             let (width, height) = (output.width, output.height);
             if let Some(layer) = output.process_layers.last_mut() {
-                visit_coverage(
+                visit_rows(
                     &quad,
                     FillRule::NonZero,
                     width,
                     height,
                     &mut renderer.scratch,
-                    |x, y, coverage| {
-                        let (ink, mask) = image.sample(&mapping, x, y);
-                        let shape = i128::from(coverage)
-                            * i128::from(clip_sample(clip, x, y))
-                            * i128::from(mask);
-                        let a = div_round(
-                            shape * i128::from(renderer.state.fill_alpha),
-                            255 * 255 * 255,
-                        ) as u16;
-                        layer.compose_at(x, y, ink, a);
+                    |y, x0, alphas| {
+                        let (range, clips) = match clip {
+                            None => (x0..x0 + alphas.len(), None),
+                            Some(c) => match c.span(y, x0, x0 + alphas.len()) {
+                                Some((range, clips)) => (range, Some(clips)),
+                                None => return,
+                            },
+                        };
+                        let alphas = &alphas[range.start - x0..range.end - x0];
+                        image.visit_span(
+                            &mapping,
+                            y,
+                            range.start,
+                            alphas,
+                            clips,
+                            |x, coverage, c, ink, mask| {
+                                let shape = i128::from(coverage) * i128::from(c) * i128::from(mask);
+                                let a = div_round(
+                                    shape * i128::from(renderer.state.fill_alpha),
+                                    255 * 255 * 255,
+                                ) as u16;
+                                layer.compose_at(x, y, ink, a);
+                            },
+                        );
                     },
                 );
                 return Ok(());
@@ -623,29 +637,40 @@ impl Renderer<'_> {
             // An image selects all four process components, even under OPM 1.
             let ink = Ink::process([0; 4], false);
             let mut targets = output.targets(&ink, renderer.state.overprint.fill, false);
-            visit_coverage(
+            visit_rows(
                 &quad,
                 FillRule::NonZero,
                 width,
                 height,
                 &mut renderer.scratch,
-                |x, y, a| {
-                    let c =
-                        clip.map_or(255, |clip| clip.span(y, x, x + 1).map_or(0, |(_, a)| a[0]));
-                    if c == 0 {
-                        return;
-                    }
-                    let (sample, mask) = image.sample(&mapping, x, y);
-                    let a = i128::from(a)
-                        * i128::from(c)
-                        * i128::from(mask)
-                        * i128::from(renderer.state.fill_alpha);
+                |y, x0, alphas| {
+                    let (range, clips) = match clip {
+                        None => (x0..x0 + alphas.len(), None),
+                        Some(c) => match c.span(y, x0, x0 + alphas.len()) {
+                            Some((range, clips)) => (range, Some(clips)),
+                            None => return,
+                        },
+                    };
+                    let alphas = &alphas[range.start - x0..range.end - x0];
                     let total = 255 * 255 * 255 * 65535;
-                    let i = y * width + x;
-                    for (k, (samples, _)) in targets.iter_mut().enumerate() {
-                        let target = sample.get(k).copied().unwrap_or(0);
-                        blend(&mut samples[i], target, a, total);
-                    }
+                    image.visit_span(
+                        &mapping,
+                        y,
+                        range.start,
+                        alphas,
+                        clips,
+                        |x, a, c, sample, mask| {
+                            let a = i128::from(a)
+                                * i128::from(c)
+                                * i128::from(mask)
+                                * i128::from(renderer.state.fill_alpha);
+                            let i = y * width + x;
+                            for (k, (samples, _)) in targets.iter_mut().enumerate() {
+                                let target = sample.get(k).copied().unwrap_or(0);
+                                blend(&mut samples[i], target, a, total);
+                            }
+                        },
+                    );
                 },
             );
             Ok(())

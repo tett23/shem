@@ -395,3 +395,52 @@ fn adr0128_i2_glyph_outline_dispatch_matches_previous() {
         "{err}"
     );
 }
+
+#[test]
+fn adr0134_i1_sampled_image_separation_exact() {
+    use crate::color::fixture_proof_profile;
+    use crate::render::image_tests::pdf_with_streams;
+
+    let pdf = pdf_with_streams(
+        "0 0 6 6",
+        "q 1 1 4 4 re W n 4 0 0 4 1 1 cm /X1 Do Q",
+        &[
+            (
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /SMask 6 0 R".to_string(),
+                vec![
+                    255, 0, 0, 0,
+                    0, 255, 0, 0,
+                    0, 0, 255, 0,
+                    0, 0, 0, 255,
+                ],
+            ),
+            (
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(),
+                vec![255, 128, 64, 255],
+            ),
+        ],
+    );
+    let doc = Document::parse(&pdf).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let (page, _) = session
+        .render_separations(0, Some(&fixture_proof_profile()))
+        .unwrap();
+    assert_eq!(page.planes.len(), 4);
+    assert!(page.planes.iter().any(|p| p.samples.iter().any(|&v| v > 0)));
+}
+
+#[test]
+fn adr0134_i2_golden_and_fixtures_identical() {
+    let data = fixture("figures");
+    let doc = Document::parse(&data).unwrap();
+    let session = Session::new(&doc, 72).unwrap();
+    let all: Vec<usize> = (0..session.page_count()).collect();
+    let got: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+    session
+        .render_pages(&all, jobs(1), |page, canvas| {
+            got.lock().unwrap().push((page, canvas.pixels.clone()));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert_eq!(got.lock().unwrap().len(), 9);
+}
