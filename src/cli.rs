@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use crate::error::Error;
 use crate::parallel;
 use crate::pdf::{Document, PageBox};
-use crate::png::{encode_png, encode_ppm, write_ppm};
+use crate::png::{PngWorkspace, encode_png, encode_png_with, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
 mod cover_preview;
@@ -358,23 +358,30 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let digits = count.to_string().len().max(4);
     let extension = if r.ppm { "ppm" } else { "png" };
     session
-        .render_pages(&indices, r.jobs, |page, canvas| {
-            let n = page + 1;
-            let name = format!("page-{n:0digits$}.{extension}");
-            if r.ppm {
-                // The pixels go to the file as they are (docs/adr/0013).
-                let _write = crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
-                write_file_with(&dir, &name, |f| write_ppm(canvas, f))
-            } else {
-                let bytes = {
-                    let _encode =
-                        crate::profile::PhaseGuard::enter(crate::profile::Phase::EncodePng);
-                    encode_png(canvas)
-                };
-                let _write = crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
-                write_file(&dir, &name, &bytes)
-            }
-        })
+        .render_pages_with(
+            &indices,
+            r.jobs,
+            PngWorkspace::default,
+            |png_ws, page, canvas| {
+                let n = page + 1;
+                let name = format!("page-{n:0digits$}.{extension}");
+                if r.ppm {
+                    // The pixels go to the file as they are (docs/adr/0013).
+                    let _write =
+                        crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
+                    write_file_with(&dir, &name, |f| write_ppm(canvas, f))
+                } else {
+                    let bytes = {
+                        let _encode =
+                            crate::profile::PhaseGuard::enter(crate::profile::Phase::EncodePng);
+                        encode_png_with(canvas, png_ws)
+                    };
+                    let _write =
+                        crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
+                    write_file(&dir, &name, bytes)
+                }
+            },
+        )
         .map_err(|e| match e {
             PageError::Render(e) => e,
             PageError::Consume(_, e) => io(e),

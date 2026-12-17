@@ -75,14 +75,21 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Writes bits least significant first.
-#[derive(Default)]
-struct BitWriter {
-    bytes: Vec<u8>,
+struct BitWriter<'a> {
+    bytes: &'a mut Vec<u8>,
     acc: u64,
     count: u32,
 }
 
-impl BitWriter {
+impl<'a> BitWriter<'a> {
+    fn new(bytes: &'a mut Vec<u8>) -> Self {
+        Self {
+            bytes,
+            acc: 0,
+            count: 0,
+        }
+    }
+
     /// Puts at most 32 bits. The bits are written 32 at a time: fewer than
     /// 32 wait in `acc`, so at most 63 are there (docs/adr/0015).
     fn put(&mut self, value: u32, bits: u32) {
@@ -96,11 +103,10 @@ impl BitWriter {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(self) {
         let rest = self.count.div_ceil(8) as usize;
         self.bytes
             .extend_from_slice(&self.acc.to_le_bytes()[..rest]);
-        self.bytes
     }
 }
 
@@ -296,35 +302,72 @@ fn match_length(data: &[u8], candidate: usize, i: usize, max: usize) -> usize {
         .count()
 }
 
-/// What a run of candidates gives: the match that ends the search, or the
-/// Raw Deflate: one block with the fixed Huffman code, greedy LZ77 over a
-/// window of 32 KiB with hash chains of at most 4 candidates. The
-/// longest match wins; among equal lengths, the nearest.
-fn deflate(data: &[u8]) -> Vec<u8> {
-    deflate_with(data, match_length)
+struct DeflateTables {
+    head: Box<[u64; 1 << HASH_BITS]>,
+    prev: Box<[u32; WINDOW]>,
 }
 
-/// Deflate with a function for the length of a match. Positions are u32,
-/// so the data must be shorter than 4 GiB; a page is at most 2^28 pixels
-/// (docs/adr/0007), 3 · 2^28 + 2^28 / 1 bytes with the filter bytes.
-fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> usize) -> Vec<u8> {
+impl DeflateTables {
+    fn new() -> Self {
+        Self {
+            head: vec![0u64; 1 << HASH_BITS]
+                .into_boxed_slice()
+                .try_into()
+                .expect("the table has its size"),
+            prev: vec![NONE; WINDOW]
+                .into_boxed_slice()
+                .try_into()
+                .expect("the window has its size"),
+        }
+    }
+}
+
+/// Reusable scratch buffers and generational hash tables for PNG encoding.
+#[derive(Default)]
+pub struct PngWorkspace {
+    raw: Vec<u8>,
+    best_row: Vec<u8>,
+    cand_row: Vec<u8>,
+    deflate_out: Vec<u8>,
+    png_out: Vec<u8>,
+    /// Lazy-allocated Deflate tables:
+    /// - `head`: `(generation << 32) | pos` for `1 << HASH_BITS` (32 Ki) buckets.
+    /// - `prev`: `WINDOW` (32 Ki) chain entries, updated only on insertion.
+    tables: Option<DeflateTables>,
+    generation: u32,
+}
+
+impl PngWorkspace {
+    fn advance_generation(&mut self) -> u32 {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            if let Some(tables) = &mut self.tables {
+                tables.head.fill(0);
+            }
+            self.generation = 1;
+        }
+        self.generation
+    }
+}
+
+/// Deflate with a function for the length of a match, writing into `ws.deflate_out`.
+/// Positions are u32, so the data must be shorter than 4 GiB; a page is at most
+/// 2^28 pixels (docs/adr/0007), 3 · 2^28 + 2^28 / 1 bytes with the filter bytes.
+fn deflate_into(
+    data: &[u8],
+    match_len: impl Fn(&[u8], usize, usize, usize) -> usize,
+    ws: &mut PngWorkspace,
+) {
     assert!(data.len() < NONE as usize, "data too large for Deflate");
-    let mut w = BitWriter {
-        bytes: Vec::with_capacity(data.len() / 8 + 16),
-        ..BitWriter::default()
-    };
+    let generation = ws.advance_generation();
+    let tables = ws.tables.get_or_insert_with(DeflateTables::new);
+    let gen_hi = u64::from(generation) << 32;
+    let head = &mut tables.head;
+    let prev = &mut tables.prev;
+
+    let mut w = BitWriter::new(&mut ws.deflate_out);
     w.put(1, 1); // BFINAL
     w.put(1, 2); // fixed Huffman
-    // Arrays of known sizes: the indices are masked to them, so they are
-    // not checked.
-    let mut head: Box<[u32; 1 << HASH_BITS]> = vec![NONE; 1 << HASH_BITS]
-        .into_boxed_slice()
-        .try_into()
-        .expect("the table has its size");
-    let mut prev: Box<[u32; WINDOW]> = vec![NONE; WINDOW]
-        .into_boxed_slice()
-        .try_into()
-        .expect("the window has its size");
     // The last position that starts three bytes, plus one.
     let last = data.len().saturating_sub(MIN_MATCH - 1);
     let mut i = 0;
@@ -332,9 +375,19 @@ fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> u
         let (mut best_len, mut best_dist) = (0, 0);
         // The hash of `i` is reused when `i` is inserted into the chain.
         let h0 = if i < last { hash(data, i) } else { 0 };
+        let head_pos = if i < last {
+            let entry = head[h0];
+            if (entry >> 32) as u32 == generation {
+                entry as u32
+            } else {
+                NONE
+            }
+        } else {
+            NONE
+        };
         let max = MAX_MATCH.min(data.len() - i);
         if i < last {
-            let mut candidate = head[h0];
+            let mut candidate = head_pos;
             let mut tries = 0;
             // The byte of i at the end of the best match, which a longer
             // match must have at its end (docs/adr/0015).
@@ -369,40 +422,49 @@ fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> u
         if best_len >= MIN_MATCH {
             length_and_distance(&mut w, best_len, best_dist);
             if i < last {
-                prev[i % WINDOW] = head[h0];
-                head[h0] = i as u32;
+                prev[i % WINDOW] = head_pos;
+                head[h0] = gen_hi | (i as u64);
             }
             i += best_len;
         } else {
             literal(&mut w, u32::from(data[i]));
             if i < last {
-                prev[i % WINDOW] = head[h0];
-                head[h0] = i as u32;
+                prev[i % WINDOW] = head_pos;
+                head[h0] = gen_hi | (i as u64);
             }
             i += 1;
         }
     }
     literal(&mut w, 256);
-    w.finish()
+    w.finish();
+}
+
+fn zlib_into(
+    data: &[u8],
+    match_len: impl Fn(&[u8], usize, usize, usize) -> usize,
+    ws: &mut PngWorkspace,
+) {
+    ws.deflate_out.clear();
+    ws.deflate_out.reserve(data.len() / 8 + 22);
+    ws.deflate_out.extend_from_slice(&[0x78, 0x01]);
+    deflate_into(data, match_len, ws);
+    ws.deflate_out
+        .extend_from_slice(&adler32(data).to_be_bytes());
 }
 
 /// A zlib stream with a function for the length of a match, for the tests.
 #[cfg(test)]
 fn zlib_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> usize) -> Vec<u8> {
-    [
-        &[0x78, 0x01][..],
-        &deflate_with(data, match_len),
-        &adler32(data).to_be_bytes(),
-    ]
-    .concat()
+    let mut ws = PngWorkspace::default();
+    zlib_into(data, match_len, &mut ws);
+    ws.deflate_out
 }
 
 /// A zlib stream (RFC 1950): the header 78 01, Deflate and the Adler-32.
 pub fn zlib(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    out.extend(deflate(data));
-    out.extend(adler32(data).to_be_bytes());
-    out
+    let mut ws = PngWorkspace::default();
+    zlib_into(data, match_length, &mut ws);
+    ws.deflate_out
 }
 
 /// The Paeth predictor (PNG 9.4).
@@ -610,39 +672,70 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend((!crc32_update(crc32_update(!0, kind), data)).to_be_bytes());
 }
 
-/// A PNG of 8-bit RGB without interlacing and without ancillary chunks.
-pub fn encode_png(canvas: &Canvas) -> Vec<u8> {
+fn ensure_len(buf: &mut Vec<u8>, need: usize) {
+    if buf.len() < need {
+        buf.resize(need, 0);
+    } else {
+        buf.truncate(need);
+    }
+}
+
+/// A PNG of 8-bit RGB without interlacing and without ancillary chunks,
+/// reusing buffers and hash tables in `ws`.
+pub fn encode_png_with<'w>(canvas: &Canvas, ws: &'w mut PngWorkspace) -> &'w [u8] {
     let stride = canvas.width * BPP;
-    let rows: Vec<&[u8]> = canvas
-        .pixels
-        .chunks(stride.max(1))
-        .take(canvas.height)
-        .collect();
-    // The filtered rows, each after its filter type, in one buffer.
-    let mut raw = vec![0u8; (stride + 1) * rows.len()];
-    let mut best_row = vec![0u8; stride];
-    let mut cand_row = vec![0u8; stride];
-    raw.chunks_mut(stride + 1)
-        .zip(rows.iter().enumerate())
-        .for_each(|(out, (y, row))| {
-            let prev = (y > 0).then(|| rows[y - 1]);
-            let kind = choose_filter_into(row, prev, &mut best_row, &mut cand_row);
+    let row_count = if stride == 0 {
+        0
+    } else {
+        canvas.pixels.len().div_ceil(stride).min(canvas.height)
+    };
+    let raw_len = (stride + 1) * row_count;
+    ensure_len(&mut ws.raw, raw_len);
+    ensure_len(&mut ws.best_row, stride);
+    ensure_len(&mut ws.cand_row, stride);
+
+    if row_count > 0 {
+        let mut prev: Option<&[u8]> = None;
+        for (out, row) in ws.raw[..raw_len]
+            .chunks_mut(stride + 1)
+            .zip(canvas.pixels.chunks(stride).take(canvas.height))
+        {
+            let kind = choose_filter_into(row, prev, &mut ws.best_row, &mut ws.cand_row);
             out[0] = kind;
             if kind == 0 {
                 out[1..].copy_from_slice(row);
-            } else if prev != Some(row) {
-                out[1..].copy_from_slice(&best_row);
+            } else if prev == Some(row) {
+                out[1..].fill(0);
+            } else {
+                out[1..].copy_from_slice(&ws.best_row);
             }
-        });
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend((canvas.width as u32).to_be_bytes());
-    ihdr.extend((canvas.height as u32).to_be_bytes());
-    ihdr.extend([8, 2, 0, 0, 0]);
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib(&raw));
-    chunk(&mut out, b"IEND", &[]);
-    out
+            prev = Some(row);
+        }
+    }
+
+    let raw = std::mem::take(&mut ws.raw);
+    zlib_into(&raw, match_length, ws);
+    ws.raw = raw;
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(canvas.width as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(canvas.height as u32).to_be_bytes());
+    ihdr[8..13].copy_from_slice(&[8, 2, 0, 0, 0]);
+
+    ws.png_out.clear();
+    ws.png_out.reserve(ws.deflate_out.len() + 64);
+    ws.png_out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut ws.png_out, b"IHDR", &ihdr);
+    chunk(&mut ws.png_out, b"IDAT", &ws.deflate_out);
+    chunk(&mut ws.png_out, b"IEND", &[]);
+    &ws.png_out
+}
+
+/// A PNG of 8-bit RGB without interlacing and without ancillary chunks.
+pub fn encode_png(canvas: &Canvas) -> Vec<u8> {
+    let mut ws = PngWorkspace::default();
+    encode_png_with(canvas, &mut ws);
+    ws.png_out
 }
 
 /// A binary PPM (P6) of the pixels.

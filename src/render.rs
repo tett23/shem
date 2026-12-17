@@ -3391,15 +3391,37 @@ impl<'a> Session<'a> {
         E: Send,
         F: Fn(usize, &Canvas) -> std::result::Result<(), E> + Sync,
     {
+        self.render_pages_with(pages, jobs, || (), |(), page, canvas| consume(page, canvas))
+    }
+
+    /// Like [`render_pages`], but allocates one `S` per worker thread with `init`
+    /// and passes it to `consume` for every page rendered by that worker.
+    pub fn render_pages_with<S, E, I, F>(
+        &self,
+        pages: &[usize],
+        jobs: NonZeroUsize,
+        init: I,
+        consume: F,
+    ) -> std::result::Result<(), PageError<E>>
+    where
+        E: Send,
+        I: Fn() -> S + Sync,
+        F: Fn(&mut S, usize, &Canvas) -> std::result::Result<(), E> + Sync,
+    {
         pages
             .iter()
             .try_for_each(|&p| self.page(p).map(|_| ()))
             .map_err(PageError::Render)?;
-        crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
-            let canvas = self.render_with(ws, pages[k]).map_err(PageError::Render)?;
-            crate::profile::add_worker_page();
-            consume(pages[k], canvas).map_err(|e| PageError::Consume(pages[k], e))
-        })
+        crate::parallel::run_with(
+            pages.len(),
+            jobs,
+            || (Workspace::default(), init()),
+            |(ws, state), k| {
+                let canvas = self.render_with(ws, pages[k]).map_err(PageError::Render)?;
+                crate::profile::add_worker_page();
+                consume(state, pages[k], canvas).map_err(|e| PageError::Consume(pages[k], e))
+            },
+        )
         .map_err(|(_, e)| e)
     }
 }
