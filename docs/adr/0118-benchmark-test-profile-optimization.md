@@ -1,6 +1,6 @@
 # ADR 0118: テストプロファイルの最適化レベルを計測して決定する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
