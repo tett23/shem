@@ -1,6 +1,6 @@
 # ADR 0135: テストのスキップを 0 件に保つ予算を設け、CI で継続的に検証する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
