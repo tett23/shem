@@ -7,53 +7,12 @@
 //! each thread. This file is a test binary of its own, so the allocator
 //! counts nothing of the other tests.
 
-mod common;
+use crate::common;
+use crate::{count, one_at_a_time};
 
 use shem::font::FontCache;
 use shem::pdf::{Document, Page};
 use shem::render::{check_page_with, render_page_with};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-struct Counting;
-
-thread_local! {
-    static COUNT: Cell<u64> = const { Cell::new(0) };
-}
-
-fn bump() {
-    // After the thread's locals are gone, nothing is counted.
-    let _ = COUNT.try_with(|c| c.set(c.get() + 1));
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        bump();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        bump();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        bump();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn count() -> u64 {
-    COUNT.with(Cell::get)
-}
-
 /// The first page of a fixture with other contents.
 fn page_of(doc: &Document, contents: String) -> Page {
     Page {
@@ -89,6 +48,7 @@ fn glyph(font: &str, cid: &str) -> String {
 }
 
 fn assert_per_glyph(fixture: &str, item: &str, wrap: impl Fn(String) -> String + Copy) {
+    let _serial = one_at_a_time();
     let one = of_copies(fixture, 1, item, wrap);
     let many = of_copies(fixture, 101, item, wrap);
     assert!(
@@ -117,6 +77,7 @@ fn a_glyph_stroked_in_mode_2_allocates_at_most_four_times() {
 /// The allocations grow less than 1 for 10 items, as the capacities of
 /// buffers that double.
 fn assert_not_per_item(item: &str, wrap: impl Fn(String) -> String + Copy) {
+    let _serial = one_at_a_time();
     let few = of_copies("sample", 100, item, wrap);
     let many = of_copies("sample", 1000, item, wrap);
     assert!(
@@ -205,6 +166,7 @@ fn distinct_cids(page: &Page) -> Vec<String> {
 
 #[test]
 fn a_glyph_interpreted_for_the_first_time_allocates_a_few_times() {
+    let _serial = one_at_a_time();
     // docs/adr/0014: the charstring of each glyph is interpreted once per
     // document, by the thread that meets it first. Its stack and its
     // segments are reused, and the outline is copied once into the cache.
@@ -281,6 +243,7 @@ fn of_image_page(content: &str) -> u64 {
 
 #[test]
 fn the_allocations_do_not_grow_with_the_images() {
+    let _serial = one_at_a_time();
     // docs/adr/0027: an image is decoded once per page, and placing it
     // allocates nothing.
     let item = "q 10 0 0 10 10 10 cm /Im1 Do Q\n";
@@ -294,6 +257,7 @@ fn the_allocations_do_not_grow_with_the_images() {
 
 #[test]
 fn the_allocations_do_not_grow_with_the_pixels_of_an_image() {
+    let _serial = one_at_a_time();
     // The same image on 10 × 10, 400 × 400 and 480 × 480 pixels, with its
     // SMask: the sampling allocates nothing per pixel or per row. The
     // cells of the coverage of the large ones, beyond the dense grid, are

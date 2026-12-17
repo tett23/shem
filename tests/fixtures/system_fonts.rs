@@ -3,12 +3,10 @@
 //! SHEM_SYSTEM_FONT_DIRS on a directory that it makes, so that no test
 //! depends on the fonts of the machine.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::golem_fixture;
+use crate::common::golem_fixture;
 use shem::image::decode;
 
 const DEPENDS: &str = "output depends on the system fonts of this machine";

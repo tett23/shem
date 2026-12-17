@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "common/type1.rs"]
+#[path = "../common/type1.rs"]
 mod type1;
 
 fn shem(args: &[&str]) -> (i32, String, String) {

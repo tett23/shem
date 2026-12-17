@@ -7,87 +7,15 @@
 //! allocator counts nothing of the other tests; its tests run one at a
 //! time, so that the peak is the one of the test that reads it.
 
+use crate::{held_by, one_at_a_time, peak_of};
 use shem::font::{Font, FontCache};
 use shem::image::decode;
 use shem::pdf::{Document, Object, Ref};
 use shem::png::{crc32, zlib};
 use shem::render::check_page_with;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[path = "common/type1.rs"]
+#[path = "../common/type1.rs"]
 mod type1;
-
-struct Peak;
-
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-fn add(bytes: usize) {
-    let now = CURRENT.fetch_add(bytes, Ordering::SeqCst) + bytes;
-    PEAK.fetch_max(now, Ordering::SeqCst);
-}
-
-fn remove(bytes: usize) {
-    CURRENT.fetch_sub(bytes, Ordering::SeqCst);
-}
-
-unsafe impl GlobalAlloc for Peak {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        add(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        add(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // The old block lives until the new one is made.
-        add(new_size);
-        let out = unsafe { System.realloc(ptr, layout, new_size) };
-        remove(layout.size());
-        out
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        remove(layout.size());
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Peak = Peak;
-
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-/// Held for the whole of a test, from before it makes its input: the
-/// allocator counts the process, so the input of one test (tens of
-/// megabytes) would otherwise add to the peak of the other.
-fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// The largest number of bytes allocated beyond those at the start, while
-/// `f` runs. The caller holds [`one_at_a_time`].
-fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let base = CURRENT.load(Ordering::SeqCst);
-    PEAK.store(base, Ordering::SeqCst);
-    let out = f();
-    (out, PEAK.load(Ordering::SeqCst) - base)
-}
-
-/// The number of bytes still allocated, beyond those at the start, while
-/// the value that `f` gives is held. The caller holds [`one_at_a_time`].
-fn held_by<T>(f: impl FnOnce() -> T) -> usize {
-    let base = CURRENT.load(Ordering::SeqCst);
-    let out = f();
-    let held = CURRENT.load(Ordering::SeqCst).saturating_sub(base);
-    drop(out);
-    held
-}
 
 /// A PDF of the objects, numbered from 1.
 fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {

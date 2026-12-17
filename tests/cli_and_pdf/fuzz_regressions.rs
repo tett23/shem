@@ -3,7 +3,7 @@
 //! through the function of that target; the inputs that are not fixed yet
 //! go in `tests/fixtures/fuzz-pending/`, which no test reads.
 
-#[path = "fuzz/targets.rs"]
+#[path = "../fuzz/targets.rs"]
 mod targets;
 
 use std::path::{Path, PathBuf};
