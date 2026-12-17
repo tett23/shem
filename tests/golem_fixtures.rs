@@ -4,6 +4,14 @@ mod common;
 
 use shem::content;
 use shem::pdf::{Document, Object};
+use shem::render::{PageError, Session};
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn jobs() -> NonZeroUsize {
+    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
@@ -104,25 +112,33 @@ fn every_flate_stream_inflates() {
 
 #[test]
 fn every_page_renders() {
+    let jobs = jobs();
     FIXTURES.iter().for_each(|&(name, _)| {
         let doc = Document::parse(&fixture(name)).unwrap();
-        let inked = doc
-            .pages()
-            .unwrap()
-            .iter()
-            .filter(|page| {
-                let canvas = shem::render::render_page(&doc, page, 72)
-                    .unwrap_or_else(|e| panic!("{name}: {e}"));
-                let inked = canvas.pixels.iter().any(|&v| v != 255);
+        let session = Session::with_jobs(&doc, 72, jobs).unwrap();
+        let pages: Vec<usize> = (0..session.page_count()).collect();
+        let inked = AtomicUsize::new(0);
+        session
+            .render_pages(&pages, jobs, |page, canvas| {
+                let is_inked = canvas.pixels.iter().any(|&v| v != 255);
                 assert!(
-                    inked || may_have_blank_pages(name),
+                    is_inked || may_have_blank_pages(name),
                     "{name}: page {} is blank",
-                    page.index + 1
+                    page + 1
                 );
-                inked
+                if is_inked {
+                    inked.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok::<(), ()>(())
             })
-            .count();
-        assert!(inked > 0, "{name}: every page is blank");
+            .unwrap_or_else(|e| match e {
+                PageError::Render(err) => panic!("{name}: {err}"),
+                PageError::Consume(_, ()) => unreachable!(),
+            });
+        assert!(
+            inked.load(Ordering::Relaxed) > 0,
+            "{name}: every page is blank"
+        );
     });
 }
 
@@ -200,15 +216,20 @@ fn with_a_broken_startxref(data: &[u8]) -> Vec<u8> {
 }
 
 fn pixels_of_every_page(doc: &Document) -> Vec<Vec<u8>> {
-    doc.pages()
-        .unwrap()
-        .iter()
-        .map(|page| {
-            shem::render::render_page(doc, page, 36)
-                .unwrap()
-                .pixels
-                .clone()
+    let jobs = jobs();
+    let session = Session::with_jobs(doc, 36, jobs).unwrap();
+    let count = session.page_count();
+    let pages: Vec<usize> = (0..count).collect();
+    let pixels: Vec<Mutex<Vec<u8>>> = (0..count).map(|_| Mutex::new(Vec::new())).collect();
+    session
+        .render_pages(&pages, jobs, |page, canvas| {
+            *pixels[page].lock().unwrap() = canvas.pixels.clone();
+            Ok::<(), ()>(())
         })
+        .unwrap();
+    pixels
+        .into_iter()
+        .map(|m| m.into_inner().unwrap())
         .collect()
 }
 

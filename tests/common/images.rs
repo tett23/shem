@@ -7,7 +7,7 @@ use shem::image::decode;
 use shem::pdf::{Document, Page};
 use shem::png::{encode_png, encode_ppm};
 use shem::raster::Canvas;
-use shem::render::{Session, render_page};
+use shem::render::Session;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
@@ -37,17 +37,25 @@ fn mismatches_of_pages(
     doc: &Document,
     pages: &[Page],
     dpi: u32,
-    golden: impl Fn(usize) -> String,
+    golden: impl Fn(usize) -> String + Sync,
 ) -> Vec<String> {
-    pages
-        .iter()
-        .filter_map(|page| {
-            let canvas = render_page(doc, page, dpi).unwrap();
-            let png = encode_png(&canvas);
+    let jobs = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    let session = Session::from_pages(doc, pages, dpi);
+    let indices: Vec<usize> = (0..pages.len()).collect();
+    let mismatches: Vec<Mutex<Option<String>>> =
+        (0..pages.len()).map(|_| Mutex::new(None)).collect();
+    session
+        .render_pages(&indices, jobs, |idx, canvas| {
+            let png = encode_png(canvas);
             // shem reads back the PNG that it wrote (docs/adr/0010)
-            assert_eq!(decode(&png).unwrap(), canvas);
-            check(&golden(page.index + 1), &png)
+            assert_eq!(decode(&png).unwrap(), *canvas);
+            *mismatches[idx].lock().unwrap() = check(&golden(pages[idx].index + 1), &png);
+            Ok::<(), ()>(())
         })
+        .unwrap();
+    mismatches
+        .into_iter()
+        .filter_map(|m| m.into_inner().unwrap())
         .collect()
 }
 
@@ -111,20 +119,25 @@ pub fn goldens_of_the_figures() {
 /// of every page, for each resolution and whether it has PNG.
 fn sha256_lines(doc: &Document, resolutions: &[(u32, bool)]) -> String {
     let jobs = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    let doc_pages = doc.pages_with(jobs).unwrap();
+    let page_indices: Vec<usize> = (0..doc_pages.len()).collect();
     let lines = Mutex::new(Vec::new());
     resolutions.iter().for_each(|&(dpi, with_png)| {
-        let session = Session::new(doc, dpi).unwrap();
-        let pages: Vec<usize> = (0..session.page_count()).collect();
+        let session = Session::from_pages(doc, &doc_pages, dpi);
         session
-            .render_pages(&pages, jobs, |page, canvas: &Canvas| {
+            .render_pages(&page_indices, jobs, |page, canvas: &Canvas| {
                 let n = page + 1;
-                let mut lines = lines.lock().unwrap();
-                if with_png {
+                let png_line = with_png.then(|| {
                     let png = sha256_hex(&encode_png(canvas));
-                    lines.push(format!("{png}  {dpi}-png/page-{n:04}.png"));
-                }
+                    format!("{png}  {dpi}-png/page-{n:04}.png")
+                });
                 let ppm = sha256_hex(&encode_ppm(canvas));
-                lines.push(format!("{ppm}  {dpi}-ppm/page-{n:04}.ppm"));
+                let ppm_line = format!("{ppm}  {dpi}-ppm/page-{n:04}.ppm");
+                let mut lines = lines.lock().unwrap();
+                if let Some(line) = png_line {
+                    lines.push(line);
+                }
+                lines.push(ppm_line);
                 Ok::<(), ()>(())
             })
             .unwrap();
