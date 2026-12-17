@@ -454,4 +454,4 @@ mod exports {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
