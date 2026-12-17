@@ -1,6 +1,6 @@
 # ADR 0121: check_pages とページ一覧取得のアロケーションを削減する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

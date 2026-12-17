@@ -1,6 +1,6 @@
 # ADR 0122: ラスタライズの微小線分処理と曲線平坦化を高速化する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
