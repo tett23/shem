@@ -75,14 +75,21 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Writes bits least significant first.
-#[derive(Default)]
-struct BitWriter {
-    bytes: Vec<u8>,
+struct BitWriter<'a> {
+    bytes: &'a mut Vec<u8>,
     acc: u64,
     count: u32,
 }
 
-impl BitWriter {
+impl<'a> BitWriter<'a> {
+    fn new(bytes: &'a mut Vec<u8>) -> Self {
+        Self {
+            bytes,
+            acc: 0,
+            count: 0,
+        }
+    }
+
     /// Puts at most 32 bits. The bits are written 32 at a time: fewer than
     /// 32 wait in `acc`, so at most 63 are there (docs/adr/0015).
     fn put(&mut self, value: u32, bits: u32) {
@@ -96,11 +103,10 @@ impl BitWriter {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(self) {
         let rest = self.count.div_ceil(8) as usize;
         self.bytes
             .extend_from_slice(&self.acc.to_le_bytes()[..rest]);
-        self.bytes
     }
 }
 
@@ -296,251 +302,98 @@ fn match_length(data: &[u8], candidate: usize, i: usize, max: usize) -> usize {
         .count()
 }
 
-/// What a run of candidates gives: the match that ends the search, or the
-/// best match among them if it is longer than the one before, the last
-/// candidate of the run, and how many candidates it has.
-enum Group {
-    Done(usize, usize),
-    Next {
-        best: Option<(usize, usize)>,
-        last: usize,
-        count: usize,
-    },
+struct DeflateTables {
+    head: Box<[u64; 1 << HASH_BITS]>,
+    prev: Box<[u32; WINDOW]>,
 }
 
-/// The candidates `c`, `c − 1`, … that lie in one run of the byte `b =
-/// data[c]`, taken at once, if there are at least two of them, as many as
-/// the tries left and the window allow.
-///
-/// Each position of the run starts the three bytes `b b b`, so it was
-/// chained to the one before it. With A the length of the run from a
-/// candidate and R the length of the run of `b` at `i`, the match is A if A
-/// < R, R if A > R, and at least R if A = R, all at most `max`. Along the
-/// candidates, A grows by one, so the lengths grow while A < R, peak at A =
-/// R, and stay at R after it. A candidate wins only with a longer match, so
-/// the best of the run is the first with its longest length.
-fn run_group(
+impl DeflateTables {
+    fn new() -> Self {
+        Self {
+            head: vec![0u64; 1 << HASH_BITS]
+                .into_boxed_slice()
+                .try_into()
+                .expect("the table has its size"),
+            prev: vec![NONE; WINDOW]
+                .into_boxed_slice()
+                .try_into()
+                .expect("the window has its size"),
+        }
+    }
+}
+
+/// Reusable scratch buffers and generational hash tables for PNG encoding.
+#[derive(Default)]
+pub struct PngWorkspace {
+    raw: Vec<u8>,
+    best_row: Vec<u8>,
+    cand_row: Vec<u8>,
+    deflate_out: Vec<u8>,
+    png_out: Vec<u8>,
+    /// Lazy-allocated Deflate tables:
+    /// - `head`: `(generation << 32) | pos` for `1 << HASH_BITS` (32 Ki) buckets.
+    /// - `prev`: `WINDOW` (32 Ki) chain entries, updated only on insertion.
+    tables: Option<DeflateTables>,
+    generation: u32,
+}
+
+impl PngWorkspace {
+    fn advance_generation(&mut self) -> u32 {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            if let Some(tables) = &mut self.tables {
+                tables.head.fill(0);
+            }
+            self.generation = 1;
+        }
+        self.generation
+    }
+}
+
+/// Deflate with a function for the length of a match, writing into `ws.deflate_out`.
+/// Positions are u32, so the data must be shorter than 4 GiB; a page is at most
+/// 2^28 pixels (docs/adr/0007), 3 · 2^28 + 2^28 / 1 bytes with the filter bytes.
+fn deflate_into(
     data: &[u8],
-    i: usize,
-    c: usize,
-    max: usize,
-    tries: usize,
-    best_len: usize,
-    run_at_i: &mut Option<(u8, usize)>,
-) -> Option<Group> {
-    let b = data[c];
-    // The four bytes c − 1 ..= c + 2 are b, compared as one word (c + 2 is
-    // in the data, since c starts three bytes).
-    if c == 0 {
-        return None;
-    }
-    let four = u32::from_ne_bytes(data[c - 1..c + 3].try_into().unwrap_or([0; 4]));
-    if four != u32::from_ne_bytes([b; 4]) {
-        return None;
-    }
-    let r = match *run_at_i {
-        Some((v, r)) if v == b => r,
-        _ => {
-            let r = run_length(&data[i..i + max], b);
-            *run_at_i = Some((b, r));
-            r
-        }
-    };
-    // The candidate just before a run of at least `max` matches it to `max`.
-    if r == max && c + 1 == i {
-        return Some(Group::Done(max, 1));
-    }
-    // The lowest candidate the tries and the window allow.
-    let low = c
-        .saturating_sub(MAX_CHAIN - tries - 1)
-        .max(i.saturating_sub(WINDOW));
-    let last = c - run_back(data, low, c, b);
-    let count = c - last + 1;
-    if count < 2 {
-        return None;
-    }
-    // The run from c matters up to max, and when r < max, up to r + 1. The
-    // candidate just before i continues into the run at i: its run is r + 1
-    // (r < max here).
-    let a0 = if c + 1 == i {
-        r + 1
-    } else {
-        run_length(&data[c..c + max.min(r + 1)], b)
-    };
-    let at = |k: usize| (a0 + k, i - (c - k));
-    let better = |len: usize, dist: usize| (len > best_len).then_some((len, dist));
-    if r == max {
-        // The run at i is at least `max`: the lengths are min(A, max).
-        if a0 + count > max {
-            let k = max.saturating_sub(a0);
-            return Some(Group::Done(max, i - (c - k)));
-        }
-        let (len, dist) = at(count - 1);
-        return Some(Group::Next {
-            best: better(len, dist),
-            last,
-            count,
-        });
-    }
-    // r < max.
-    let best = if a0 > r {
-        better(r, i - c)
-    } else if a0 + count - 1 < r {
-        let (len, dist) = at(count - 1);
-        better(len, dist)
-    } else {
-        let k = r - a0;
-        let before = if k > 0 {
-            better(r - 1, i - (c - (k - 1)))
-        } else {
-            None
-        };
-        let peak = c - k;
-        let len = match_length(data, peak, i, max);
-        let floor = before.map_or(best_len, |(l, _)| l);
-        let best = if len > floor {
-            Some((len, i - peak))
-        } else {
-            before
-        };
-        if len == max {
-            return Some(Group::Done(max, i - peak));
-        }
-        best
-    };
-    Some(Group::Next { best, last, count })
-}
-
-/// The number of bytes at the start of `s` that are `b`, 8 at a time.
-fn run_length(s: &[u8], b: u8) -> usize {
-    let word = u64::from_ne_bytes([b; 8]);
-    let mut n = 0;
-    while let Some(w) = s.get(n..n + 8) {
-        let diff = u64::from_le_bytes(w.try_into().unwrap_or([0; 8])) ^ word;
-        if diff != 0 {
-            return n + (diff.trailing_zeros() / 8) as usize;
-        }
-        n += 8;
-    }
-    if n == s.len() {
-        return n;
-    }
-    if let Some(w) = s.len().checked_sub(8).and_then(|at| s.get(at..)) {
-        // The last 8 bytes, over bytes already found to be b.
-        let diff = u64::from_le_bytes(w.try_into().unwrap_or([0; 8])) ^ word;
-        return if diff == 0 {
-            s.len()
-        } else {
-            s.len() - 8 + (diff.trailing_zeros() / 8) as usize
-        };
-    }
-    s.iter().take_while(|&&v| v == b).count()
-}
-
-/// The number of bytes before `end`, down to `low`, that are `b`, 8 at a
-/// time.
-fn run_back(data: &[u8], low: usize, end: usize, b: u8) -> usize {
-    let word = u64::from_ne_bytes([b; 8]);
-    let mut n = 0;
-    while end - n >= low + 8 {
-        let at = end - n - 8;
-        let diff = u64::from_le_bytes(data[at..at + 8].try_into().unwrap_or([0; 8])) ^ word;
-        if diff != 0 {
-            return n + (diff.leading_zeros() / 8) as usize;
-        }
-        n += 8;
-    }
-    if end - n == low {
-        return n;
-    }
-    if end - low >= 8 {
-        // The 8 bytes from low, over bytes already found to be b: the
-        // equal bytes at their top, from low + 7 down.
-        let diff = u64::from_le_bytes(data[low..low + 8].try_into().unwrap_or([0; 8])) ^ word;
-        return if diff == 0 {
-            end - low
-        } else {
-            end - low - 8 + (diff.leading_zeros() / 8) as usize
-        };
-    }
-    data[low..end].iter().rev().take_while(|&&v| v == b).count()
-}
-
-/// Raw Deflate: one block with the fixed Huffman code, greedy LZ77 over a
-/// window of 32 KiB with hash chains of at most 4 candidates. The
-/// longest match wins; among equal lengths, the nearest.
-fn deflate(data: &[u8]) -> Vec<u8> {
-    deflate_with(data, match_length)
-}
-
-/// Deflate with a function for the length of a match. Positions are u32,
-/// so the data must be shorter than 4 GiB; a page is at most 2^28 pixels
-/// (docs/adr/0007), 3 · 2^28 + 2^28 / 1 bytes with the filter bytes.
-fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> usize) -> Vec<u8> {
+    match_len: impl Fn(&[u8], usize, usize, usize) -> usize,
+    ws: &mut PngWorkspace,
+) {
     assert!(data.len() < NONE as usize, "data too large for Deflate");
-    let mut w = BitWriter {
-        bytes: Vec::with_capacity(data.len() / 8 + 16),
-        ..BitWriter::default()
-    };
+    let generation = ws.advance_generation();
+    let tables = ws.tables.get_or_insert_with(DeflateTables::new);
+    let gen_hi = u64::from(generation) << 32;
+    let head = &mut tables.head;
+    let prev = &mut tables.prev;
+
+    let mut w = BitWriter::new(&mut ws.deflate_out);
     w.put(1, 1); // BFINAL
     w.put(1, 2); // fixed Huffman
-    // Arrays of known sizes: the indices are masked to them, so they are
-    // not checked.
-    let mut head: Box<[u32; 1 << HASH_BITS]> = vec![NONE; 1 << HASH_BITS]
-        .into_boxed_slice()
-        .try_into()
-        .expect("the table has its size");
-    let mut prev: Box<[u32; WINDOW]> = vec![NONE; WINDOW]
-        .into_boxed_slice()
-        .try_into()
-        .expect("the window has its size");
     // The last position that starts three bytes, plus one.
     let last = data.len().saturating_sub(MIN_MATCH - 1);
     let mut i = 0;
     while i < data.len() {
         let (mut best_len, mut best_dist) = (0, 0);
-        // The hash of i, and the run of one byte at i that the search found,
-        // are used again when the positions of the match are added.
+        // The hash of `i` is reused when `i` is inserted into the chain.
         let h0 = if i < last { hash(data, i) } else { 0 };
+        let head_pos = if i < last {
+            let entry = head[h0];
+            if (entry >> 32) as u32 == generation {
+                entry as u32
+            } else {
+                NONE
+            }
+        } else {
+            NONE
+        };
         let max = MAX_MATCH.min(data.len() - i);
-        let mut run_at_i = None;
         if i < last {
-            let mut candidate = head[h0];
+            let mut candidate = head_pos;
             let mut tries = 0;
             // The byte of i at the end of the best match, which a longer
             // match must have at its end (docs/adr/0015).
             let mut scan_end = 0u8;
             while candidate != NONE && i - candidate as usize <= WINDOW && tries < MAX_CHAIN {
                 let c = candidate as usize;
-                // The candidates in a run of one byte come in the chain one
-                // after another, and their lengths follow from the lengths
-                // of the runs, so a run is taken at once (docs/adr/0015).
-                if let Some(group) = run_group(data, i, c, max, tries, best_len, &mut run_at_i) {
-                    match group {
-                        Group::Done(len, dist) => {
-                            best_len = len;
-                            best_dist = dist;
-                            break;
-                        }
-                        Group::Next { best, last, count } => {
-                            if let Some((len, dist)) = best {
-                                best_len = len;
-                                best_dist = dist;
-                                scan_end = data[(i + len).min(data.len() - 1)];
-                            }
-                            tries += count;
-                            if tries >= MAX_CHAIN {
-                                break;
-                            }
-                            let next = prev[last % WINDOW];
-                            if next == NONE || next as usize >= last {
-                                break;
-                            }
-                            candidate = next;
-                            continue;
-                        }
-                    }
-                }
                 // A candidate whose byte at the end of the best match differs
                 // cannot be longer, so its length is not counted
                 // (docs/adr/0015); it still counts as a try.
@@ -568,87 +421,50 @@ fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> u
         }
         if best_len >= MIN_MATCH {
             length_and_distance(&mut w, best_len, best_dist);
-            // The positions of the match are added: those outside a run of
-            // one byte one by one, over the windows of three bytes, and a
-            // run at once. In a run of one byte b, the positions that start
-            // `b b b` share their hash, and each is chained to the one before
-            // it; the run is found 8 bytes at a time (docs/adr/0015).
-            let end = (i + best_len).min(last);
-            let mut k = i;
-            while k < end {
-                let tail = &data[k..end + 2];
-                let mut run_at = None;
-                for (j, three) in tail.windows(3).enumerate() {
-                    let (b0, b1, b2) = (three[0], three[1], three[2]);
-                    if b0 == b1 && b1 == b2 {
-                        run_at = Some(k + j);
-                        break;
-                    }
-                    let h = hash3(b0, b1, b2);
-                    prev[(k + j) % WINDOW] = head[h];
-                    head[h] = (k + j) as u32;
-                }
-                let Some(start) = run_at else { break };
-                k = start;
-                let b = data[k];
-                // Positions k.. whose three bytes are in the run. At i, the
-                // search found the run up to max: it ends there if it is
-                // shorter, and otherwise only the bytes past max are read.
-                let n = end + 2 - k;
-                let run = match run_at_i {
-                    Some((v, r)) if k == i && v == b => {
-                        if r < max {
-                            r.min(n)
-                        } else {
-                            let m = max.min(n);
-                            m + run_length(&data[k + m..end + 2], b)
-                        }
-                    }
-                    _ => run_length(&data[k..end + 2], b),
-                };
-                let g = k + run - 2;
-                // The positions inside a run (after k) are chained to the one
-                // before them, which the search knows without reading `prev`:
-                // it takes the run at once, and reads `prev` only at the start
-                // of a run, or where the tries or the window end the search,
-                // and an entry left from 32 KiB before points outside the
-                // window. So their entries are not written (docs/adr/0015).
-                let h = hash3(b, b, b);
-                prev[k % WINDOW] = head[h];
-                head[h] = (g - 1) as u32;
-                k = g;
+            if i < last {
+                prev[i % WINDOW] = head_pos;
+                head[h0] = gen_hi | (i as u64);
             }
             i += best_len;
         } else {
             literal(&mut w, u32::from(data[i]));
             if i < last {
-                prev[i % WINDOW] = head[h0];
-                head[h0] = i as u32;
+                prev[i % WINDOW] = head_pos;
+                head[h0] = gen_hi | (i as u64);
             }
             i += 1;
         }
     }
     literal(&mut w, 256);
-    w.finish()
+    w.finish();
+}
+
+fn zlib_into(
+    data: &[u8],
+    match_len: impl Fn(&[u8], usize, usize, usize) -> usize,
+    ws: &mut PngWorkspace,
+) {
+    ws.deflate_out.clear();
+    ws.deflate_out.reserve(data.len() / 8 + 22);
+    ws.deflate_out.extend_from_slice(&[0x78, 0x01]);
+    deflate_into(data, match_len, ws);
+    ws.deflate_out
+        .extend_from_slice(&adler32(data).to_be_bytes());
 }
 
 /// A zlib stream with a function for the length of a match, for the tests.
 #[cfg(test)]
 fn zlib_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> usize) -> Vec<u8> {
-    [
-        &[0x78, 0x01][..],
-        &deflate_with(data, match_len),
-        &adler32(data).to_be_bytes(),
-    ]
-    .concat()
+    let mut ws = PngWorkspace::default();
+    zlib_into(data, match_len, &mut ws);
+    ws.deflate_out
 }
 
 /// A zlib stream (RFC 1950): the header 78 01, Deflate and the Adler-32.
 pub fn zlib(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    out.extend(deflate(data));
-    out.extend(adler32(data).to_be_bytes());
-    out
+    let mut ws = PngWorkspace::default();
+    zlib_into(data, match_length, &mut ws);
+    ws.deflate_out
 }
 
 /// The Paeth predictor (PNG 9.4).
@@ -815,13 +631,13 @@ fn choose_filter_into(
     if best_cost == 0 {
         return 0;
     }
-    // When `prev` is `None`, kind 2 equals kind 0 and kind 4 equals kind 1,
-    // so the lowest kind always wins ties among those pairs.
-    let kinds: &[u8] = if prev.is_some() {
-        &[1, 2, 3, 4]
-    } else {
-        &[1, 3]
-    };
+    if prev == Some(row) {
+        best_row.fill(0);
+        return 2;
+    }
+    // When `prev` is `None`, kind 2 equals kind 0,
+    // so the lowest kind always wins ties.
+    let kinds: &[u8] = if prev.is_some() { &[1, 2, 3] } else { &[1, 3] };
     for &kind in kinds {
         let sum = filter_row_and_cost(kind, row, prev, cand_row);
         if sum < best_cost {
@@ -856,35 +672,70 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend((!crc32_update(crc32_update(!0, kind), data)).to_be_bytes());
 }
 
+fn ensure_len(buf: &mut Vec<u8>, need: usize) {
+    if buf.len() < need {
+        buf.resize(need, 0);
+    } else {
+        buf.truncate(need);
+    }
+}
+
+/// A PNG of 8-bit RGB without interlacing and without ancillary chunks,
+/// reusing buffers and hash tables in `ws`.
+pub fn encode_png_with<'w>(canvas: &Canvas, ws: &'w mut PngWorkspace) -> &'w [u8] {
+    let stride = canvas.width * BPP;
+    let row_count = if stride == 0 {
+        0
+    } else {
+        canvas.pixels.len().div_ceil(stride).min(canvas.height)
+    };
+    let raw_len = (stride + 1) * row_count;
+    ensure_len(&mut ws.raw, raw_len);
+    ensure_len(&mut ws.best_row, stride);
+    ensure_len(&mut ws.cand_row, stride);
+
+    if row_count > 0 {
+        let mut prev: Option<&[u8]> = None;
+        for (out, row) in ws.raw[..raw_len]
+            .chunks_mut(stride + 1)
+            .zip(canvas.pixels.chunks(stride).take(canvas.height))
+        {
+            let kind = choose_filter_into(row, prev, &mut ws.best_row, &mut ws.cand_row);
+            out[0] = kind;
+            if kind == 0 {
+                out[1..].copy_from_slice(row);
+            } else if prev == Some(row) {
+                out[1..].fill(0);
+            } else {
+                out[1..].copy_from_slice(&ws.best_row);
+            }
+            prev = Some(row);
+        }
+    }
+
+    let raw = std::mem::take(&mut ws.raw);
+    zlib_into(&raw, match_length, ws);
+    ws.raw = raw;
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(canvas.width as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(canvas.height as u32).to_be_bytes());
+    ihdr[8..13].copy_from_slice(&[8, 2, 0, 0, 0]);
+
+    ws.png_out.clear();
+    ws.png_out.reserve(ws.deflate_out.len() + 64);
+    ws.png_out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut ws.png_out, b"IHDR", &ihdr);
+    chunk(&mut ws.png_out, b"IDAT", &ws.deflate_out);
+    chunk(&mut ws.png_out, b"IEND", &[]);
+    &ws.png_out
+}
+
 /// A PNG of 8-bit RGB without interlacing and without ancillary chunks.
 pub fn encode_png(canvas: &Canvas) -> Vec<u8> {
-    let stride = canvas.width * BPP;
-    let rows: Vec<&[u8]> = canvas
-        .pixels
-        .chunks(stride.max(1))
-        .take(canvas.height)
-        .collect();
-    // The filtered rows, each after its filter type, in one buffer.
-    let mut raw = vec![0u8; (stride + 1) * rows.len()];
-    let mut best_row = vec![0u8; stride];
-    let mut cand_row = vec![0u8; stride];
-    raw.chunks_mut(stride + 1)
-        .zip(rows.iter().enumerate())
-        .for_each(|(out, (y, row))| {
-            let prev = (y > 0).then(|| rows[y - 1]);
-            let kind = choose_filter_into(row, prev, &mut best_row, &mut cand_row);
-            out[0] = kind;
-            out[1..].copy_from_slice(if kind == 0 { row } else { &best_row });
-        });
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend((canvas.width as u32).to_be_bytes());
-    ihdr.extend((canvas.height as u32).to_be_bytes());
-    ihdr.extend([8, 2, 0, 0, 0]);
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib(&raw));
-    chunk(&mut out, b"IEND", &[]);
-    out
+    let mut ws = PngWorkspace::default();
+    encode_png_with(canvas, &mut ws);
+    ws.png_out
 }
 
 /// A binary PPM (P6) of the pixels.

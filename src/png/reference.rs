@@ -198,7 +198,7 @@ fn deflate_with(data: &[u8], match_len: impl Fn(&[u8], usize, usize, usize) -> u
         }
         if best_len >= MIN_MATCH {
             length_and_distance(&mut w, best_len, best_dist);
-            (i..i + best_len).for_each(|k| insert(&mut head, &mut prev, k));
+            insert(&mut head, &mut prev, i);
             i += best_len;
         } else {
             literal(&mut w, u32::from(data[i]));
@@ -272,14 +272,14 @@ pub fn choose_filter(row: &[u8], prev: Option<&[u8]>) -> (u8, Vec<u8>) {
         };
         row[x].wrapping_sub(predicted)
     };
-    // The sums of the five types in one pass, without making the rows
-    // (docs/adr/0011); only the chosen row is made.
-    let costs = (0..row.len()).fold([0u64; 5], |mut sums, x| {
-        (0..5u8)
+    // The sums of the four types (0..4) in one pass, without making the rows
+    // (docs/adr/0011, docs/adr/0125); only the chosen row is made.
+    let costs = (0..row.len()).fold([0u64; 4], |mut sums, x| {
+        (0..4u8)
             .for_each(|k| sums[usize::from(k)] += u64::from((filtered(k, x) as i8).unsigned_abs()));
         sums
     });
-    let kind = (0..5u8)
+    let kind = (0..4u8)
         .min_by_key(|&k| (costs[usize::from(k)], k))
         .unwrap_or(0);
     (kind, (0..row.len()).map(|x| filtered(kind, x)).collect())

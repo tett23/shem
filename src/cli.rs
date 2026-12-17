@@ -8,17 +8,17 @@ use std::num::NonZeroUsize;
 use crate::error::Error;
 use crate::parallel;
 use crate::pdf::{Document, PageBox};
-use crate::png::{encode_png, encode_ppm, write_ppm};
+use crate::png::{PngWorkspace, encode_png, encode_png_with, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
 mod cover_preview;
 mod rip;
 
-const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
+const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
        shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
-       shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
-       shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+       shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
+       shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
        shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR";
 
 const HELP: &str =
@@ -27,11 +27,14 @@ const HELP: &str =
 usage:
   shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>]
               [--box media|crop|bleed|trim|art] [--on-unsupported mark]
-              [--password <password>] <input.pdf> <output directory>
+              [--password <password>] [--profile [text|json]] [--profile-detail]
+              <input.pdf> <output directory>
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
-  shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
+  shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp]
+                     [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+           [--profile [text|json]] [--profile-detail]
   shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
   shem --version
   shem --help
@@ -61,6 +64,13 @@ options of render:
                      the user or owner password of an encrypted PDF (default:
                      the environment variable SHEM_PASSWORD, else none). Without
                      a password, the empty user password is tried
+  --profile [text|json]
+                     write phase timings, worker timings and allocation counts to
+                     standard error in text (default) or json format (default: the
+                     environment variable SHEM_PROFILE, else disabled)
+  --profile-detail   also measure per-fill Canvas::fill and JPEG scan timings
+                     when profiling is enabled (default: SHEM_PROFILE_DETAIL=1,
+                     else disabled)
 
 The size of an image comes from the selected page box, page rotation,
 and page unit, scaled by dpi / 72 and rounded up.
@@ -123,6 +133,8 @@ struct Render {
     pages: Option<Vec<(usize, usize)>>,
     /// The password of an encrypted PDF; empty for none (docs/adr/0063).
     password: String,
+    profile: Option<crate::profile::ProfileFormat>,
+    profile_detail: bool,
     input: String,
     output: String,
 }
@@ -152,6 +164,8 @@ fn parse_pages(s: &str) -> Option<Vec<(usize, usize)>> {
 fn parse_render(
     args: &[String],
     environment: Option<String>,
+    profile_env: Option<String>,
+    profile_detail_env: Option<String>,
 ) -> std::result::Result<Render, String> {
     let mut dpi = None;
     let mut format = None;
@@ -160,9 +174,22 @@ fn parse_render(
     let mut page_box = None;
     let mut mark_unsupported = false;
     let mut password = None;
+    let mut profile = None;
+    let mut profile_detail = false;
     let mut positional = Vec::new();
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
+        if let Some(parsed) = crate::profile::parse_profile_flag(arg, it.peek().map(|s| s.as_str()))
+        {
+            let (fmt, consumed) = parsed?;
+            if consumed {
+                it.next();
+            }
+            if profile.replace(fmt).is_some() {
+                return usage_error("--profile is given twice");
+            }
+            continue;
+        }
         let mut value = |name: &str| {
             it.next()
                 .cloned()
@@ -236,6 +263,11 @@ fn parse_render(
                     return usage_error("--password is given twice");
                 }
             }
+            "--profile-detail" => {
+                if std::mem::replace(&mut profile_detail, true) {
+                    return usage_error("--profile-detail is given twice");
+                }
+            }
             a if a.starts_with('-') && a.len() > 1 => {
                 return usage_error(&format!("unknown option {a}"));
             }
@@ -243,17 +275,27 @@ fn parse_render(
         }
     }
     match positional.as_slice() {
-        [input, output] => Ok(Render {
-            dpi: dpi.unwrap_or(150),
-            page_box: page_box.unwrap_or(PageBox::Media),
-            jobs: jobs.unwrap_or_else(parallel::available_jobs),
-            ppm: format.unwrap_or(false),
-            mark_unsupported,
-            pages,
-            password: password.or(environment).unwrap_or_default(),
-            input: input.clone(),
-            output: output.clone(),
-        }),
+        [input, output] => {
+            let profile = crate::profile::resolve_profile_option(profile, profile_env.as_deref())?;
+            let profile_detail = crate::profile::resolve_profile_detail_option(
+                profile.is_some(),
+                profile_detail,
+                profile_detail_env.as_deref(),
+            )?;
+            Ok(Render {
+                dpi: dpi.unwrap_or(150),
+                page_box: page_box.unwrap_or(PageBox::Media),
+                jobs: jobs.unwrap_or_else(parallel::available_jobs),
+                ppm: format.unwrap_or(false),
+                mark_unsupported,
+                pages,
+                password: password.or(environment).unwrap_or_default(),
+                profile,
+                profile_detail,
+                input: input.clone(),
+                output: output.clone(),
+            })
+        }
         _ => usage_error("render takes an input PDF and an output directory"),
     }
 }
@@ -280,8 +322,13 @@ fn write_file_with(
 }
 
 fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
-    let data = std::fs::read(&r.input).map_err(|e| Error::new(e.to_string()))?;
-    let doc = Document::parse_with_password(&data, &r.password)?;
+    let (data, doc) = {
+        let _parse = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+        let data = std::fs::read(&r.input).map_err(|e| Error::new(e.to_string()))?;
+        let doc = Document::parse_with_password(&data, &r.password)?;
+        (data, doc)
+    };
+    let _ = &data;
     // The warnings of reading the document go first, and those of the pages
     // after every page is done; the same warning is written once
     // (docs/adr/0062).
@@ -296,7 +343,10 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     // (docs/adr/0011), and the pages go to threads (docs/adr/0009, docs/adr/0012).
     // The pages are read first, so that the session can borrow them and keep
     // the operators of the check for the rendering (docs/adr/0015).
-    let pages = doc.pages_with_box(r.jobs, r.page_box)?;
+    let pages = {
+        let _parse = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+        doc.pages_with_box(r.jobs, r.page_box)?
+    };
     // The fonts that are neither embedded nor bundled are drawn with the
     // system fonts (docs/adr/0078).
     let session = Session::from_pages(&doc, &pages, r.dpi)
@@ -330,16 +380,30 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let digits = count.to_string().len().max(4);
     let extension = if r.ppm { "ppm" } else { "png" };
     session
-        .render_pages(&indices, r.jobs, |page, canvas| {
-            let n = page + 1;
-            let name = format!("page-{n:0digits$}.{extension}");
-            if r.ppm {
-                // The pixels go to the file as they are (docs/adr/0013).
-                write_file_with(&dir, &name, |f| write_ppm(canvas, f))
-            } else {
-                write_file(&dir, &name, &encode_png(canvas))
-            }
-        })
+        .render_pages_with(
+            &indices,
+            r.jobs,
+            PngWorkspace::default,
+            |png_ws, page, canvas| {
+                let n = page + 1;
+                let name = format!("page-{n:0digits$}.{extension}");
+                if r.ppm {
+                    // The pixels go to the file as they are (docs/adr/0013).
+                    let _write =
+                        crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
+                    write_file_with(&dir, &name, |f| write_ppm(canvas, f))
+                } else {
+                    let bytes = {
+                        let _encode =
+                            crate::profile::PhaseGuard::enter(crate::profile::Phase::EncodePng);
+                        encode_png_with(canvas, png_ws)
+                    };
+                    let _write =
+                        crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
+                    write_file(&dir, &name, bytes)
+                }
+            },
+        )
         .map_err(|e| match e {
             PageError::Render(e) => e,
             PageError::Consume(_, e) => io(e),
@@ -554,15 +618,31 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             let _ = write!(out, "{HELP}");
             0
         }
-        Some("render") => match parse_render(&args[1..], std::env::var("SHEM_PASSWORD").ok()) {
+        Some("render") => match parse_render(
+            &args[1..],
+            std::env::var("SHEM_PASSWORD").ok(),
+            std::env::var("SHEM_PROFILE").ok(),
+            std::env::var("SHEM_PROFILE_DETAIL").ok(),
+        ) {
             Err(message) => usage(err, &message),
-            Ok(r) => match render(&r, err) {
-                Ok(()) => 0,
-                Err(e) => {
-                    let _ = writeln!(err, "shem: {}: {e}", r.input);
-                    1
+            Ok(r) => {
+                let guard = r.profile.map(|_| {
+                    crate::profile::SessionGuard::start("render", r.jobs.get(), r.profile_detail)
+                });
+                let code = match render(&r, err) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        let _ = writeln!(err, "shem: {}: {e}", r.input);
+                        1
+                    }
+                };
+                if let (Some(fmt), Some(guard)) = (r.profile, guard)
+                    && let Some(report) = guard.finish(code)
+                {
+                    crate::profile::write_report(&report, fmt, err);
                 }
-            },
+                code
+            }
         },
         Some("text") => crate::text::run(&args[1..], out, err),
         Some("cover-preview") => cover_preview::run(&args[1..], out, err),

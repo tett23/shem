@@ -1,6 +1,6 @@
 # ADR 0019: Deflate の探索、密な格子の掃き出し、演算子の数を、バイト列を変えずに速くする
 
-Status: superseded [{"by":["docs/adr/0020-carried-crossings-for-every-i64.md"],"part":"交点の積の検査"}]
+Status: superseded [{"by":["docs/adr/0020-carried-crossings-for-every-i64.md"],"part":"交点の積の検査"},{"by":["docs/adr/0124-skip-deflate-match-hash-updates.md"],"part":"Deflate の連続処理最適化"}]
 
 ## 文脈
 

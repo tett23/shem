@@ -21,7 +21,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ## コマンド
 
 ```
-shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] <入力の PDF> <出力のディレクトリ>
+shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] [--profile [text|json]] [--profile-detail] <入力の PDF> <出力のディレクトリ>
 shem --version
 shem --help
 ```
@@ -35,6 +35,8 @@ shem --help
 - `--jobs`：同時に描くページの数の上限で、1 以上 1024 以下の整数。既定は使えるコアの数（`std::thread::available_parallelism`、取れなければ 1）。出力のバイト列と報告するエラーは `--jobs` によらない（[ADR 0009](adr/0009-render-pages-in-parallel.md)）。
 - `--on-unsupported mark`：対象機能に[静的コンテンツの代替表示](#静的コンテンツの代替表示)を使う（[ADR 0053](adr/0053-mark-unrenderable-static-content.md)）。
 - `--password`：暗号化した PDF の利用者か所有者のパスワード。省略すると、環境変数 `SHEM_PASSWORD` があればそれを使い、なければ空のパスワードとする。暗号化していない PDF では使わない（[ADR 0063](adr/0063-read-encrypted-pdf-with-passwords.md)）。
+- `--profile [text|json]`：処理段階ごとの経過時間、ワーカースレッド別稼働時間、階層 JPEG 復号内訳、および `GlobalAlloc` によるヒープ確保統計を標準エラーへ出力する（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)、[ADR 0133](adr/0133-reduce-builtin-profiler-overhead.md)）。値を省略した場合は `text` とし、未指定時は環境変数 `SHEM_PROFILE`（`text`、`json`、または空文字列で無効）を参照する。既定ではタイマー計測をフェーズ・ページ単位に留め、細粒度計測（`Canvas::fill` および階層 JPEG のフレーム・スキャン時間）は `0` とする。出力ファイルバイト列、標準出力、終了コードは変更しない。
+- `--profile-detail`：`--profile` または `SHEM_PROFILE` が有効なときに `Canvas::fill` および階層 JPEG フレーム・スキャン時間の細粒度計測を有効化し、JSON 出力の `detail` を `true` にする（[ADR 0133](adr/0133-reduce-builtin-profiler-overhead.md)）。未指定時は環境変数 `SHEM_PROFILE_DETAIL`（`1` / `true` で有効、`0` / `false` / 空で無効）を参照する。`--profile` が無効な状態で `--profile-detail` を単独指定した場合は使い方の誤りとする。
 - 環境変数 `SHEM_SYSTEM_FONT_DIRS`：[システムフォントによる代替](#システムフォントによる代替)で探すディレクトリ。`:` で区切る。空の文字列ならシステムフォントを使わない。無ければ既定の場所を探す（[ADR 0078](adr/0078-substitute-system-fonts.md)）。
 - オプションは `render` の後ろならどこに置いてもよい。同じオプションを二度書くのは使い方の誤りとする。
 - 出力のディレクトリがなければ親も含めて作る。ファイルの名前は `page-<番号>.<拡張子>` で、番号はページの数の桁数と 4 のうち大きいほうの桁数に 0 で詰める。同じ名前のファイルは置き換え、ほかのファイルには触れない。ファイルは `.page-0001.png.tmp` のような一時的な名前で書いてから名前を変える。
@@ -54,14 +56,14 @@ shem --help
 
 ### PNG と PPM
 
-- PNG は `IHDR`（8 ビット、RGB、インターレースなし）、一つの `IDAT`、`IEND` だけを書く。行のフィルタは、五つの型のうち、フィルタ後のバイトを符号つきとみなした絶対値の和が最も小さいもの（同じなら番号の小さいもの）を選ぶ。
-- `IDAT` は zlib の形式で、ヘッダーは `78 01`。Deflate は、32 KiB のウィンドウと 3 バイトのハッシュの鎖（たどるのは 4 まで、[ADR 0123](adr/0123-reduce-deflate-max-chain.md)）で最も長い一致（同じ長さなら近いもの）を選ぶ貪欲法と、固定のハフマンの符号の一つのブロックで書く。CRC-32 と Adler-32 は自前で計算する。
+- PNG は `IHDR`（8 ビット、RGB、インターレースなし）、一つの `IDAT`、`IEND` だけを書く。行のフィルタは、四つの型（None、Sub、Up、Average の種別 0〜3、[ADR 0125](adr/0125-limit-png-filter-candidates.md)）のうち、フィルタ後のバイトを符号つきとみなした絶対値の和が最も小さいもの（同じなら番号の小さいもの）を選ぶ。
+- `IDAT` は zlib の形式で、ヘッダーは `78 01`。Deflate は、32 KiB のウィンドウと 3 バイトのハッシュの鎖（たどるのは 4 まで、[ADR 0123](adr/0123-reduce-deflate-max-chain.md)）で最も長い一致（同じ長さなら近いもの）を選ぶ貪欲法（一致成立時は開始位置のみを連鎖へ登録、[ADR 0124](adr/0124-skip-deflate-match-hash-updates.md)）と、固定のハフマンの符号の一つのブロックで書く。CRC-32 と Adler-32 は自前で計算する。
 - PNG のバイト列は、同じ版の shem で同じ画素なら同じになる。版が違えば、画素が同じでも変わることがある。
 - PPM は `P6\n<幅> <高さ>\n255\n` の後に画素を並べたもので、バイト列は画素だけで決まる。
 
 ## 表紙とブックカバーのプレビュー
 
-`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
+`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
 `--box` の既定は `trim`、`--dpi` の既定は 150 とする。
 
 加工指示は明示して渡す。
@@ -206,7 +208,7 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 
 ### 製版コマンド
 
-`shem rip INPUT.pdf --plates FILE --job FILE --output DIR` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
+`shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
 製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 
@@ -495,13 +497,13 @@ PNG は最後に描いた確定世代から作る。別の世代が指定され�
 
 ### ブラウザの製本プレビュー
 
-[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。
+[製本用 PDF アダプター](../wasm/book-pdf.ts) の `openBookPreviewPdf(wasm, pdf, dpi, proof?, options?)` は本文または展開表紙の PDF を製本プレビュー専用のハンドルで開く（[ADR 0111](adr/0111-preview-book-spine-and-gutter.md)）。`options.profile` を `true` にすると、`profile()` からページ描画ごとの `shemRenderMs`、`rgbaTransferMs`、`webgl2PrepareMs` を取得できる（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。
 `shem_open_book` で開いたハンドルの通常描画とソフトプルーフは、ネイティブの `trim` と同じ矩形を使う（[ADR 0039](adr/0039-render-page-boxes-and-resolve-form-resources.md)）。
 `shem_book_page_geometry(doc, page)` は0始まりのページ番号で座標情報を準備し、成功時に1を返す。
 `shem_book_geometry_ptr(doc)` と `shem_book_geometry_len(doc)` はその JSON を指す。
 座標情報は [ADR 0088](adr/0088-page-coordinate-map.md) の実描画行列と採用したボックス名を含む。Wasm 上では矩形と `UserUnit` の値も行列と同じ Q32.32 の十進整数文字列とする。
 
-[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。
+[製本ビュー](../wasm/book-view.ts) の `mountBookPreview(host, settings)` は、閉じた本、開いた本、展開表紙、平面の見開きを表示する。`settings.profile` を `true` にすると、`profile()` から `draw` ごとの `domDrawMs` を取得できる（[ADR 0131](adr/0131-builtin-phase-and-alloc-profiler.md)）。
 本文の葉数はページ数を2で割って切り上げ、本文の厚みは紙1枚の厚みと葉数の積とする。
 奇数ページの最後にはプレビュー用の白面を表示する。
 指定された背幅は表紙に適用し、本文の厚みは別に表示する。
@@ -1390,8 +1392,8 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 
 さらに、PNG の書き出し、描画、Flate の展開を速くした（[ADR 0015](adr/0015-faster-png-render-and-decoding.md)）。これも出力のバイト列とエラーを変えない。
 
-- PNG の行のフィルタは、5 種類を番号の順に試し、費用が 0 の種類が出たら打ち切る。どの種類も、最初の画素とそれ以降を別々のループで計算する。
-- Deflate は、固定の Huffman の符号と、長さと距離の符号を表から引く。候補の、今の最長の一致の長さの位置のバイトが違えば、その候補の長さは数えない。同じバイトの連続の中の候補は、連続の長さから一致の長さが決まるので、まとめて式で処理する。どちらも、候補を試した回数（4 まで、[ADR 0123](adr/0123-reduce-deflate-max-chain.md)）には数える。一致の後に連鎖に足す位置も、同じバイトの連続はまとめて足す。
+- PNG の行のフィルタは、種別 0〜3 の 4 種類を番号の順に試し（[ADR 0125](adr/0125-limit-png-filter-candidates.md)）、費用が 0 の種類が出たら打ち切る（直前行と一致し費用が正の行は種別 2 を即決する、[ADR 0126](adr/0126-png-filter-fast-path-on-equal-row.md)）。どの種類も、最初の画素とそれ以降を別々のループで計算する。
+- Deflate は、固定の Huffman の符号と、長さと距離の符号を表から引く。候補の、今の最長の一致の長さの位置のバイトが違えば、その候補の長さは数えない（候補を試した回数は 4 まで、[ADR 0123](adr/0123-reduce-deflate-max-chain.md)）。一致の後には、一致開始位置のみを連鎖へ登録する（[ADR 0124](adr/0124-skip-deflate-match-hash-updates.md)）。
 - Adler-32 は 16 本の列で、CRC-32 は 8 バイトずつの表で計算する。
 - 十進の数は、小数部が 9 桁以下なら u64 で割って丸める。整数で割る `Fixed::checked_div` は i64 で割る。どちらも値は同じである。
 - 字句は、バイトの種類を表で引き、語の終わりと数の形を 1 回の走査で調べる。整数は文字列に直さずに読む。
@@ -1401,7 +1403,7 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 
 さらに、Deflate の探索、密な格子の掃き出し、演算子の数を速くした（[ADR 0019](adr/0019-faster-deflate-sweep-and-operands.md)）。これも出力のバイト列とエラーを変えない。
 
-- Deflate は、探索で数えた今の位置の同じバイトの連続とハッシュを、探索の後の位置の追加に使う。連続と一致の長さの 8 バイトに満たない残りは、等しいとわかっているバイトに重ねた 8 バイトの語一つで比べる。
+- Deflate は、探索前に計算した現在位置のハッシュを探索後の位置の登録に使い回し、一致の長さの 8 バイトに満たない残りは、等しいとわかっているバイトに重ねた 8 バイトの語一つで比べる（[ADR 0124](adr/0124-skip-deflate-match-hash-updates.md)）。
 - PNG の行のフィルタの費用は、2^24 バイト以下の行では u32 で足す。Adler-32 の 16 本の列は、256 個の塊ごとに u16 で足してから畳む。
 - 線分と行や列との交点は、最初の交点だけを割り、次からは商と余りを持ち越す。値と丸めは、交点ごとに i128 で割るものと同じである。座標の差が小さい線分（|db| ≤ 2^54、d ≤ 2^61）は i64 で、ほかは i128 で持ち越すので、i64 のどの座標でも正しい（[ADR 0020](adr/0020-carried-crossings-for-every-i64.md)）。
 - 密な格子は、行ごとに、最初と最後に足された場所の間だけを掃く。その右の画素は、行の覆いの累積から一つの範囲として出す。掃いた場所は塗りの後で 0 に戻すので、格子は塗りの間で 0 である。黒の塗りは、色の項を省いた同じ式で重ねる。

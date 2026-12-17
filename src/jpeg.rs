@@ -1193,6 +1193,7 @@ fn parse(data: &[u8]) -> Result<Parsed> {
     let mut tables = Tables::default();
     let mut conditioning = arith::Conditioning::default();
     let mut frame: Option<Frame> = None;
+    let mut frame_marker: Option<u8> = None;
     let mut hierarchy: Option<hierarchy::Hierarchy> = None;
     let mut adobe = None;
     let mut restart_interval = 0usize;
@@ -1212,8 +1213,12 @@ fn parse(data: &[u8]) -> Result<Parsed> {
             0xD9 => break,
             0xD8 => return Err(corrupt("SOI marker twice")),
             0xD0..=0xD7 => return Err(corrupt("RST marker outside a scan")),
-            0xC5 if hierarchy.is_none() => return Err(unsupported("SOF5")),
+            0xC5 if hierarchy.is_none() => {
+                crate::profile::record_jpeg_unsupported_marker(marker);
+                return Err(unsupported("SOF5"));
+            }
             0xC6..=0xC7 | 0xCD..=0xCF => {
+                crate::profile::record_jpeg_unsupported_marker(marker);
                 return Err(unsupported(format!("SOF{}", marker - 0xC0)));
             }
             0x01..=0xBF => return Err(corrupt(format!("marker FF{marker:02X}"))),
@@ -1235,22 +1240,33 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 if hierarchy.is_none() && frame.is_some() {
                     return Err(corrupt("a second frame"));
                 }
+                if let Some(hierarchy) = &mut hierarchy
+                    && let Some(previous) = frame.take()
+                {
+                    let _reconstruct = crate::profile::JpegSubGuard::enter(
+                        crate::profile::JpegSubPhase::Reconstruct,
+                    );
+                    hierarchy.complete(previous)?;
+                }
+                let _frame_guard = hierarchy
+                    .is_some()
+                    .then(|| crate::profile::JpegFrameGuard::enter(marker));
                 let mut next = parse_frame(marker, body)?;
                 if let Some(hierarchy) = &mut hierarchy {
-                    if let Some(previous) = frame.take() {
-                        hierarchy.complete(previous)?;
-                    }
                     hierarchy.check_frame(&next, next.height)?;
                 }
                 if next.height != 0 {
                     next.allocate(next.height)?;
                 }
                 frame = Some(next);
+                frame_marker = Some(marker);
             }
             0xDE => {
                 if frame.is_some() || hierarchy.is_some() {
                     return Err(corrupt("DHP must precede the first frame"));
                 }
+                crate::profile::record_jpeg_hierarchy_image();
+                let _dhp = crate::profile::JpegSubGuard::enter(crate::profile::JpegSubPhase::Dhp);
                 hierarchy = Some(hierarchy::Hierarchy::new(body)?);
             }
             0xDF => {
@@ -1260,7 +1276,13 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                 let previous = frame
                     .take()
                     .ok_or_else(|| corrupt("EXP without a preceding frame"))?;
-                hierarchy.complete(previous)?;
+                {
+                    let _reconstruct = crate::profile::JpegSubGuard::enter(
+                        crate::profile::JpegSubPhase::Reconstruct,
+                    );
+                    hierarchy.complete(previous)?;
+                }
+                let _exp = crate::profile::JpegSubGuard::enter(crate::profile::JpegSubPhase::Exp);
                 hierarchy.expand_next(body)?;
             }
             0xC4 => parse_dht(body, &mut tables)?,
@@ -1288,6 +1310,9 @@ fn parse(data: &[u8]) -> Result<Parsed> {
                     frame.allocate(height)?;
                     frame.dnl = true;
                 }
+                let _scan_guard = hierarchy
+                    .is_some()
+                    .then(|| crate::profile::JpegScanGuard::enter(frame_marker.unwrap_or(0xC0)));
                 let scan = parse_sos(body, frame, &tables, hierarchy.is_some())?;
                 let ri = restart_interval;
                 pos = match (frame.lossless, frame.coding) {
@@ -1318,6 +1343,8 @@ fn parse(data: &[u8]) -> Result<Parsed> {
         }
     }
     if let Some(mut hierarchy) = hierarchy {
+        let _reconstruct =
+            crate::profile::JpegSubGuard::enter(crate::profile::JpegSubPhase::Reconstruct);
         if let Some(frame) = frame {
             hierarchy.complete(frame)?;
         }
@@ -1450,23 +1477,58 @@ pub(super) fn assemble_image(
             .zip(rows.iter_mut())
             .for_each(|(((p, _), &m), row)| upsample_row(p, m, y, w, row));
         let out = &mut samples[y * w * count..(y + 1) * w * count];
-        (0..w).for_each(|x| {
-            let pixel = &mut out[x * count..(x + 1) * count];
-            match transform {
-                Transform::None => {
-                    (0..count).for_each(|k| pixel[k] = to_eight_bits(rows[k][x], precision));
+        match (transform, precision) {
+            (Transform::None, 8) => {
+                for x in 0..w {
+                    let pixel = &mut out[x * count..(x + 1) * count];
+                    for k in 0..count {
+                        pixel[k] = rows[k][x] as u8;
+                    }
                 }
-                Transform::YCbCr => {
+            }
+            (Transform::None, _) => {
+                for x in 0..w {
+                    let pixel = &mut out[x * count..(x + 1) * count];
+                    for k in 0..count {
+                        pixel[k] = to_eight_bits(rows[k][x], precision);
+                    }
+                }
+            }
+            (Transform::YCbCr, 8) => {
+                for x in 0..w {
+                    let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], 8);
+                    let pixel = &mut out[x * 3..(x + 1) * 3];
+                    pixel[0] = rgb[0] as u8;
+                    pixel[1] = rgb[1] as u8;
+                    pixel[2] = rgb[2] as u8;
+                }
+            }
+            (Transform::YCbCr, _) => {
+                for x in 0..w {
                     let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], precision);
+                    let pixel = &mut out[x * 3..(x + 1) * 3];
                     (0..3).for_each(|k| pixel[k] = to_eight_bits(rgb[k], precision));
                 }
-                Transform::Ycck => {
+            }
+            (Transform::Ycck, 8) => {
+                for x in 0..w {
+                    let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], 8);
+                    let pixel = &mut out[x * 4..(x + 1) * 4];
+                    pixel[0] = (max - rgb[0]) as u8;
+                    pixel[1] = (max - rgb[1]) as u8;
+                    pixel[2] = (max - rgb[2]) as u8;
+                    pixel[3] = rows[3][x] as u8;
+                }
+            }
+            (Transform::Ycck, _) => {
+                for x in 0..w {
                     let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], precision);
+                    let pixel = &mut out[x * 4..(x + 1) * 4];
                     (0..3).for_each(|k| pixel[k] = to_eight_bits(max - rgb[k], precision));
                     pixel[3] = to_eight_bits(rows[3][x], precision);
                 }
             }
-        });
+        }
     });
     Image {
         width,

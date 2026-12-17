@@ -1,11 +1,13 @@
 use std::process::Command;
 
-const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR
+const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
 
   INPUT.pdf      分版する PDF
   --plates FILE  PDF と対応する版の定義
   --job FILE     出力領域、解像度と版ごとの出力条件を持つ JSON
   --output DIR   ページ別の TIFF を書き出すディレクトリ
+  --profile [text|json]  フェーズ別時間と確保統計を標準エラーに出力する（既定 SHEM_PROFILE、省略時は text）
+  --profile-detail       --profile 有効時に Canvas::fill 等も細粒度計測する（既定 SHEM_PROFILE_DETAIL）
   -h, --help  このヘルプを表示する
 
 shem rip verifies the supported PDF/X-4 input rules before publishing TIFFs.

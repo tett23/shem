@@ -30,6 +30,7 @@ pub mod parallel;
 pub mod pdf;
 pub mod picture;
 pub mod png;
+pub mod profile;
 pub mod raster;
 pub mod render;
 pub mod rip;

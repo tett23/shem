@@ -2,8 +2,8 @@
 
 use super::{
     IMAGE, Mapping, Mask, MaskEntry, Samples, bits_per_component, check_keys, corners,
-    decode_pairs, dimensions, image_mask, jpx, key_mask, opacity_at_centers, packed, sample_mask,
-    samples, soft_mask,
+    decode_pairs, dimensions, image_mask, jpx, key_mask_samples, opacity_at_centers, packed,
+    sample_mask, samples, soft_mask,
 };
 use crate::color::{ColorSpace, Device, ProofProfile};
 use crate::error::{Error, Result};
@@ -72,7 +72,9 @@ impl ContoneImage {
             Some((mask, None)) => Some(mask),
             None => match image_mask(doc, dict, n)? {
                 Some(MaskEntry::Stencil(mask)) => Some(mask),
-                Some(MaskEntry::Key(ranges)) => Some(key_mask(&ranges, width, height, n, raw)),
+                Some(MaskEntry::Key(ranges)) => Some(key_mask_samples(
+                    &ranges, width, height, n, &samples, row_bytes,
+                )),
                 None => None,
             },
         };
@@ -131,9 +133,12 @@ impl ContoneImage {
         )
     }
 
-    pub(crate) fn sample(&self, mapping: &Mapping, x: usize, y: usize) -> ([u16; 4], u8) {
-        let u = mapping.u.at(x, y).units();
-        let v = mapping.v.at(x, y).units();
+    pub(crate) fn sample_uv(
+        &self,
+        u: i128,
+        v: i128,
+        mask_uv: Option<(i128, i128)>,
+    ) -> ([u16; 4], u8) {
         let (i0, i1, j0, j1, fx, fy) = corners(u, v, self.width, self.height);
         let indices = [
             j0 * self.width + i0,
@@ -167,11 +172,56 @@ impl ContoneImage {
                 .sum();
             div_round(i128::from(sum), i128::from(total)) as u16
         });
-        let opacity = match (&self.mask, &mapping.mask) {
-            (Some(mask), Some((u, v))) => sample_mask(mask, u.at(x, y).units(), v.at(x, y).units()),
+        let opacity = match (&self.mask, mask_uv) {
+            (Some(mask), Some((mu, mv))) => sample_mask(mask, mu, mv),
             _ => 255,
         };
         (color, opacity)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn sample(&self, mapping: &Mapping, x: usize, y: usize) -> ([u16; 4], u8) {
+        self.sample_uv(
+            mapping.u.at(x, y).units(),
+            mapping.v.at(x, y).units(),
+            mapping
+                .mask
+                .map(|(u, v)| (u.at(x, y).units(), v.at(x, y).units())),
+        )
+    }
+
+    pub(crate) fn visit_span(
+        &self,
+        mapping: &Mapping,
+        y: usize,
+        x_start: usize,
+        alphas: &[u8],
+        clips: Option<&[u8]>,
+        mut f: impl FnMut(usize, u8, u8, [u16; 4], u8),
+    ) {
+        let mut u = mapping.u.at(x_start, y);
+        let mut v = mapping.v.at(x_start, y);
+        let mut m = mapping
+            .mask
+            .map(|(mu, mv)| (mu.at(x_start, y), mv.at(x_start, y)));
+        for (i, &a) in alphas.iter().enumerate() {
+            let x = x_start + i;
+            let c = clips.map_or(255, |c| c[i]);
+            if a > 0 && c > 0 {
+                let (ink, mask) = self.sample_uv(
+                    u.units(),
+                    v.units(),
+                    m.map(|(mu, mv)| (mu.units(), mv.units())),
+                );
+                f(x, a, c, ink, mask);
+            }
+            u = mapping.u.next(u, x + 1, y);
+            v = mapping.v.next(v, x + 1, y);
+            if let (Some((mu, mv)), Some((au, av))) = (&mut m, mapping.mask) {
+                *mu = au.next(*mu, x + 1, y);
+                *mv = av.next(*mv, x + 1, y);
+            }
+        }
     }
 }
 

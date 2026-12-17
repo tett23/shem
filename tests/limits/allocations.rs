@@ -279,3 +279,47 @@ fn the_allocations_do_not_grow_with_the_pixels_of_an_image() {
         "400 × 400: {large} allocations, rotated: {rotated}"
     );
 }
+
+#[test]
+fn adr0132_i2_steady_state_png_encode_has_zero_alloc_and_realloc() {
+    let _serial = one_at_a_time();
+    let lcg = |n: usize, seed: u32| -> Vec<u8> {
+        std::iter::successors(Some(seed), |x| {
+            Some(x.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff)
+        })
+        .skip(1)
+        .take(n)
+        .map(|x| (x >> 16) as u8)
+        .collect()
+    };
+    let warmup = shem::raster::Canvas {
+        width: 128,
+        height: 128,
+        pixels: lcg(128 * 128 * 3, 1),
+    };
+    let same_size = shem::raster::Canvas {
+        width: 128,
+        height: 128,
+        pixels: vec![0x5a; 128 * 128 * 3],
+    };
+    let smaller = shem::raster::Canvas {
+        width: 64,
+        height: 64,
+        pixels: lcg(64 * 64 * 3, 2),
+    };
+
+    let mut ws = shem::png::PngWorkspace::default();
+    let _ = shem::png::encode_png_with(&warmup, &mut ws);
+
+    let before = count();
+    for i in 0..10 {
+        let canvas = if i % 2 == 0 { &same_size } else { &smaller };
+        let _ = shem::png::encode_png_with(canvas, &mut ws);
+    }
+    let after = count();
+    assert_eq!(
+        after - before,
+        0,
+        "steady-state encode_png_with must perform 0 alloc/realloc calls"
+    );
+}
