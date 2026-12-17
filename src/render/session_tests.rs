@@ -214,3 +214,108 @@ fn a_session_of_borrowed_pages_renders_as_a_session_of_its_own() {
             );
         });
 }
+
+#[test]
+fn adr0121_i1_check_and_render_unchanged() {
+    // 1. Normal multi-page PDFs: check_pages succeeds and render_pages matches render_page
+    //    for both Pages::Owned and Pages::Borrowed across thread counts.
+    for name in ["sample", "figures", "kanikosen"] {
+        let data = fixture(name);
+        let doc = Document::parse(&data).unwrap();
+        let pages = doc.pages().unwrap();
+        let n = pages.len().min(12);
+        let selected: Vec<usize> = (0..n).collect();
+        for j in [1, 4] {
+            let own = Session::with_jobs(&doc, 36, jobs(j)).unwrap();
+            let borrowed = Session::from_pages(&doc, &pages, 36);
+            own.check_pages(&selected, jobs(j)).unwrap();
+            borrowed.check_pages(&selected, jobs(j)).unwrap();
+
+            let own_canvases: Mutex<Vec<(usize, Canvas)>> = Mutex::new(Vec::new());
+            own.render_pages(&selected, jobs(j), |p, c| {
+                own_canvases.lock().unwrap().push((p, c.clone()));
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+            let borrowed_canvases: Mutex<Vec<(usize, Canvas)>> = Mutex::new(Vec::new());
+            borrowed
+                .render_pages(&selected, jobs(j), |p, c| {
+                    borrowed_canvases.lock().unwrap().push((p, c.clone()));
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+
+            let mut own_canvases = own_canvases.into_inner().unwrap();
+            let mut borrowed_canvases = borrowed_canvases.into_inner().unwrap();
+            own_canvases.sort_by_key(|(p, _)| *p);
+            borrowed_canvases.sort_by_key(|(p, _)| *p);
+            assert_eq!(own_canvases, borrowed_canvases, "{name} jobs={j}");
+            for (p, canvas) in &own_canvases {
+                assert_eq!(
+                    canvas,
+                    &render_page(&doc, &pages[*p], 36).unwrap(),
+                    "{name} page {p} jobs={j}"
+                );
+            }
+        }
+    }
+
+    // 2. PDF with warnings (font substitution): warning order is preserved.
+    let warn_c1 = "BT /F1 10 Tf (a) Tj ET";
+    let warn_c2 = "BT /F2 10 Tf (b) Tj ET";
+    let warn_s1 = format!(
+        "<< /Length {} >>\nstream\n{warn_c1}\nendstream",
+        warn_c1.len()
+    );
+    let warn_s2 = format!(
+        "<< /Length {} >>\nstream\n{warn_c2}\nendstream",
+        warn_c2.len()
+    );
+    let warn_pdf = crate::pdf::tests::build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
+            &warn_s1,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F2 8 0 R >> >> /Contents 6 0 R >>",
+            &warn_s2,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+        ],
+        "",
+    );
+    let warn_doc = Document::parse(&warn_pdf).unwrap();
+    let warn_pages = warn_doc.pages().unwrap();
+    let own_warn = Session::new(&warn_doc, 72).unwrap();
+    let borrowed_warn = Session::from_pages(&warn_doc, &warn_pages, 72);
+    assert_eq!(own_warn.pages().len(), warn_pages.len());
+    assert_eq!(borrowed_warn.pages().len(), warn_pages.len());
+    own_warn.check_pages(&[0, 1], jobs(2)).unwrap();
+    borrowed_warn.check_pages(&[0, 1], jobs(2)).unwrap();
+    let w_own = own_warn.page_warnings(&[0, 1], &[]);
+    let w_borrowed = borrowed_warn.page_warnings(&[0, 1], &[]);
+    assert_eq!(w_own, w_borrowed);
+    assert_eq!(w_own.len(), 2);
+    assert!(w_own[0].contains("Helvetica"));
+    assert!(w_own[1].contains("Times-Roman"));
+
+    // 3. Multi-page invalid PDF: first bad page error is deterministic.
+    let bad_pdf = pdf(&[
+        "0 0 1 rg 0 0 5 5 re f",
+        "q /GS d0 Q",
+        "0 0 1 rg 0 0 5 5 re f",
+        "q /RI d0 Q",
+    ]);
+    let bad_doc = Document::parse(&bad_pdf).unwrap();
+    let bad_pages = bad_doc.pages().unwrap();
+    for j in [1, 4] {
+        let own_bad = Session::with_jobs(&bad_doc, 72, jobs(j)).unwrap();
+        let borrowed_bad = Session::from_pages(&bad_doc, &bad_pages, 72);
+        let e1 = own_bad.check_pages(&[0, 1, 2, 3], jobs(j)).unwrap_err();
+        let e2 = borrowed_bad
+            .check_pages(&[0, 1, 2, 3], jobs(j))
+            .unwrap_err();
+        assert_eq!(e1.to_string(), "page 2: offset 6: unsupported operator d0");
+        assert_eq!(e2.to_string(), e1.to_string());
+    }
+}
