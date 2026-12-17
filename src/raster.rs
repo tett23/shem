@@ -820,6 +820,15 @@ fn render_row_piece(
     let (xlo, xhi) = (ax.min(bx), ax.max(bx));
     if xlo >= 0 && xhi < wu {
         // Within the columns of the canvas, as most pieces are.
+        const _: () = assert!(ONE64 == 256);
+        if (ax >> 8) == (bx >> 8) {
+            let col = ax >> 8;
+            let (fx0, fx1) = (ax - (col << 8), bx - (col << 8));
+            let height = by - ay;
+            count_add();
+            add(row, col as i32, height, (fx0 + fx1) * height);
+            return;
+        }
         let mut last = (ax, ay);
         if ax != bx {
             for (x, y) in interpolations(ax, bx, ay, by, crossings(ax, bx)) {

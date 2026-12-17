@@ -1171,6 +1171,23 @@ impl State {
     }
 }
 
+/// Reusable scratch buffers for [`parse_into_with_scratch`] (docs/adr/0121).
+#[derive(Default)]
+pub(crate) struct ParseScratch {
+    operands: Vec<Operand<'static>>,
+    scopes: Vec<ScopeRun>,
+}
+
+fn recycle_operands<'b>(mut operands: Vec<Operand<'_>>) -> Vec<Operand<'b>> {
+    operands.clear();
+    operands.into_iter().map(|_| unreachable!()).collect()
+}
+
+/// Estimates the initial operator capacity for a content stream of `len` bytes.
+pub(crate) fn estimated_ops(len: usize) -> usize {
+    if len == 0 { 0 } else { (len / 12).max(8) }
+}
+
 /// Reads and checks the operators of a content stream.
 pub fn parse(content: &[u8]) -> Result<Vec<Op<'_>>> {
     let mut ops = Vec::new();
@@ -1180,7 +1197,16 @@ pub fn parse(content: &[u8]) -> Result<Vec<Op<'_>>> {
 
 /// [`parse`] into `ops`, which is cleared first.
 pub fn parse_into<'a>(content: &'a [u8], ops: &mut Vec<Op<'a>>) -> Result<()> {
-    parse_with(content, ops, None, None, &inline_components, None)
+    let mut scratch = ParseScratch::default();
+    parse_with(
+        content,
+        ops,
+        None,
+        None,
+        &inline_components,
+        None,
+        &mut scratch,
+    )
 }
 
 /// Reads content with the grammar for the document's effective PDF version
@@ -1191,7 +1217,19 @@ pub(crate) fn parse_into_with_spaces<'a>(
     version: (u16, u16),
     spaces: Spaces,
 ) -> Result<()> {
-    parse_with(content, ops, Some(version), None, spaces, None)
+    let mut scratch = ParseScratch::default();
+    parse_into_with_scratch(content, ops, version, spaces, &mut scratch)
+}
+
+/// [`parse_into_with_spaces`] reusing `scratch` across calls (docs/adr/0121).
+pub(crate) fn parse_into_with_scratch<'a>(
+    content: &'a [u8],
+    ops: &mut Vec<Op<'a>>,
+    version: (u16, u16),
+    spaces: Spaces,
+    scratch: &mut ParseScratch,
+) -> Result<()> {
+    parse_with(content, ops, Some(version), None, spaces, None, scratch)
 }
 
 /// Reads the same operators as the drawing parser and keeps the property
@@ -1203,6 +1241,7 @@ pub(crate) fn parse_text_into<'a>(
     spaces: Spaces,
 ) -> Result<std::collections::BTreeMap<usize, Object>> {
     let mut properties = std::collections::BTreeMap::new();
+    let mut scratch = ParseScratch::default();
     parse_with(
         content,
         ops,
@@ -1210,6 +1249,7 @@ pub(crate) fn parse_text_into<'a>(
         None,
         spaces,
         Some(&mut properties),
+        &mut scratch,
     )?;
     Ok(properties)
 }
@@ -1232,6 +1272,7 @@ pub(crate) fn parse_glyph_procedure<'a>(
 ) -> Result<(GlyphKind, Vec<Op<'a>>)> {
     let mut ops = Vec::new();
     let mut kind = None;
+    let mut scratch = ParseScratch::default();
     parse_with(
         content,
         &mut ops,
@@ -1239,6 +1280,7 @@ pub(crate) fn parse_glyph_procedure<'a>(
         Some(&mut kind),
         spaces,
         None,
+        &mut scratch,
     )?;
     let kind = kind.ok_or_else(|| Error::new(GLYPH_WITHOUT_D0_OR_D1).at_offset(content.len()))?;
     Ok((kind, ops))
@@ -1266,95 +1308,115 @@ fn parse_with<'a>(
     mut glyph: Option<&mut Option<GlyphKind>>,
     spaces: Spaces,
     mut properties: Option<&mut std::collections::BTreeMap<usize, Object>>,
+    scratch: &mut ParseScratch,
 ) -> Result<()> {
     ops.clear();
+    let est = estimated_ops(content.len());
+    if ops.capacity() < est {
+        ops.reserve(est);
+    }
     let mut lx = Lexer::new(content, 0);
-    let mut operands: Vec<Operand> = Vec::new();
+    let mut operands: Vec<Operand<'a>> = recycle_operands(std::mem::take(&mut scratch.operands));
+    let mut scopes = std::mem::take(&mut scratch.scopes);
+    scopes.clear();
     let mut state = State {
         legacy_marked_crossing: matches!(version, Some((1, 6 | 7))),
         text_stack_allowed: version.is_some_and(|version| version >= (2, 0)),
         glyph: glyph.is_some(),
+        scopes,
         ..State::default()
     };
-    while let Some((at, token)) = lx.next_token()? {
-        match token {
-            Token::Keyword(k) if !matches!(k, b"true" | b"false" | b"null") => {
-                if let Some(kind @ None) = glyph.as_deref_mut() {
-                    *kind =
-                        Some(glyph_kind(k, &operands).map_err(|m| Error::new(m).at_offset(at))?);
-                    operands.clear();
-                    continue;
-                }
-                if k == b"BI" {
-                    if !operands.is_empty() {
-                        return Err(Error::new("wrong operands of BI").at_offset(at));
+    let result = (|| -> Result<()> {
+        while let Some((at, token)) = lx.next_token()? {
+            match token {
+                Token::Keyword(k) if !matches!(k, b"true" | b"false" | b"null") => {
+                    if let Some(kind @ None) = glyph.as_deref_mut() {
+                        *kind = Some(
+                            glyph_kind(k, &operands).map_err(|m| Error::new(m).at_offset(at))?,
+                        );
+                        operands.clear();
+                        continue;
                     }
-                    let op = Operator::InlineImage(Box::new(inline_image(&mut lx, at, spaces)?));
+                    if k == b"BI" {
+                        if !operands.is_empty() {
+                            return Err(Error::new("wrong operands of BI").at_offset(at));
+                        }
+                        let op =
+                            Operator::InlineImage(Box::new(inline_image(&mut lx, at, spaces)?));
+                        state
+                            .check(k, &op, Place::Page)
+                            .map_err(|m| Error::new(m).at_offset(at))?;
+                        ops.push(Op {
+                            offset: at,
+                            operator: op,
+                        });
+                        continue;
+                    }
+                    let (op, place) = match operator(k, &mut operands) {
+                        Err(()) => {
+                            if state.compat > 0
+                                && !known_operator(k)
+                                && !reserved_or_malformed_keyword(k)
+                            {
+                                operands.clear();
+                                continue;
+                            }
+                            return Err(Error::new(format!(
+                                "unsupported operator {}",
+                                keyword_name(k)
+                            ))
+                            .at_offset(at));
+                        }
+                        Ok(None) => {
+                            return Err(Error::new(format!(
+                                "wrong operands of {}",
+                                keyword_name(k)
+                            ))
+                            .at_offset(at));
+                        }
+                        Ok(Some(p)) => p,
+                    };
                     state
-                        .check(k, &op, Place::Page)
+                        .check(k, &op, place)
                         .map_err(|m| Error::new(m).at_offset(at))?;
+                    if k == b"BDC"
+                        && let Some(properties) = properties.as_deref_mut()
+                    {
+                        let property = match &mut operands[1] {
+                            Operand::Name(name) => Object::Name(name.to_vec()),
+                            Operand::Object(Object::Dict(dict)) => {
+                                Object::Dict(std::mem::take(dict))
+                            }
+                            _ => unreachable!("the parser checked BDC"),
+                        };
+                        properties.insert(at, property);
+                    }
                     ops.push(Op {
                         offset: at,
                         operator: op,
                     });
-                    continue;
+                    operands.clear();
                 }
-                let (op, place) = match operator(k, &mut operands) {
-                    Err(()) => {
-                        if state.compat > 0
-                            && !known_operator(k)
-                            && !reserved_or_malformed_keyword(k)
-                        {
-                            operands.clear();
-                            continue;
-                        }
-                        return Err(Error::new(format!(
-                            "unsupported operator {}",
-                            keyword_name(k)
-                        ))
-                        .at_offset(at));
-                    }
-                    Ok(None) => {
-                        return Err(Error::new(format!("wrong operands of {}", keyword_name(k)))
-                            .at_offset(at));
-                    }
-                    Ok(Some(p)) => p,
-                };
-                state
-                    .check(k, &op, place)
-                    .map_err(|m| Error::new(m).at_offset(at))?;
-                if k == b"BDC"
-                    && let Some(properties) = properties.as_deref_mut()
-                {
-                    let property = match &mut operands[1] {
-                        Operand::Name(name) => Object::Name(name.to_vec()),
-                        Operand::Object(Object::Dict(dict)) => Object::Dict(std::mem::take(dict)),
-                        _ => unreachable!("the parser checked BDC"),
-                    };
-                    properties.insert(at, property);
-                }
-                ops.push(Op {
-                    offset: at,
-                    operator: op,
-                });
-                operands.clear();
+                Token::Int(i) => operands.push(Operand::Int(i)),
+                Token::Real(v) => operands.push(Operand::Real(v)),
+                Token::Name(n) => operands.push(Operand::Name(n)),
+                Token::HexString(raw) => operands.push(Operand::Hex(raw)),
+                token => operands.push(Operand::Object(object_from(&mut lx, at, token, false)?)),
             }
-            Token::Int(i) => operands.push(Operand::Int(i)),
-            Token::Real(v) => operands.push(Operand::Real(v)),
-            Token::Name(n) => operands.push(Operand::Name(n)),
-            Token::HexString(raw) => operands.push(Operand::Hex(raw)),
-            token => operands.push(Operand::Object(object_from(&mut lx, at, token, false)?)),
         }
-    }
-    if !operands.is_empty() {
-        return Err(
-            Error::new("operands without an operator at the end of the content")
-                .at_offset(content.len()),
-        );
-    }
-    state
-        .finish()
-        .map_err(|m| Error::new(m).at_offset(content.len()))
+        if !operands.is_empty() {
+            return Err(
+                Error::new("operands without an operator at the end of the content")
+                    .at_offset(content.len()),
+            );
+        }
+        state
+            .finish()
+            .map_err(|m| Error::new(m).at_offset(content.len()))
+    })();
+    scratch.operands = recycle_operands(operands);
+    scratch.scopes = state.scopes;
+    result
 }
 
 /// Checks that the names of `Tf`, `Do` and non-device color spaces used by

@@ -2704,6 +2704,8 @@ pub struct Workspace {
     quad: Path,
     /// The warnings of the substitutes of the last page (docs/adr/0067).
     substitutions: Vec<(usize, String)>,
+    /// Reusable parser scratch buffers (docs/adr/0121).
+    parse: content::ParseScratch,
 }
 
 #[cfg(test)]
@@ -2832,7 +2834,13 @@ fn interpret_ops<'c>(
     // Operators parsed by the check of the page are given as they are.
     if parse {
         let spaces = content::space_components(doc, Some(&page.resources));
-        content::parse_into_with_spaces(&page.contents, ops, doc.version(), &spaces)?;
+        content::parse_into_with_scratch(
+            &page.contents,
+            ops,
+            doc.version(),
+            &spaces,
+            &mut ws.parse,
+        )?;
     }
     content::check_resources(doc, &page.resources, ops)?;
     let layout = PageLayout::new(page, dpi)?;
@@ -3062,6 +3070,11 @@ impl<'a> Session<'a> {
         self.pages.as_slice().len()
     }
 
+    /// The resolved pages of the session (docs/adr/0121).
+    pub fn pages(&self) -> &[Page] {
+        self.pages.as_slice()
+    }
+
     fn no_page(&self, page: usize) -> Error {
         Error::new(format!(
             "page {} does not exist: the document has {} pages",
@@ -3176,7 +3189,7 @@ impl<'a> Session<'a> {
             return Ok(());
         };
         let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
-        let mut ops = Vec::new();
+        let mut ops = Vec::with_capacity(content::estimated_ops(p.contents.len()));
         interpret_ops(
             (self.doc, self.dpi, (&self.fonts, &self.pictures)),
             p,
@@ -3287,7 +3300,7 @@ impl<'a> Session<'a> {
         crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
             let index = pages[k];
             let page = &source[index];
-            let mut ops = Vec::new();
+            let mut ops = Vec::with_capacity(content::estimated_ops(page.contents.len()));
             let mut marking = Marking::Collect(Plan::default());
             interpret_ops(
                 (self.doc, self.dpi, (&self.fonts, &self.pictures)),
