@@ -116,7 +116,7 @@ By default, if a selected page has unsupported content, shem writes no file, rep
 In the current source, `--on-unsupported mark` is accepted but marks nothing. Malformed drawing data stops rendering before any file is written.
 An encrypted PDF opens with `--password <password>`, either the user or the owner password, or with the environment variable `SHEM_PASSWORD`, which keeps the password out of the process list. Without a password, shem tries the empty user password, so a PDF that only restricts printing or editing renders as it is. shem reads the standard security handler with RC4 and AES (revisions 2 to 6), and ignores the permissions.
 In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
-`shem --help` describes every option and exit status.
+`shem --help`, `shem` (with no arguments), or `shem help [<SUBCOMMAND>...]` describes every command, option, and exit status. Use `shem help [<SUBCOMMAND>...] --ai` for structured JSON help.
 
 To see where two renderings differ, compare their images:
 

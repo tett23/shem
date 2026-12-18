@@ -6,6 +6,10 @@ use std::process::Command;
 #[path = "../common/type1.rs"]
 mod type1;
 
+#[allow(dead_code)]
+#[path = "../../src/json.rs"]
+mod json;
+
 fn shem(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_shem"))
         .args(args)
@@ -268,7 +272,6 @@ fn usage_errors() {
         vec!["render", &input, o, "extra"],
         vec!["render", "--dpi"],
         vec!["paint", &input, o],
-        vec![],
     ] {
         let (code, _, stderr) = shem(&args);
         assert_eq!(code, 64, "{args:?}");
@@ -985,6 +988,170 @@ fn version_and_help() {
         assert!(help.contains(needle), "{needle}");
     }
     assert_eq!(shem(&["-h"]).1, help);
+}
+
+#[test]
+fn adr0124_i1_help_defaults_to_human_and_rejects_conflicting_flags() {
+    let (code_default, out_default, err_default) = shem(&["help"]);
+    let (code_human, out_human, err_human) = shem(&["help", "--human"]);
+    assert_eq!(code_default, 0, "{err_default}");
+    assert_eq!(code_human, 0, "{err_human}");
+    assert!(err_default.is_empty(), "{err_default}");
+    assert!(err_human.is_empty(), "{err_human}");
+    assert_eq!(out_default, out_human);
+
+    let (code_sub_default, out_sub_default, err_sub_default) = shem(&["help", "render"]);
+    let (code_sub_human, out_sub_human, err_sub_human) = shem(&["help", "--human", "render"]);
+    assert_eq!(code_sub_default, 0, "{err_sub_default}");
+    assert_eq!(code_sub_human, 0, "{err_sub_human}");
+    assert_eq!(out_sub_default, out_sub_human);
+
+    for args in [
+        &["help", "--human", "--ai"][..],
+        &["help", "--ai", "--human"][..],
+        &["help", "render", "--human", "--ai"][..],
+    ] {
+        let (code, stdout, stderr) = shem(args);
+        assert_eq!(code, 64, "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(!stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn adr0124_i2_help_ai_outputs_valid_json_for_root_and_subcommands() {
+    let required_keys = [
+        "schema_version",
+        "command",
+        "path",
+        "about",
+        "usage",
+        "args",
+        "options",
+        "subcommands",
+        "examples",
+    ];
+    let subcommands = [
+        "render",
+        "diff",
+        "text",
+        "cover-preview",
+        "rip",
+        "rip-check",
+        "help",
+    ];
+
+    let (code, stdout, stderr) = shem(&["help", "--ai"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let root = json::parse(stdout.as_bytes()).expect("root help --ai must be valid JSON");
+    let root_obj = root.object().expect("root JSON must be an object");
+    for key in required_keys {
+        assert!(root_obj.contains_key(key), "missing key {key}");
+    }
+    assert_eq!(
+        root_obj.get("schema_version").and_then(json::Value::text),
+        Some("1")
+    );
+    assert_eq!(
+        root_obj.get("command").and_then(json::Value::text),
+        Some("shem")
+    );
+    let root_path: Vec<&str> = root_obj
+        .get("path")
+        .and_then(json::Value::array)
+        .unwrap()
+        .iter()
+        .filter_map(json::Value::text)
+        .collect();
+    assert_eq!(root_path, vec!["shem"]);
+    let listed_subs: Vec<&str> = root_obj
+        .get("subcommands")
+        .and_then(json::Value::array)
+        .unwrap()
+        .iter()
+        .filter_map(|v| {
+            let obj = v.object()?;
+            let name = obj.get("name")?.text()?;
+            assert!(obj.contains_key("about"), "subcommand {name} missing about");
+            Some(name)
+        })
+        .collect();
+    for cmd in subcommands {
+        assert!(
+            listed_subs.contains(&cmd),
+            "root subcommands missing {cmd}: {listed_subs:?}"
+        );
+    }
+
+    for cmd in subcommands {
+        for args in [&["help", cmd, "--ai"][..], &["help", "--ai", cmd][..]] {
+            let (code, stdout, stderr) = shem(args);
+            assert_eq!(code, 0, "{args:?}: {stderr}");
+            assert!(stderr.is_empty(), "{args:?}: {stderr}");
+            let doc = json::parse(stdout.as_bytes())
+                .unwrap_or_else(|| panic!("{args:?} must output valid JSON: {stdout}"));
+            let obj = doc.object().expect("help --ai must be a JSON object");
+            for key in required_keys {
+                assert!(obj.contains_key(key), "{args:?}: missing key {key}");
+            }
+            assert_eq!(
+                obj.get("schema_version").and_then(json::Value::text),
+                Some("1")
+            );
+            assert_eq!(obj.get("command").and_then(json::Value::text), Some(cmd));
+            let path: Vec<&str> = obj
+                .get("path")
+                .and_then(json::Value::array)
+                .unwrap()
+                .iter()
+                .filter_map(json::Value::text)
+                .collect();
+            assert_eq!(path, vec!["shem", cmd]);
+        }
+    }
+}
+
+#[test]
+fn adr0124_i3_help_unknown_or_extra_subcommand_fails_with_nonzero_exit() {
+    for args in [
+        &["help", "unknown"][..],
+        &["help", "unknown", "--human"][..],
+        &["help", "unknown", "--ai"][..],
+        &["help", "render", "extra"][..],
+        &["help", "render", "extra", "--ai"][..],
+        &["help", "--unknown-flag"][..],
+    ] {
+        let (code, stdout, stderr) = shem(args);
+        assert_eq!(code, 64, "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(!stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn adr0124_i4_no_args_prints_human_help_with_ai_guidance() {
+    let (code_no_args, out_no_args, err_no_args) = shem(&[]);
+    let (code_help, out_help, err_help) = shem(&["help"]);
+    assert_eq!(code_no_args, 0, "{err_no_args}");
+    assert!(err_no_args.is_empty(), "{err_no_args}");
+    assert_eq!(code_help, 0, "{err_help}");
+    assert_eq!(out_no_args, out_help);
+
+    for needle in [
+        "commands:",
+        "render",
+        "diff",
+        "text",
+        "cover-preview",
+        "rip",
+        "rip-check",
+        "help",
+        "AI Help:",
+        "shem help [<SUBCOMMAND>...] --ai",
+    ] {
+        assert!(out_no_args.contains(needle), "missing {needle}");
+    }
 }
 
 /// The bytes of every file of a directory, by name.

@@ -12,6 +12,7 @@ use crate::png::{encode_png, encode_ppm, write_ppm};
 use crate::render::{PageError, Session};
 
 mod cover_preview;
+mod help;
 mod rip;
 
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] <input.pdf> <output directory>
@@ -19,10 +20,20 @@ const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages 
        shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
        shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
        shem rip INPUT.pdf --plates FILE --job FILE --output DIR
-       shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR";
+       shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
+       shem help [<SUBCOMMAND>...] [--human | --ai]";
 
 const HELP: &str =
     "shem: renders the pages of a PDF to PNG or PPM images, with the same bytes on every machine.
+
+commands:
+  render         Render each page of a PDF to PNG or PPM images
+  diff           Compare images written by shem and write a diff image
+  text           Extract text from a PDF
+  cover-preview  Render a cover finishing preview image
+  rip            Prepare plates and job output for RIP
+  rip-check      Verify RIP plan against plates and job
+  help           Show human-readable or AI-structured help
 
 usage:
   shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>]
@@ -33,6 +44,7 @@ usage:
   shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] INPUT.pdf OUTPUT.png
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
   shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
+  shem help [<SUBCOMMAND>...] [--human | --ai]
   shem --version
   shem --help
 
@@ -111,6 +123,9 @@ Exit status of diff:
   1   differences
   2   an image cannot be read or the output failed
   64  the command line is wrong
+
+AI Help:
+  shem help [<SUBCOMMAND>...] --ai    Output structured JSON help for AI agents
 ";
 
 /// The options of `render`.
@@ -554,6 +569,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             let _ = write!(out, "{HELP}");
             0
         }
+        Some("help") => help::run(&args[1..], HELP, out, err),
         Some("render") => match parse_render(&args[1..], std::env::var("SHEM_PASSWORD").ok()) {
             Err(message) => usage(err, &message),
             Ok(r) => match render(&r, err) {
@@ -588,6 +604,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             },
         },
         Some(other) => usage(err, &format!("unknown command {other}")),
-        None => usage(err, "no command"),
+        None => {
+            let _ = write!(out, "{HELP}");
+            0
+        }
     }
 }

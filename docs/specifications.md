@@ -22,9 +22,13 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 
 ```
 shem render [--dpi <N>] [--format png|ppm] [--pages <範囲>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] <入力の PDF> <出力のディレクトリ>
+shem help [<SUBCOMMAND>...] [--human | --ai]
 shem --version
 shem --help
 ```
+
+`shem` を引数なしで起動したときは、サブコマンド一覧と末尾の `AI Help:` 案内を含む人間向けルートヘルプを標準出力へ出し、終了コード 0 で終わる（[ADR 0124](adr/0124-cli-help-human-and-ai-json.md)）。
+`shem help [<SUBCOMMAND>...] [--human | --ai]` は、`--human`（省略時の既定）で人間向けヘルプ、`--ai` で `schema_version` などの構造化 JSON ヘルプを標準出力へ出す。`--human` と `--ai` の同時指定や未知のサブコマンドは終了コード 64 とする。
 
 `render` は、入力の PDF のページを一ページ一ファイルで描く（[ADR 0007](adr/0007-png-output-resolution-and-cli.md)）。
 
