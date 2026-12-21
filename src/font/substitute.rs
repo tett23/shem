@@ -635,7 +635,19 @@ pub(crate) fn cid_unicodes(ordering: &[u8], cid: u16) -> Vec<u32> {
 /// <substitute> for <BaseFont>`, the bytes of the name that are not
 /// printable ASCII written as `#xx`.
 pub(crate) fn warning(substitute: &str, base_font: &[u8]) -> String {
-    let name: String = base_font
+    format!("substituted {substitute} for {}", printable(base_font))
+}
+
+/// The warning that some characters of a font that is not embedded are not
+/// drawn, for the substitutes have no glyph for them (docs/adr/0138).
+pub(crate) fn missing_glyph_warning(base_font: &[u8]) -> String {
+    format!("no glyph for some characters of {}", printable(base_font))
+}
+
+/// A `BaseFont` in a warning: the bytes that are not printable ASCII are
+/// written as `#xx`.
+fn printable(base_font: &[u8]) -> String {
+    base_font
         .iter()
         .map(|&b| {
             if (0x21..=0x7e).contains(&b) {
@@ -644,8 +656,33 @@ pub(crate) fn warning(substitute: &str, base_font: &[u8]) -> String {
                 format!("#{b:02X}")
             }
         })
-        .collect();
-    format!("substituted {substitute} for {name}")
+        .collect()
+}
+
+/// Whether a character draws nothing in any font: a control, a space, or
+/// a format character (docs/adr/0138).
+fn is_blank(c: u32) -> bool {
+    matches!(
+        c,
+        0x0000..=0x0020
+            | 0x007f..=0x00a0
+            | 0x00ad
+            | 0x061c
+            | 0x1680
+            | 0x180e
+            | 0x2000..=0x200f
+            | 0x2028..=0x202f
+            | 0x205f..=0x206f
+            | 0x3000
+            | 0xfe00..=0xfe0f
+            | 0xfeff
+            | 0xe0000..=0xe0fff
+    )
+}
+
+/// Whether the text of a code is known, and draws nothing in any font.
+pub(crate) fn is_blank_text(text: &[u32]) -> bool {
+    !text.is_empty() && text.iter().all(|&c| is_blank(c))
 }
 
 /// The choice of a font of a bundled collection by its PostScript name.

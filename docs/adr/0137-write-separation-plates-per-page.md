@@ -1,6 +1,6 @@
 # ADR 0137: `shem separate` でページを版ごとのグレースケール PNG に書き出す
 
-Status: accepted
+Status: superseded [{"part":"書き出しと終了コード","by":["docs/adr/0138-warn-of-substitutes-and-missing-glyphs-in-separate.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -216,6 +216,7 @@ This writes `plates/page-0001/process-cyan.png`, the other three process plates,
 Darker pixels carry more ink. `--depth 16` writes 16-bit samples instead of 8-bit ones.
 `--output-icc` gives the CMYK output ICC profile; without it, shem uses the PDF/X output intent of the PDF and stops with an error if there is none.
 The output directory must not exist yet, and it appears only when every page succeeds. Content that the planar renderer does not support, such as patterns and shadings, is an error.
+The command never uses system fonts; it warns on standard error of each font drawn with a bundled substitute, and of each font that is not embedded and has characters left out because no bundled font has a glyph for them.
 
 ### System fonts
 

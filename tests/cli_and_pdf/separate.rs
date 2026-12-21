@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use shem::pdf::Document;
 use shem::render::{Planar, Session};
 
-use crate::cli::{pdf_of_objects, scratch, shem};
+use crate::cli::{pdf_of_byte_objects, pdf_of_objects, scratch, shem, type1, without_startxref};
 use crate::icc_profile::fixture_profile;
 use crate::json;
 
@@ -535,4 +536,367 @@ fn adr0137_profile_reports_to_standard_error() {
     let command = report.object().unwrap().get("command");
     assert_eq!(command.and_then(json::Value::text), Some("separate"));
     assert_eq!(tree(&case.dir.join("profiled")), plain);
+}
+
+const REBUILT: &str = "rebuilt the cross-reference table";
+const HELVETICA: &str = "substituted LiberationSans-Regular.ttf for Helvetica";
+const COURIER: &str = "substituted LiberationMono-Regular.ttf for Courier";
+const TIMES: &str = "substituted LiberationSerif-Regular.ttf for Times-Roman";
+const JAPAN: &str = "substituted NotoSansCJKjp-Regular for Jp#20Font";
+const NO_HELVETICA: &str = "no glyph for some characters of Helvetica";
+const NO_COURIER: &str = "no glyph for some characters of Courier";
+const NO_JAPAN: &str = "no glyph for some characters of Jp#20Font";
+const NO_OTHER: &str = "no glyph for some characters of Other";
+
+const PATTERN: &str = "/Pattern cs /P0 scn 0 0 9 9 re f";
+const BAD_ICC: &str = "/I cs .5 scn 0 0 9 9 re f";
+
+/// Shows a string, with its delimiters, in a font of [`text_pdf`].
+fn show(font: &str, string: &str) -> String {
+    format!("BT /{font} 20 Tf 5 5 Td {string} Tj ET")
+}
+
+/// Pages of 60 by 40 points that share these resources:
+///
+/// - /H, /T and /Z, not embedded: Helvetica with WinAnsiEncoding, Courier
+///   whose `A` is a Thai letter, and Times-Roman whose `A` is U+200B;
+/// - /J, a CIDFont of Japan1 that is not embedded; /U, one of another
+///   collection, whose ToUnicode maps 1 to a Thai letter and 2 to `A`;
+/// - /E, an embedded Type 1 font, and /P, a Type3 font, without `B`;
+/// - /L, a layer that is off; /I, an ICCBased space of a broken profile;
+///   /P0, a pattern, which the separations do not support.
+fn text_pdf(pages: &[&str]) -> Vec<u8> {
+    let stream = |entries: &str, data: &[u8]| {
+        let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    let simple = |base: &str, encoding: &str| {
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding {encoding} >>")
+    };
+    let cid = |base: &str, ordering: &str, entries: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H {entries} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >> \
+             /FontDescriptor << /Type /FontDescriptor /FontName /{base} /Flags 4 >> >>] >>"
+        )
+    };
+    let (program, [clear, cipher, trailer]) = type1::program(true, false);
+    let first = 9;
+    let kids: String = (0..pages.len())
+        .map(|i| format!("{} 0 R ", first + 2 * i))
+        .collect();
+    let fonts = [
+        ("H", simple("Helvetica", "/WinAnsiEncoding")),
+        ("T", simple("Courier", "<< /Differences [65 /uni0E01] >>")),
+        (
+            "Z",
+            simple("Times-Roman", "<< /Differences [65 /uni200B] >>"),
+        ),
+        ("J", cid("Jp#20Font", "Japan1", "")),
+        ("U", cid("Other", "Identity", "/ToUnicode 4 0 R")),
+        (
+            "E",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /X /FirstChar 65 /LastChar 66 \
+             /Widths [500 500] /FontDescriptor \
+             << /Type /FontDescriptor /FontName /X /Flags 4 /FontFile 5 0 R >> >>"
+                .to_owned(),
+        ),
+        (
+            "P",
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] \
+             /FontBBox [0 0 1000 1000] /CharProcs << /a 6 0 R >> \
+             /Encoding << /Differences [65 /a /b] >> \
+             /FirstChar 65 /LastChar 66 /Widths [1000 1000] >>"
+                .to_owned(),
+        ),
+    ]
+    .map(|(name, font)| format!("/{name} {font} "))
+    .concat();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /OFF [7 0 R] >> >> >>"
+            .to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 60 40] /Resources 3 0 R >>",
+            pages.len()
+        )
+        .into_bytes(),
+        format!(
+            "<< /Font << {fonts} >> /Properties << /L 7 0 R >> \
+             /ColorSpace << /I [/ICCBased 8 0 R] >> /Pattern << /P0 << /PatternType 2 /Shading \
+             << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 10 0] /Function \
+             << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >> >> >>"
+        )
+        .into_bytes(),
+        stream(
+            "",
+            b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
+              2 beginbfchar <0001> <0E01> <0002> <0041> endbfchar",
+        ),
+        stream(
+            &format!("/Length1 {clear} /Length2 {cipher} /Length3 {trailer}"),
+            &program,
+        ),
+        stream("", b"1000 0 0 0 900 900 d1 0 0 900 900 re f"),
+        b"<< /Type /OCG /Name (L) >>".to_vec(),
+        stream("/N 1", b"not a profile"),
+    ];
+    for (i, content) in pages.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>",
+                first + 2 * i + 1
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("", content.as_bytes()));
+    }
+    pdf_of_byte_objects(&objects)
+}
+
+impl Case {
+    /// The lines of these warnings on the standard error.
+    fn warnings(&self, warnings: &[&str]) -> String {
+        let input = self.path("in.pdf");
+        warnings
+            .iter()
+            .map(|warning| format!("shem: {input}: warning: {warning}\n"))
+            .collect()
+    }
+
+    /// Runs `render` at 72 dpi without system fonts.
+    fn render(&self, options: &[&str]) -> (i32, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_shem"))
+            .args(["render", "--dpi", "72"])
+            .args(options)
+            .args([self.path("in.pdf"), self.path("rendered")])
+            .env("SHEM_SYSTEM_FONT_DIRS", "")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    }
+}
+
+#[test]
+fn adr0138_i1_warnings_do_not_change_the_plates() {
+    let pages = [
+        String::new(),
+        show("H", "(A)"),
+        show("T", "(A)"),
+        show("H", "(A\\001)"),
+    ];
+    let case = Case::new("w1", text_pdf(&pages.each_ref().map(String::as_str)));
+    assert_eq!(
+        case.run(&[], "out"),
+        (
+            0,
+            case.warnings(&[HELVETICA, COURIER, NO_COURIER, NO_HELVETICA])
+        )
+    );
+    let files = tree(&case.dir.join("out"));
+    assert_eq!(files.len(), 4 * pages.len());
+    for page in 0..pages.len() {
+        let planar = case.planar(page);
+        for (plane, name) in planar
+            .planes
+            .iter()
+            .zip(["cyan", "magenta", "yellow", "black"])
+        {
+            let image = decode(&files[&format!("page-{:04}/process-{name}.png", page + 1)]);
+            let expected: Vec<u16> = plane
+                .samples
+                .iter()
+                .map(|&ink| 255 - ((u32::from(ink) + 128) / 257) as u16)
+                .collect();
+            assert!(image.samples == expected, "page {}: {name}", page + 1);
+        }
+        // The missing character leaves the page blank.
+        let blank = planar.planes[3].samples.iter().all(|&ink| ink == 0);
+        assert_eq!(blank, [0, 2].contains(&page), "page {}", page + 1);
+    }
+}
+
+#[test]
+fn adr0138_i2_warnings_match_render_without_system_fonts() {
+    let shown = [
+        show("H", "(A)"),
+        show("T", "(A)"),
+        show("J", "<0022>"),
+        show("J", "<EA60>"),
+        show("U", "<0001>"),
+        show("U", "<0002>"),
+        show("U", "<0003>"),
+        show("H", "(A\\001)"),
+    ];
+    let pages = shown.each_ref().map(String::as_str);
+    let same = |case: &Case, options: &[&str], output: &str, lines: usize| {
+        let (code, separated) = case.run(options, output);
+        assert_eq!(code, 0, "{separated}");
+        let (code, rendered) = case.render(options);
+        assert_eq!(code, 0, "{rendered}");
+        let without = |lines: &str, warning: &str| -> Vec<String> {
+            let warning = format!(": warning: {warning}");
+            lines
+                .lines()
+                .filter(|line| !line.contains(&warning))
+                .map(str::to_owned)
+                .collect()
+        };
+        let kept = without(&separated, "no glyph for some characters of ");
+        assert_eq!(kept, without(&rendered, "unreadable ICC profile "));
+        assert_eq!(kept.len(), lines, "{separated}");
+    };
+    for (i, (page, lines)) in pages.iter().zip([1, 1, 1, 1, 0, 1, 0, 1]).enumerate() {
+        let case = Case::new(&format!("w2-{i}"), text_pdf(&[page]));
+        same(&case, &[], "out", lines);
+    }
+    let case = Case::new("w2-rebuilt", without_startxref(&text_pdf(&pages)));
+    same(&case, &[], "all", 5);
+    same(&case, &["--pages", "3,8"], "some", 3);
+    same(&case, &["--box", "crop", "--pages", "2"], "box", 2);
+}
+
+#[test]
+fn adr0138_i3_missing_glyphs_are_warned() {
+    let cases: [(&str, String, &[&str]); 7] = [
+        ("thai", show("T", "(A)"), &[COURIER, NO_COURIER]),
+        ("code", show("H", "(A\\001)"), &[HELVETICA, NO_HELVETICA]),
+        ("japan", show("J", "<EA60>"), &[JAPAN, NO_JAPAN]),
+        ("unicode", show("U", "<0001>"), &[NO_OTHER]),
+        ("unmapped", show("U", "<0003>"), &[NO_OTHER]),
+        (
+            "clip",
+            format!("7 Tr {}", show("T", "(A)")),
+            &[COURIER, NO_COURIER],
+        ),
+        (
+            "mixed",
+            format!("{} {}", show("U", "<00020001>"), show("Z", "(AB\\001)")),
+            &[
+                "substituted LiberationSans-Regular.ttf for Other",
+                NO_OTHER,
+                TIMES,
+                "no glyph for some characters of Times-Roman",
+            ],
+        ),
+    ];
+    for (name, content, warnings) in cases {
+        let case = Case::new(&format!("w3-{name}"), text_pdf(&[&content]));
+        assert_eq!(case.run(&[], "out"), (0, case.warnings(warnings)), "{name}");
+    }
+}
+
+#[test]
+fn adr0138_i3_invisible_and_embedded_glyphs_are_not_warned() {
+    let cases: [(&str, String, &[&str], bool); 10] = [
+        ("empty", String::new(), &[], false),
+        ("drawn", show("H", "(A)"), &[HELVETICA], true),
+        ("space", show("H", "( \\240)"), &[HELVETICA], false),
+        ("zero-width", show("Z", "(A)"), &[TIMES], false),
+        (
+            "invisible",
+            format!("3 Tr {}", show("T", "(A)")),
+            &[COURIER],
+            false,
+        ),
+        (
+            "layer",
+            format!("/OC /L BDC {} EMC", show("T", "(A)")),
+            &[COURIER],
+            false,
+        ),
+        ("notdef", show("E", "(B)"), &[], true),
+        ("type3", show("P", "(B)"), &[], false),
+        ("japan", show("J", "<0022>"), &[JAPAN], true),
+        (
+            "unicode",
+            show("U", "<0002>"),
+            &["substituted LiberationSans-Regular.ttf for Other"],
+            true,
+        ),
+    ];
+    for (name, content, warnings, inked) in cases {
+        let case = Case::new(&format!("w3n-{name}"), text_pdf(&[&content]));
+        assert_eq!(case.run(&[], "out"), (0, case.warnings(warnings)), "{name}");
+        let black = &case.planar(0).planes[3].samples;
+        assert_eq!(black.iter().any(|&ink| ink != 0), inked, "{name}");
+    }
+}
+
+#[test]
+fn adr0138_i4_order_does_not_depend_on_jobs() {
+    let (first, last) = (
+        show("H", "(A)"),
+        format!("{} {}", show("T", "(AB)"), show("H", "(A\\001)")),
+    );
+    let thai = show("T", "(A)");
+    let pages = [&first, &thai, &last, &first, &thai, &last, &first, &first].map(String::as_str);
+    let case = Case::new("w4", without_startxref(&text_pdf(&pages)));
+    let all = [REBUILT, HELVETICA, COURIER, NO_COURIER, NO_HELVETICA];
+    let runs = ["1", "2", "8"].map(|jobs| {
+        let ran = case.run(&["--jobs", jobs], jobs);
+        assert_eq!(ran, (0, case.warnings(&all)), "--jobs {jobs}");
+        tree(&case.dir.join(jobs))
+    });
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0], runs[2]);
+    for (selected, warnings) in [
+        ("1,4,7-8", &[REBUILT, HELVETICA][..]),
+        ("2", &[REBUILT, COURIER, NO_COURIER]),
+        (
+            "5,3",
+            &[REBUILT, COURIER, NO_COURIER, HELVETICA, NO_HELVETICA],
+        ),
+    ] {
+        assert_eq!(
+            case.run(&["--pages", selected], &format!("pages-{selected}")),
+            (0, case.warnings(warnings)),
+            "--pages {selected}"
+        );
+    }
+}
+
+#[test]
+fn adr0138_i5_failure_writes_only_the_rebuild_warning() {
+    let thai = show("T", "(A)");
+    let whole = text_pdf(&[&thai, PATTERN]);
+    let failed = |case: &Case, options: &[&str], warnings: &[&str], error: &str| {
+        let (code, stderr) = case.run(options, "out");
+        assert_eq!(code, 1, "{stderr}");
+        let rest = stderr
+            .strip_prefix(&case.warnings(warnings))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        assert_eq!(rest.lines().count(), 1, "{stderr}");
+        assert!(rest.contains(error), "{stderr}");
+        assert!(!rest.contains(": warning: "), "{stderr}");
+    };
+    let rebuilt = Case::new("w5-rebuilt", without_startxref(&whole));
+    let plain = Case::new("w5-plain", whole);
+    for jobs in ["1", "8"] {
+        let pattern = "page 2: offset 31: unsupported in page separations: patterns";
+        failed(&rebuilt, &["--jobs", jobs], &[REBUILT], pattern);
+        failed(&plain, &["--jobs", jobs], &[], pattern);
+    }
+    failed(
+        &rebuilt,
+        &["--pages", "3"],
+        &[REBUILT],
+        "page 3 does not exist",
+    );
+    rebuilt.assert_nothing_published();
+    plain.assert_nothing_published();
+
+    let icc = Case::new("w5-icc", text_pdf(&[&thai, BAD_ICC]));
+    failed(&icc, &[], &[], "the ICCBased profile cannot be used");
+    icc.assert_nothing_published();
+
+    std::fs::create_dir(plain.dir.join("out")).unwrap();
+    failed(&plain, &["--pages", "1"], &[], "output already exists");
+
+    let (code, stderr) = rebuilt.run(&["--depth", "12"], "out");
+    assert_eq!(code, 64);
+    assert!(!stderr.contains("warning: "), "{stderr}");
 }

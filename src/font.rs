@@ -30,6 +30,7 @@ pub(crate) use by_unicode::{Piece, Plan};
 use cff::{Cff, Type1cEncoding};
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
+pub(crate) use substitute::is_blank_text;
 use system::SystemFont;
 pub(crate) use system::{DEPENDS as SYSTEM_FONT_DEPENDENCE, is_system_warning};
 pub use system::{default_dirs as default_system_font_dirs, system_font_dirs};
@@ -348,6 +349,9 @@ pub struct Font {
     /// The warning that the font is drawn with a substitute, which draws
     /// nothing for glyph 0 (docs/adr/0067).
     substitution: Option<String>,
+    /// The warning of the characters without a glyph, for a font that is
+    /// not embedded (docs/adr/0138).
+    missing_glyph: Option<String>,
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
@@ -604,7 +608,9 @@ impl Font {
         let base = base_font(doc, &descendant)?;
         let vertical = cmap.as_ref().map_or(vertical, CMap::is_vertical);
         let mut by_unicode = None;
-        let substitute = if has_program(doc, &descriptor)? {
+        let embedded = has_program(doc, &descriptor)?;
+        let missing_glyph = (!embedded).then(|| substitute::missing_glyph_warning(&base));
+        let substitute = if embedded {
             None
         } else {
             let ordering = doc
@@ -724,6 +730,7 @@ impl Font {
             program,
             outlines,
             substitution,
+            missing_glyph,
             interpretations: AtomicUsize::new(0),
             vertical,
             encoding: cmap.map_or(Encoding::Identity, Encoding::CMap),
@@ -1117,6 +1124,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(choice.file_name(), glyphs),
             substitution: Some(substitute::warning(choice.file_name(), base)),
+            missing_glyph: Some(substitute::missing_glyph_warning(base)),
             by_unicode: Some(Box::new(by_unicode)),
             ..font
         }))
@@ -1199,6 +1207,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(system.key, glyphs),
             substitution: Some(system.warning(base)),
+            missing_glyph: Some(substitute::missing_glyph_warning(base)),
             ..font
         }))
     }
@@ -1242,6 +1251,7 @@ impl Font {
             program,
             outlines: new_outlines(glyphs),
             substitution: None,
+            missing_glyph: None,
             interpretations: AtomicUsize::new(0),
             vertical: false,
             encoding: Encoding::Simple(Box::new(SimpleFont {
@@ -1294,6 +1304,18 @@ impl Font {
     /// (docs/adr/0067).
     pub(crate) fn substitution(&self) -> Option<&str> {
         self.substitution.as_deref()
+    }
+
+    /// The warning of the characters that the substitutes of the font have
+    /// no glyph for; `None` for an embedded font (docs/adr/0138).
+    pub(crate) fn missing_glyph(&self) -> Option<&str> {
+        self.missing_glyph.as_deref()
+    }
+
+    /// Whether a code that is not drawn by Unicode has no glyph in the
+    /// substitute of the font, and so draws nothing (docs/adr/0067).
+    pub(crate) fn lacks_glyph(&self, cid: u16) -> Result<bool> {
+        Ok(self.substitution.is_some() && self.gid(cid)? == 0)
     }
 
     /// The procedures of a Type3 font (docs/adr/0075).
@@ -1488,12 +1510,10 @@ impl Font {
         cid: u16,
         buffer: &mut Vec<Segment>,
     ) -> Result<OutlineAndExtent> {
-        let gid = self.gid(cid)?;
-        // A substitute draws nothing for a character without a glyph
-        // (docs/adr/0067).
-        if gid == 0 && self.substitution.is_some() {
+        if self.lacks_glyph(cid)? {
             return Ok((Arc::from(&[][..]), (0, 0)));
         }
+        let gid = self.gid(cid)?;
         match self.outlines.get(usize::from(gid)) {
             Some(cell) => cell
                 .get_or_init(|| {
