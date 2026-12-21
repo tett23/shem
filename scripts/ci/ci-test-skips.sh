@@ -372,7 +372,7 @@ collect() {
                 fi
             done
             run_json=$(jq -n --argjson id "$run_id" --arg created_at "$created_at" --arg conclusion "$conclusion" \
-                --argjson jobs "$(jq -s . "$tmp/enriched_jobs")" \
+                --slurpfile jobs "$tmp/enriched_jobs" \
                 '{id: $id, created_at: $created_at, conclusion: $conclusion, jobs: $jobs}')
 
             mkdir -p "$tmp/eval"

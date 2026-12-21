@@ -317,6 +317,35 @@ adr0135_i3_count_validates_json_and_errors_on_invalid_input() {
     [ ! -s "$tmp/out" ]
 }
 
+adr0135_i4_collect_handles_logs_larger_than_arg_max() {
+    # A job log of about 4 MB exceeds ARG_MAX, so collect must not pass the
+    # logs to jq as a command-line argument.
+    make_rust_log_zero > "$tmp/big_rust.log"
+    i=0
+    while [ "$i" -lt 16 ]; do
+        cat "$tmp/big_rust.log" "$tmp/big_rust.log" > "$tmp/big_rust.tmp"
+        mv "$tmp/big_rust.tmp" "$tmp/big_rust.log"
+        [ "$(wc -c < "$tmp/big_rust.log")" -lt 4000000 ] || break
+        i=$((i + 1))
+    done
+    make_wasm_log_zero > "$tmp/big_wasm.log"
+    jq -n --rawfile r "$tmp/big_rust.log" --rawfile w "$tmp/big_wasm.log" '[{
+      id: 105,
+      created_at: "2026-12-17T16:00:00Z",
+      conclusion: "success",
+      jobs: [
+        {name: "classify", conclusion: "success"},
+        {name: "rust (ubuntu-24.04)", conclusion: "success", log: $r},
+        {name: "rust (ubuntu-24.04-arm)", conclusion: "success", log: $r},
+        {name: "rust (macos-15)", conclusion: "success", log: $r},
+        {name: "wasm", conclusion: "success", log: $w}
+      ]
+    }]' > "$tmp/case_big.json"
+    serve "$tmp/case_big.json"
+    run_script collect tett23/shem > "$tmp/out_big.json"
+    jq -e '.skipped == 0 and .rust_ignored == 0 and .rust_unexecuted == 0 and .deno_ignored == 0' "$tmp/out_big.json" > /dev/null
+}
+
 adr0135_a2_validate_budget_offline() {
     if [ -x /Users/tett23/dotfiles/bin/budget-check ]; then
         sh scripts/ci/validate-ci-budget.sh /Users/tett23/dotfiles/bin/budget-check
@@ -326,5 +355,6 @@ adr0135_a2_validate_budget_offline() {
 adr0135_i1_zero_skips_and_jpx_conformance_reexecuted
 adr0135_i2_detects_unexecuted_rust_deno_and_skipped_jobs
 adr0135_i3_count_validates_json_and_errors_on_invalid_input
+adr0135_i4_collect_handles_logs_larger_than_arg_max
 adr0135_a2_validate_budget_offline
 printf '%s\n' 'CI test skips budget tests passed'
