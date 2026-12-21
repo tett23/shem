@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::rip::{Job, PageTiffs, PdfRipOptions, RipMode};
 
-const HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]]
+const HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
 
   INPUT.pdf      分版する PDF
   --plates FILE  PDF と対応する版の定義
   --job FILE     出力領域、解像度と版ごとの出力条件を持つ JSON
   --output DIR   ページ別の TIFF を書き出すディレクトリ
   --profile [text|json]  フェーズ別時間と確保統計を標準エラーに出力する（既定 SHEM_PROFILE、省略時は text）
+  --profile-detail       --profile 有効時に Canvas::fill 等も細粒度計測する（既定 SHEM_PROFILE_DETAIL）
   -h, --help  このヘルプを表示する
 
 shem rip verifies the supported PDF/X-4 input rules before publishing TIFFs.
@@ -25,11 +26,17 @@ struct Args<'a> {
     job: &'a str,
     output: &'a str,
     profile: Option<crate::profile::ProfileFormat>,
+    profile_detail: bool,
 }
 
-fn parse(args: &[String], profile_env: Option<String>) -> Result<Args<'_>, String> {
+fn parse(
+    args: &[String],
+    profile_env: Option<String>,
+    profile_detail_env: Option<String>,
+) -> Result<Args<'_>, String> {
     let (mut input, mut plates, mut job, mut output) = (None, None, None, None);
     let mut profile = None;
+    let mut profile_detail = false;
     let mut it = args.iter().map(String::as_str).peekable();
     while let Some(arg) = it.next() {
         if let Some(parsed) = crate::profile::parse_profile_flag(arg, it.peek().copied()) {
@@ -46,6 +53,8 @@ fn parse(args: &[String], profile_env: Option<String>) -> Result<Args<'_>, Strin
             "--plates" => &mut plates,
             "--job" => &mut job,
             "--output" => &mut output,
+            "--profile-detail" if !std::mem::replace(&mut profile_detail, true) => continue,
+            "--profile-detail" => return Err("--profile-detail is given twice".to_owned()),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             path => {
                 if input.replace(path).is_some() {
@@ -62,12 +71,19 @@ fn parse(args: &[String], profile_env: Option<String>) -> Result<Args<'_>, Strin
             return Err(format!("{arg} is given twice"));
         }
     }
+    let profile = crate::profile::resolve_profile_option(profile, profile_env.as_deref())?;
+    let profile_detail = crate::profile::resolve_profile_detail_option(
+        profile.is_some(),
+        profile_detail,
+        profile_detail_env.as_deref(),
+    )?;
     Ok(Args {
         input: input.ok_or("rip needs one INPUT.pdf")?,
         plates: plates.ok_or("--plates is required")?,
         job: job.ok_or("--job is required")?,
         output: output.ok_or("--output is required")?,
-        profile: crate::profile::resolve_profile_option(profile, profile_env.as_deref())?,
+        profile,
+        profile_detail,
     })
 }
 
@@ -78,7 +94,11 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
         let _ = write!(out, "{HELP}");
         return 0;
     }
-    let args = match parse(args, std::env::var("SHEM_PROFILE").ok()) {
+    let args = match parse(
+        args,
+        std::env::var("SHEM_PROFILE").ok(),
+        std::env::var("SHEM_PROFILE_DETAIL").ok(),
+    ) {
         Ok(args) => args,
         Err(message) => {
             let _ = writeln!(err, "shem: {message}\n{HELP}");
@@ -87,7 +107,7 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     };
     let guard = args
         .profile
-        .map(|_| crate::profile::SessionGuard::start("rip", 1));
+        .map(|_| crate::profile::SessionGuard::start("rip", 1, args.profile_detail));
     let code = match produce(&args) {
         Ok(ignored_halftone) => {
             if ignored_halftone {

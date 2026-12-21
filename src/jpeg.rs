@@ -1489,23 +1489,58 @@ pub(super) fn assemble_image(
             .zip(rows.iter_mut())
             .for_each(|(((p, _), &m), row)| upsample_row(p, m, y, w, row));
         let out = &mut samples[y * w * count..(y + 1) * w * count];
-        (0..w).for_each(|x| {
-            let pixel = &mut out[x * count..(x + 1) * count];
-            match transform {
-                Transform::None => {
-                    (0..count).for_each(|k| pixel[k] = to_eight_bits(rows[k][x], precision));
+        match (transform, precision) {
+            (Transform::None, 8) => {
+                for x in 0..w {
+                    let pixel = &mut out[x * count..(x + 1) * count];
+                    for k in 0..count {
+                        pixel[k] = rows[k][x] as u8;
+                    }
                 }
-                Transform::YCbCr => {
+            }
+            (Transform::None, _) => {
+                for x in 0..w {
+                    let pixel = &mut out[x * count..(x + 1) * count];
+                    for k in 0..count {
+                        pixel[k] = to_eight_bits(rows[k][x], precision);
+                    }
+                }
+            }
+            (Transform::YCbCr, 8) => {
+                for x in 0..w {
+                    let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], 8);
+                    let pixel = &mut out[x * 3..(x + 1) * 3];
+                    pixel[0] = rgb[0] as u8;
+                    pixel[1] = rgb[1] as u8;
+                    pixel[2] = rgb[2] as u8;
+                }
+            }
+            (Transform::YCbCr, _) => {
+                for x in 0..w {
                     let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], precision);
+                    let pixel = &mut out[x * 3..(x + 1) * 3];
                     (0..3).for_each(|k| pixel[k] = to_eight_bits(rgb[k], precision));
                 }
-                Transform::Ycck => {
+            }
+            (Transform::Ycck, 8) => {
+                for x in 0..w {
+                    let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], 8);
+                    let pixel = &mut out[x * 4..(x + 1) * 4];
+                    pixel[0] = (max - rgb[0]) as u8;
+                    pixel[1] = (max - rgb[1]) as u8;
+                    pixel[2] = (max - rgb[2]) as u8;
+                    pixel[3] = rows[3][x] as u8;
+                }
+            }
+            (Transform::Ycck, _) => {
+                for x in 0..w {
                     let rgb = ycbcr_to_rgb([rows[0][x], rows[1][x], rows[2][x]], precision);
+                    let pixel = &mut out[x * 4..(x + 1) * 4];
                     (0..3).for_each(|k| pixel[k] = to_eight_bits(max - rgb[k], precision));
                     pixel[3] = to_eight_bits(rows[3][x], precision);
                 }
             }
-        });
+        }
     });
     Image {
         width,

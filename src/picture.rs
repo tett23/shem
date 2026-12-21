@@ -330,7 +330,7 @@ fn check_keys(dict: &Dict, kind: u8) -> Result<()> {
 }
 
 /// The samples of an image, after the filter.
-enum Samples {
+pub(super) enum Samples {
     /// Packed rows of `bits` bits per component, a row's end on a byte.
     Packed { data: Vec<u8>, bits: u32 },
     /// 8-bit samples after the colour transform of the JPEG.
@@ -469,7 +469,7 @@ pub(crate) struct Colors<'s> {
     space: &'s ColorSpace,
     rendering: Rendering,
     ranges: Vec<[Fixed; 2]>,
-    table: HashMap<Vec<u8>, [u8; 3]>,
+    table: HashMap<[u8; crate::content::MAX_COMPONENTS], [u8; 3]>,
 }
 
 impl<'s> Colors<'s> {
@@ -494,20 +494,21 @@ impl<'s> Colors<'s> {
 
     /// The color of 8-bit components, each mapped to its range.
     pub(crate) fn get(&mut self, comps: &[u8]) -> Result<[u8; 3]> {
-        if let Some(&color) = self.table.get(comps) {
+        let mut key = [0u8; crate::content::MAX_COMPONENTS];
+        key[..comps.len()].copy_from_slice(comps);
+        if let Some(&color) = self.table.get(&key) {
             return Ok(color);
         }
         let last = Fixed::from_int(255)?;
-        let values = comps
-            .iter()
-            .zip(&self.ranges)
-            .map(|(&c, &[lo, hi])| {
-                interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let color = self.space.rgb_with(&values, self.rendering)?;
+        let mut values = [Fixed::ZERO; crate::content::MAX_COMPONENTS];
+        for ((&c, &[lo, hi]), out) in comps.iter().zip(&self.ranges).zip(&mut values) {
+            *out = interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)?;
+        }
+        let color = self
+            .space
+            .rgb_with(&values[..comps.len()], self.rendering)?;
         if self.table.len() < MAX_COLORS {
-            self.table.insert(comps.to_vec(), color);
+            self.table.insert(key, color);
         }
         Ok(color)
     }
@@ -577,13 +578,6 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
     };
     let decoding = Decoding::new(decode_pairs(doc, dict, n)?, &space, raw_bits);
     let row_bytes = (width * n * raw_bits as usize).div_ceil(8);
-    let raw = |i: usize, k: usize| match &samples {
-        Samples::Jpeg(data) => u32::from(data[i * n + k]),
-        Samples::Packed { data, bits } => {
-            let (y, x) = (i / width, i % width);
-            packed(&data[y * row_bytes..], x * n + k, *bits)
-        }
-    };
     // The SMask wins over a Mask (ISO 32000-2 8.9.6.1).
     let (soft, matte) = match soft_mask(doc, dict)? {
         Some((mask, matte)) => (Some(mask), matte),
@@ -593,7 +587,9 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
         Some(mask) => Some(mask),
         None => match image_mask(doc, dict, n)? {
             Some(MaskEntry::Stencil(mask)) => Some(mask),
-            Some(MaskEntry::Key(ranges)) => Some(key_mask(&ranges, width, height, n, raw)),
+            Some(MaskEntry::Key(ranges)) => Some(key_mask_samples(
+                &ranges, width, height, n, &samples, row_bytes,
+            )),
             None => None,
         },
     };
@@ -619,21 +615,67 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
         _ => None,
     };
     let mut rgb = vec![0u8; width * height * 3];
-    let mut comps = [0u8; crate::content::MAX_COMPONENTS];
-    // The colors of the samples of another space, computed once each.
     let ranges: Vec<[Fixed; 2]> = (0..n).map(|k| decoding.range(k)).collect();
-    let mut colors = match &space {
-        Space::Other(other) => Some(Colors::with_ranges(other, rendering, ranges)),
-        _ => None,
+    let eight_bit_bytes: Option<&[u8]> = match &samples {
+        Samples::Jpeg(data) => Some(data.as_slice()),
+        Samples::Packed { data, bits: 8 } => Some(data.as_slice()),
+        Samples::Packed { .. } => None,
     };
-    rgb.as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .enumerate()
-        .try_for_each(|(i, out)| {
+    if matte.is_none()
+        && let Some(bytes) = eight_bit_bytes
+        && (matches!(decoding, Decoding::Identity) || matches!(space, Space::Other(_)))
+    {
+        match &space {
+            Space::Device(Device::Rgb) => rgb.copy_from_slice(bytes),
+            Space::Device(Device::Gray) => {
+                for (&g, out) in bytes.iter().zip(rgb.as_chunks_mut::<3>().0) {
+                    out[0] = g;
+                    out[1] = g;
+                    out[2] = g;
+                }
+            }
+            Space::Device(Device::Cmyk) => {
+                for (cmyk, out) in bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(rgb.as_chunks_mut::<3>().0)
+                {
+                    out.copy_from_slice(&Device::Cmyk.rgb8(cmyk));
+                }
+            }
+            Space::Indexed { hival, palette } => {
+                let hival = *hival;
+                for (&index, out) in bytes.iter().zip(rgb.as_chunks_mut::<3>().0) {
+                    if index > hival {
+                        return Err(Error::new(format!(
+                            "index {index} out of range of an Indexed color space of hival {hival}"
+                        )));
+                    }
+                    out.copy_from_slice(&palette[usize::from(index)]);
+                }
+            }
+            Space::Other(other) => {
+                let mut colors = Colors::with_ranges(other, rendering, ranges);
+                for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
+                    out.copy_from_slice(&colors.get(comp)?);
+                }
+            }
+        }
+    } else {
+        let mut comps = [0u8; crate::content::MAX_COMPONENTS];
+        let mut colors = match &space {
+            Space::Other(other) => Some(Colors::with_ranges(other, rendering, ranges)),
+            _ => None,
+        };
+        let mut convert_pixel = |out: &mut [u8],
+                                 alpha_val: Option<u8>,
+                                 raw_at: &dyn Fn(usize) -> u32,
+                                 byte_at: &dyn Fn(usize) -> u8|
+         -> Result<()> {
             let color = match &space {
                 Space::Indexed { hival, palette } => {
-                    let index = decoding.index(raw(i, 0));
+                    let index = decoding.index(raw_at(0));
                     if !(0..=i128::from(*hival)).contains(&index) {
                         return Err(Error::new(format!(
                             "index {index} out of range of an Indexed color space of hival {hival}"
@@ -642,17 +684,13 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
                     palette[index as usize]
                 }
                 _ => {
-                    (0..n).for_each(|k| {
-                        let c = match &samples {
-                            Samples::Jpeg(_) => raw(i, k) as u8,
-                            Samples::Packed { bits, .. } => eight_bits(raw(i, k), *bits),
-                        };
-                        comps[k] = decoding.device(k, c);
-                    });
-                    if let Some((matte, alpha)) = &matte {
-                        (0..n).for_each(|k| {
-                            comps[k] = unmatte(comps[k], alpha[i], matte[k], decoding.range(k));
-                        });
+                    for (k, c) in comps.iter_mut().enumerate().take(n) {
+                        *c = decoding.device(k, byte_at(k));
+                    }
+                    if let (Some((matte_vals, _)), Some(a)) = (&matte, alpha_val) {
+                        for k in 0..n {
+                            comps[k] = unmatte(comps[k], a, matte_vals[k], decoding.range(k));
+                        }
                     }
                     match &space {
                         Space::Device(d) => d.rgb8(&comps[..n]),
@@ -665,7 +703,46 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
             };
             out.copy_from_slice(&color);
             Ok(())
-        })?;
+        };
+        match &samples {
+            Samples::Jpeg(data) => {
+                let row_len = width * n;
+                for y in 0..height {
+                    let row = &data[y * row_len..(y + 1) * row_len];
+                    let out_row = &mut rgb[y * width * 3..(y + 1) * width * 3];
+                    let alpha_row = matte.as_ref().map(|(_, a)| &a[y * width..(y + 1) * width]);
+                    for x in 0..width {
+                        let px = &row[x * n..(x + 1) * n];
+                        let a = alpha_row.map(|r| r[x]);
+                        convert_pixel(
+                            &mut out_row[x * 3..(x + 1) * 3],
+                            a,
+                            &|k| u32::from(px[k]),
+                            &|k| px[k],
+                        )?;
+                    }
+                }
+            }
+            Samples::Packed { data, bits } => {
+                let bits = *bits;
+                for y in 0..height {
+                    let row = &data[y * row_bytes..];
+                    let out_row = &mut rgb[y * width * 3..(y + 1) * width * 3];
+                    let alpha_row = matte.as_ref().map(|(_, a)| &a[y * width..(y + 1) * width]);
+                    for x in 0..width {
+                        let base = x * n;
+                        let a = alpha_row.map(|r| r[x]);
+                        convert_pixel(
+                            &mut out_row[x * 3..(x + 1) * 3],
+                            a,
+                            &|k| packed(row, base + k, bits),
+                            &|k| eight_bits(packed(row, base + k, bits), bits),
+                        )?;
+                    }
+                }
+            }
+        }
+    }
     // A space whose colorants are all None paints nothing (docs/adr/0065).
     let mask = if visible {
         mask
@@ -743,7 +820,8 @@ fn image_mask(doc: &Document, dict: &Dict, n: usize) -> Result<Option<MaskEntry>
 /// The opacity of a color key mask: 0 for the samples whose components
 /// are all within their ranges, ends included, before `Decode`, and 255
 /// for the others (docs/adr/0068).
-fn key_mask(
+#[allow(dead_code)]
+pub(super) fn key_mask(
     ranges: &[[i64; 2]],
     width: usize,
     height: usize,
@@ -759,6 +837,65 @@ fn key_mask(
             if keyed { 0 } else { 255 }
         })
         .collect();
+    Mask {
+        width,
+        height,
+        alpha,
+    }
+}
+
+pub(super) fn key_mask_samples(
+    ranges: &[[i64; 2]],
+    width: usize,
+    height: usize,
+    n: usize,
+    samples: &Samples,
+    row_bytes: usize,
+) -> Mask {
+    let mut alpha = Vec::with_capacity(width * height);
+    match samples {
+        Samples::Jpeg(data) => {
+            let row_len = width * n;
+            for y in 0..height {
+                let row = &data[y * row_len..];
+                for x in 0..width {
+                    let px = &row[x * n..];
+                    let keyed = (0..n).all(|k| {
+                        let [lo, hi] = ranges[k];
+                        (lo..=hi).contains(&i64::from(px[k]))
+                    });
+                    alpha.push(if keyed { 0 } else { 255 });
+                }
+            }
+        }
+        Samples::Packed { data, bits: 8 } => {
+            for y in 0..height {
+                let row = &data[y * row_bytes..];
+                for x in 0..width {
+                    let px = &row[x * n..];
+                    let keyed = (0..n).all(|k| {
+                        let [lo, hi] = ranges[k];
+                        (lo..=hi).contains(&i64::from(px[k]))
+                    });
+                    alpha.push(if keyed { 0 } else { 255 });
+                }
+            }
+        }
+        Samples::Packed { data, bits } => {
+            let bits = *bits;
+            for y in 0..height {
+                let row = &data[y * row_bytes..];
+                for x in 0..width {
+                    let base = x * n;
+                    let keyed = (0..n).all(|k| {
+                        let [lo, hi] = ranges[k];
+                        (lo..=hi).contains(&i64::from(packed(row, base + k, bits)))
+                    });
+                    alpha.push(if keyed { 0 } else { 255 });
+                }
+            }
+        }
+    }
     Mask {
         width,
         height,
@@ -840,12 +977,19 @@ fn load_mask_with(
         Samples::Jpeg(_) => unreachable!("the filter is not DCTDecode"),
     };
     let row_bytes = (width * bits as usize).div_ceil(8);
-    let alpha = (0..width * height)
-        .map(|i| {
-            let v = packed(&data[(i / width) * row_bytes..], i % width, bits);
-            decoding.device(0, eight_bits(v, bits))
-        })
-        .collect();
+    let alpha = if bits == 8 && matches!(decoding, Decoding::Identity) {
+        data
+    } else {
+        let mut alpha = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let row = &data[y * row_bytes..];
+            for x in 0..width {
+                let v = packed(row, x, bits);
+                alpha.push(decoding.device(0, eight_bits(v, bits)));
+            }
+        }
+        alpha
+    };
     Ok((
         Mask {
             width,
@@ -902,12 +1046,14 @@ pub(crate) fn stencil(
         Samples::Jpeg(_) => unreachable!("the filter is not DCTDecode"),
     };
     let row_bytes = width.div_ceil(8);
-    let alpha = (0..width * height)
-        .map(|i| {
-            let v = packed(&data[(i / width) * row_bytes..], i % width, 1);
-            if (v == 1) == paint_one { 255 } else { 0 }
-        })
-        .collect();
+    let mut alpha = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let row = &data[y * row_bytes..];
+        for x in 0..width {
+            let v = (row[x / 8] >> (7 - (x % 8))) & 1;
+            alpha.push(if (v == 1) == paint_one { 255 } else { 0 });
+        }
+    }
     Ok(Mask {
         width,
         height,
@@ -1104,12 +1250,22 @@ impl Axis {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DirectCopy {
+    x_left: i64,
+    y_top: i64,
+    flip_x: bool,
+    flip_y: bool,
+}
+
 /// The inverse of the CTM of an image, from the centers of the pixels to
 /// 2^−16 sample units of the image and of its mask (docs/adr/0027).
 pub struct Mapping {
     u: Axis,
     v: Axis,
     mask: Option<(Axis, Axis)>,
+    axis_aligned: bool,
+    direct: Option<DirectCopy>,
 }
 
 /// The raw values of a CTM whose corners map within the device
@@ -1137,6 +1293,29 @@ impl Mapping {
         if det == 0 {
             return Ok(None);
         }
+        let axis_aligned = b == 0 && c == 0;
+        let frac_mask = (1i128 << 32) - 1;
+        let direct = if axis_aligned
+            && (e & frac_mask) == 0
+            && (f & frac_mask) == 0
+            && a.unsigned_abs() == (width as u128) << 32
+            && d.unsigned_abs() == (height as u128) << 32
+        {
+            let e_px = (e >> 32) as i64;
+            let f_px = (f >> 32) as i64;
+            let flip_x = a < 0;
+            let flip_y = d > 0;
+            let x_left = if flip_x { e_px - width as i64 } else { e_px };
+            let y_top = if flip_y { f_px } else { f_px - height as i64 };
+            Some(DirectCopy {
+                x_left,
+                y_top,
+                flip_x,
+                flip_y,
+            })
+        } else {
+            None
+        };
         // The center of the pixel (0, 0) is (2^31, 2^31) in raw units, and
         // a pixel is 2^32.
         let half = 1i128 << 31;
@@ -1164,6 +1343,8 @@ impl Mapping {
             u,
             v,
             mask: mask.map(|(w, h)| axes(w, h)),
+            axis_aligned,
+            direct,
         }))
     }
 }
@@ -1207,43 +1388,81 @@ fn corners(
     )
 }
 
+/// The RGB of the image at precomputed sample indices `(i0, i1, j0, j1)`
+/// and weights `(fx, fy)` in 2^−16 units, with the opacity `alpha` of each
+/// sample ([`Picture::opacities`]) (docs/adr/0061).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn sample_at(
+    picture: &Picture,
+    alpha: Option<&[u8]>,
+    i0: usize,
+    i1: usize,
+    j0: usize,
+    j1: usize,
+    fx: u64,
+    fy: u64,
+) -> [u8; 3] {
+    let rgb = &picture.rgb;
+    if fx == 0 && fy == 0 {
+        let idx = (j0 * picture.width + i0) * 3;
+        return [rgb[idx], rgb[idx + 1], rgb[idx + 2]];
+    }
+    let row0 = j0 * picture.width;
+    let row1 = j1 * picture.width;
+    let s00 = row0 + i0;
+    let s10 = row0 + i1;
+    let s01 = row1 + i0;
+    let s11 = row1 + i1;
+    let (gx, gy) = ((1 << 16) - fx, (1 << 16) - fy);
+    if let Some(a) = alpha {
+        let a0 = u64::from(a[s00]);
+        let a1 = u64::from(a[s10]);
+        let a2 = u64::from(a[s01]);
+        let a3 = u64::from(a[s11]);
+        if [a0, a1, a2, a3] != [255; 4] {
+            let w0 = gx * gy * a0;
+            let w1 = fx * gy * a1;
+            let w2 = gx * fy * a2;
+            let w3 = fx * fy * a3;
+            let d = w0 + w1 + w2 + w3;
+            if d > 0 {
+                let p00 = s00 * 3;
+                let p10 = s10 * 3;
+                let p01 = s01 * 3;
+                let p11 = s11 * 3;
+                return std::array::from_fn(|k| {
+                    let n = w0 * u64::from(rgb[p00 + k])
+                        + w1 * u64::from(rgb[p10 + k])
+                        + w2 * u64::from(rgb[p01 + k])
+                        + w3 * u64::from(rgb[p11 + k]);
+                    let (q, r) = (n / d, n % d);
+                    let up = 2 * r > d || (2 * r == d && q & 1 == 1);
+                    (q + u64::from(up)) as u8
+                });
+            }
+        }
+    }
+    let p00 = s00 * 3;
+    let p10 = s10 * 3;
+    let p01 = s01 * 3;
+    let p11 = s11 * 3;
+    std::array::from_fn(|k| {
+        let top = u64::from(rgb[p00 + k]) * gx + u64::from(rgb[p10 + k]) * fx;
+        let bot = u64::from(rgb[p01 + k]) * gx + u64::from(rgb[p11 + k]) * fx;
+        let sum = top * gy + bot * fy;
+        let (q, r) = (sum >> 32, sum & ((1 << 32) - 1));
+        let up = r > 1 << 31 || (r == 1 << 31 && q & 1 == 1);
+        (q + u64::from(up)) as u8
+    })
+}
+
 /// The RGB of the image at `(u, v)` in 2^−16 sample units, before it is
 /// composited, with the opacity `alpha` of each sample
 /// ([`Picture::opacities`]) (docs/adr/0061).
 pub(crate) fn sample(picture: &Picture, alpha: Option<&[u8]>, u: i128, v: i128) -> [u8; 3] {
     let (i0, i1, j0, j1, fx, fy) = corners(u, v, picture.width, picture.height);
-    let samples = [(i0, j0), (i1, j0), (i0, j1), (i1, j1)].map(|(i, j)| j * picture.width + i);
-    let rgb = &picture.rgb;
-    let plain = || {
-        std::array::from_fn(|k| {
-            let [p00, p10, p01, p11] = samples.map(|n| rgb[n * 3 + k]);
-            bilinear(p00, p10, p01, p11, fx, fy)
-        })
-    };
-    let Some(alpha) = alpha.map(|a| samples.map(|n| u64::from(a[n]))) else {
-        return plain();
-    };
-    if alpha == [255; 4] {
-        return plain();
-    }
-    // The weights of docs/adr/0027 times the opacities: D < 2^40 and
-    // N < 2^48.
-    let (fx, fy) = (fx as u64, fy as u64);
-    let (gx, gy) = ((1 << 16) - fx, (1 << 16) - fy);
-    let weights = [gx * gy, fx * gy, gx * fy, fx * fy];
-    let weighted: [u64; 4] = std::array::from_fn(|n| weights[n] * alpha[n]);
-    let d: u64 = weighted.iter().sum();
-    if d == 0 {
-        return plain();
-    }
-    std::array::from_fn(|k| {
-        let n: u64 = (0..4)
-            .map(|m| weighted[m] * u64::from(rgb[samples[m] * 3 + k]))
-            .sum();
-        let (q, r) = (n / d, n % d);
-        let up = 2 * r > d || (2 * r == d && q & 1 == 1);
-        (q + u64::from(up)) as u8
-    })
+    sample_at(picture, alpha, i0, i1, j0, j1, fx as u64, fy as u64)
 }
 
 /// Multiplies the coverages `values` of the pixels `x0..` of row `y` by
@@ -1265,11 +1484,168 @@ pub fn stencil_row(mapping: &Mapping, picture: &Picture, y: usize, x0: usize, va
     });
 }
 
+/// The opacity of the mask at precomputed indices and weights.
+#[inline]
+fn sample_mask_at(mask: &Mask, i0: usize, i1: usize, j0: usize, j1: usize, fx: u64, fy: u64) -> u8 {
+    let row0 = j0 * mask.width;
+    let row1 = j1 * mask.width;
+    if fx == 0 && fy == 0 {
+        return mask.alpha[row0 + i0];
+    }
+    bilinear(
+        mask.alpha[row0 + i0],
+        mask.alpha[row0 + i1],
+        mask.alpha[row1 + i0],
+        mask.alpha[row1 + i1],
+        fx as i128,
+        fy as i128,
+    )
+}
+
 /// The opacity of the mask at `(u, v)` in 2^−16 units of the mask.
 fn sample_mask(mask: &Mask, u: i128, v: i128) -> u8 {
     let (i0, i1, j0, j1, fx, fy) = corners(u, v, mask.width, mask.height);
-    let at = |i: usize, j: usize| mask.alpha[j * mask.width + i];
-    bilinear(at(i0, j0), at(i1, j0), at(i0, j1), at(i1, j1), fx, fy)
+    sample_mask_at(mask, i0, i1, j0, j1, fx as u64, fy as u64)
+}
+
+#[inline]
+fn clamp_axis_coord(c: i128, len: usize) -> (usize, usize, u64) {
+    let (i0, f) = split(c);
+    let max_i = len as i128 - 1;
+    (
+        i0.clamp(0, max_i) as usize,
+        (i0 + 1).clamp(0, max_i) as usize,
+        f as u64,
+    )
+}
+
+fn fill_axis_table(
+    axis: &Axis,
+    len: usize,
+    x_start: usize,
+    x_end: usize,
+    out: &mut Vec<(usize, usize, u64)>,
+) {
+    out.clear();
+    if x_start >= x_end {
+        return;
+    }
+    out.reserve(x_end - x_start);
+    let mut u = axis.at(x_start, 0);
+    for x in x_start..x_end {
+        out.push(clamp_axis_coord(u.units(), len));
+        u = axis.next(u, x + 1, 0);
+    }
+}
+
+fn axis_x_bounds(path: &Path, width: usize, clip: Option<&Clip>) -> (usize, usize) {
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    for &(px, _) in path.points() {
+        min_x = min_x.min(px);
+        max_x = max_x.max(px);
+    }
+    if min_x > max_x {
+        return (0, 0);
+    }
+    let mut x0 = (min_x.div_euclid(256) - 1).max(0) as usize;
+    let mut x1 = ((max_x + 255).div_euclid(256) + 1).clamp(0, width as i32) as usize;
+    if let Some((bx0, _, bx1, _)) = clip.and_then(Clip::bounds) {
+        x0 = x0.max(bx0);
+        x1 = x1.min(bx1);
+    }
+    if x0 >= x1 { (0, 0) } else { (x0, x1) }
+}
+
+fn draw_direct(canvas: &mut Canvas, direct: DirectCopy, picture: &Picture, clip: Option<&Clip>) {
+    let (width, height) = (canvas.width, canvas.height);
+    let mut x0 = direct.x_left.max(0);
+    let mut x1 = (direct.x_left + picture.width as i64).min(width as i64);
+    let mut y0 = direct.y_top.max(0);
+    let mut y1 = (direct.y_top + picture.height as i64).min(height as i64);
+    if let Some(c) = clip {
+        let Some((bx0, by0, bx1, by1)) = c.bounds() else {
+            return;
+        };
+        x0 = x0.max(bx0 as i64);
+        x1 = x1.min(bx1 as i64);
+        y0 = y0.max(by0 as i64);
+        y1 = y1.min(by1 as i64);
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let (x0_u, x1_u) = (x0 as usize, x1 as usize);
+    for y in y0..y1 {
+        let dy = (y - direct.y_top) as usize;
+        let img_y = if direct.flip_y {
+            picture.height - 1 - dy
+        } else {
+            dy
+        };
+        let src_row = &picture.rgb[img_y * picture.width * 3..(img_y + 1) * picture.width * 3];
+        let dst_row = &mut canvas.pixels[(y as usize * width * 3)..][..width * 3];
+        match clip {
+            None => {
+                if !direct.flip_x {
+                    let sx0 = (x0 - direct.x_left) as usize;
+                    let sx1 = (x1 - direct.x_left) as usize;
+                    dst_row[x0_u * 3..x1_u * 3].copy_from_slice(&src_row[sx0 * 3..sx1 * 3]);
+                } else {
+                    for x in x0..x1 {
+                        let img_x = picture.width - 1 - (x - direct.x_left) as usize;
+                        dst_row[x as usize * 3..][..3].copy_from_slice(&src_row[img_x * 3..][..3]);
+                    }
+                }
+            }
+            Some(c) => {
+                let Some((range, clips)) = c.span(y as usize, x0_u, x1_u) else {
+                    continue;
+                };
+                if !direct.flip_x {
+                    let mut i = 0;
+                    while i < clips.len() {
+                        let ca = clips[i];
+                        if ca == 255 {
+                            let start = i;
+                            while i < clips.len() && clips[i] == 255 {
+                                i += 1;
+                            }
+                            let xs = range.start + start;
+                            let xe = range.start + i;
+                            let sxs = (xs as i64 - direct.x_left) as usize;
+                            let sxe = (xe as i64 - direct.x_left) as usize;
+                            dst_row[xs * 3..xe * 3].copy_from_slice(&src_row[sxs * 3..sxe * 3]);
+                        } else {
+                            if ca > 0 {
+                                let x = range.start + i;
+                                let img_x = (x as i64 - direct.x_left) as usize;
+                                let p = &mut dst_row[x * 3..][..3];
+                                let s = &src_row[img_x * 3..][..3];
+                                (0..3).for_each(|k| p[k] = composite(s[k], ca, p[k]));
+                            }
+                            i += 1;
+                        }
+                    }
+                } else {
+                    for (i, &ca) in clips.iter().enumerate() {
+                        if ca == 0 {
+                            continue;
+                        }
+                        let x = range.start + i;
+                        let img_x = picture.width - 1 - (x as i64 - direct.x_left) as usize;
+                        let p = &mut dst_row[x * 3..][..3];
+                        let s = &src_row[img_x * 3..][..3];
+                        if ca == 255 {
+                            p.copy_from_slice(s);
+                        } else {
+                            (0..3).for_each(|k| p[k] = composite(s[k], ca, p[k]));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Draws `picture` within `path`, the parallelogram of its unit square,
@@ -1288,8 +1664,87 @@ pub fn draw(
     if clip.is_some_and(Clip::is_empty) {
         return;
     }
+    if picture.mask.is_none()
+        && !picture.stencil
+        && capture.is_none()
+        && let Some(direct) = mapping.direct
+    {
+        draw_direct(canvas, direct, picture, clip);
+        return;
+    }
     let (width, height) = (canvas.width, canvas.height);
     let alpha = picture.opacities();
+    if mapping.axis_aligned {
+        let (x_start, x_end) = axis_x_bounds(path, width, clip);
+        let mut u_table = std::mem::take(&mut scratch.u_table);
+        let mut mu_table = std::mem::take(&mut scratch.mu_table);
+        fill_axis_table(&mapping.u, picture.width, x_start, x_end, &mut u_table);
+        if let (Some(mask), Some((mu_axis, _))) = (&picture.mask, mapping.mask) {
+            fill_axis_table(&mu_axis, mask.width, x_start, x_end, &mut mu_table);
+        }
+        visit_rows(
+            path,
+            FillRule::NonZero,
+            width,
+            height,
+            scratch,
+            |y, x0, alphas| {
+                let (range, clips) = match clip {
+                    None => (x0..x0 + alphas.len(), None),
+                    Some(c) => match c.span(y, x0, x0 + alphas.len()) {
+                        Some((range, clips)) => (range, Some(clips)),
+                        None => return,
+                    },
+                };
+                let alphas = &alphas[range.start - x0..range.end - x0];
+                let (j0, j1, fy) = clamp_axis_coord(mapping.v.at(0, y).units(), picture.height);
+                let mv = mapping
+                    .mask
+                    .zip(picture.mask.as_ref())
+                    .map(|((_, mv_axis), mask)| {
+                        clamp_axis_coord(mv_axis.at(0, y).units(), mask.height)
+                    });
+                alphas.iter().enumerate().for_each(|(i, &a)| {
+                    let x = range.start + i;
+                    let mut opacity = a;
+                    if let (Some(mask), Some((mj0, mj1, mfy))) = (&picture.mask, mv) {
+                        let (mi0, mi1, mfx) = if x >= x_start && x < x_end {
+                            mu_table[x - x_start]
+                        } else {
+                            let mu_axis = mapping.mask.expect("mask mapping").0;
+                            clamp_axis_coord(mu_axis.at(x, y).units(), mask.width)
+                        };
+                        opacity =
+                            mul_alpha(opacity, sample_mask_at(mask, mi0, mi1, mj0, mj1, mfx, mfy));
+                    }
+                    if let Some(clips) = clips {
+                        opacity = mul_alpha(opacity, clips[i]);
+                    }
+                    if opacity > 0 {
+                        let (i0, i1, fx) = if x >= x_start && x < x_end {
+                            u_table[x - x_start]
+                        } else {
+                            clamp_axis_coord(mapping.u.at(x, y).units(), picture.width)
+                        };
+                        let rgb = sample_at(picture, alpha, i0, i1, j0, j1, fx, fy);
+                        if let Some(capture) = capture.as_deref_mut() {
+                            capture.paint_pixel(canvas, x, y, opacity, rgb);
+                        } else {
+                            let p = &mut canvas.pixels[(y * width + x) * 3..][..3];
+                            if opacity == 255 {
+                                p.copy_from_slice(&rgb);
+                            } else {
+                                (0..3).for_each(|k| p[k] = composite(rgb[k], opacity, p[k]));
+                            }
+                        }
+                    }
+                });
+            },
+        );
+        scratch.u_table = u_table;
+        scratch.mu_table = mu_table;
+        return;
+    }
     visit_rows(
         path,
         FillRule::NonZero,

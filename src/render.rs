@@ -3288,33 +3288,35 @@ impl<'a> Session<'a> {
 
     fn render_to_workspace(&self, ws: &mut Workspace, page: usize) -> Result<PageLayout> {
         let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::RenderToWorkspace);
-        if let Pages::Borrowed(pages) = self.pages {
-            let p: &'a Page = pages.get(page).ok_or_else(|| self.no_page(page))?;
-            let taken = self.parsed[page]
+        let result = if let Pages::Borrowed(pages) = self.pages
+            && let Some(p) = pages.get(page)
+            && let Some(PreparedPage { mut ops, plan }) = self.parsed[page]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if let Some(PreparedPage { mut ops, plan }) = taken {
-                return interpret_ops(
-                    (self.doc, self.dpi, (&self.fonts, &self.pictures)),
-                    p,
-                    true,
-                    ws,
-                    &mut ops,
-                    false,
-                    &mut plan.map_or(Marking::Strict, Plan::replay),
-                )
-                .map_err(|e| e.at_page(p.index + 1));
-            }
-        }
-        interpret(
-            self.doc,
-            self.page(page)?,
-            self.dpi,
-            true,
-            (&self.fonts, &self.pictures),
-            ws,
-        )
+                .take()
+        {
+            interpret_ops(
+                (self.doc, self.dpi, (&self.fonts, &self.pictures)),
+                p,
+                true,
+                ws,
+                &mut ops,
+                false,
+                &mut plan.map_or(Marking::Strict, Plan::replay),
+            )
+            .map_err(|e| e.at_page(p.index + 1))
+        } else {
+            interpret(
+                self.doc,
+                self.page(page)?,
+                self.dpi,
+                true,
+                (&self.fonts, &self.pictures),
+                ws,
+            )
+        };
+        crate::profile::add_canvas_fill_ns(ws.scratch.take_canvas_fill_ns());
+        result
     }
 
     /// Checks the pages on at most `jobs` threads, and returns the error of
@@ -3391,15 +3393,37 @@ impl<'a> Session<'a> {
         E: Send,
         F: Fn(usize, &Canvas) -> std::result::Result<(), E> + Sync,
     {
+        self.render_pages_with(pages, jobs, || (), |(), page, canvas| consume(page, canvas))
+    }
+
+    /// Like [`render_pages`], but allocates one `S` per worker thread with `init`
+    /// and passes it to `consume` for every page rendered by that worker.
+    pub fn render_pages_with<S, E, I, F>(
+        &self,
+        pages: &[usize],
+        jobs: NonZeroUsize,
+        init: I,
+        consume: F,
+    ) -> std::result::Result<(), PageError<E>>
+    where
+        E: Send,
+        I: Fn() -> S + Sync,
+        F: Fn(&mut S, usize, &Canvas) -> std::result::Result<(), E> + Sync,
+    {
         pages
             .iter()
             .try_for_each(|&p| self.page(p).map(|_| ()))
             .map_err(PageError::Render)?;
-        crate::parallel::run_with(pages.len(), jobs, Workspace::default, |ws, k| {
-            let canvas = self.render_with(ws, pages[k]).map_err(PageError::Render)?;
-            crate::profile::add_worker_page();
-            consume(pages[k], canvas).map_err(|e| PageError::Consume(pages[k], e))
-        })
+        crate::parallel::run_with(
+            pages.len(),
+            jobs,
+            || (Workspace::default(), init()),
+            |(ws, state), k| {
+                let canvas = self.render_with(ws, pages[k]).map_err(PageError::Render)?;
+                crate::profile::add_worker_page();
+                consume(state, pages[k], canvas).map_err(|e| PageError::Consume(pages[k], e))
+            },
+        )
         .map_err(|(_, e)| e)
     }
 }
