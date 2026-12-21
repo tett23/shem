@@ -1,6 +1,6 @@
-//! Sequential DCT hierarchies (ITU-T T.81 B.3 and Annex J).
+//! Hierarchical JPEG decoding (ITU-T T.81 B.3 and Annex J).
 
-use super::{Frame, Image, corrupt, parse_frame, plane, unsupported};
+use super::{Frame, Image, corrupt, parse_frame, plane, restore_point_transform, unsupported};
 use crate::error::Result;
 
 struct ComponentHierarchy {
@@ -76,9 +76,6 @@ impl Hierarchy {
     }
 
     pub(super) fn check_frame(&self, frame: &Frame, height: u32) -> Result<()> {
-        if frame.lossless || frame.progressive || frame.coding != super::Coding::Huffman {
-            return Err(unsupported("non-sequential Huffman frame in a hierarchy"));
-        }
         if frame.precision != 8 {
             return Err(unsupported("hierarchical frame without 8-bit precision"));
         }
@@ -127,13 +124,30 @@ impl Hierarchy {
         let expansion = self.expansion.take().unwrap_or_default();
         for (fc, hc) in frame.components.iter_mut().zip(&mut self.components) {
             let (width, height) = (fc.width, fc.height);
-            let decoded = plane(fc, frame.precision, frame.differential)?;
-            let mut samples: Vec<u16> = decoded
-                .samples
-                .chunks_exact(decoded.stride)
-                .take(height)
-                .flat_map(|row| row[..width].iter().copied())
-                .collect();
+            let mut samples: Vec<u16> = if frame.lossless {
+                if !fc.scanned {
+                    return Err(corrupt(format!("component {} has no scan", fc.id)));
+                }
+                let shift = fc.point_transform;
+                std::mem::take(&mut fc.plane)
+                    .into_iter()
+                    .map(|v| {
+                        if frame.differential {
+                            v.wrapping_shl(shift)
+                        } else {
+                            restore_point_transform(v, shift, 255)
+                        }
+                    })
+                    .collect()
+            } else {
+                let decoded = plane(fc, frame.precision, frame.differential)?;
+                decoded
+                    .samples
+                    .chunks_exact(decoded.stride)
+                    .take(height)
+                    .flat_map(|row| row[..width].iter().copied())
+                    .collect()
+            };
             if let Some(reference) = hc.reference.take() {
                 for (y, row) in samples.chunks_exact_mut(width).enumerate() {
                     for (x, sample) in row.iter_mut().enumerate() {
