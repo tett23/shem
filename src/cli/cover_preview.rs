@@ -14,13 +14,15 @@ mod finishing;
 mod overlay;
 
 const HELP: &str = "usage: shem cover-preview --finishing <finishing.json> [--box trim|bleed]
-                          [--dpi <N>] [--guides] [--pp] <input.pdf> <output.png>
+                          [--dpi <N>] [--guides] [--pp] [--profile [text|json]]
+                          <input.pdf> <output.png>
 
   --finishing PATH  PDF と照合する加工指示
   --box trim|bleed  仕上がりまたは塗り足しを表示（既定 trim）
   --dpi N           描画解像度（既定 150）
   --guides          断裁とパネルの境界を表示
   --pp              finishing.json の外面の PP を概算表示
+  --profile [text|json]  フェーズ別時間と確保統計を標準エラーに出力する（既定 SHEM_PROFILE、省略時は text）
   -h, --help         このヘルプを表示する
 ";
 
@@ -32,14 +34,26 @@ struct Args<'a> {
     dpi: u32,
     guides: bool,
     pp: bool,
+    profile: Option<crate::profile::ProfileFormat>,
 }
 
-fn parse(args: &[String]) -> Result<Args<'_>, String> {
+fn parse(args: &[String], profile_env: Option<String>) -> Result<Args<'_>, String> {
     let (mut finishing, mut box_value, mut dpi) = (None, None, None);
     let (mut guides, mut pp) = (false, false);
+    let mut profile = None;
     let mut paths = Vec::with_capacity(2);
-    let mut it = args.iter().map(String::as_str);
+    let mut it = args.iter().map(String::as_str).peekable();
     while let Some(arg) = it.next() {
+        if let Some(parsed) = crate::profile::parse_profile_flag(arg, it.peek().copied()) {
+            let (fmt, consumed) = parsed?;
+            if consumed {
+                it.next();
+            }
+            if profile.replace(fmt).is_some() {
+                return Err("--profile is given twice".into());
+            }
+            continue;
+        }
         let slot = match arg {
             "--finishing" => &mut finishing,
             "--box" => &mut box_value,
@@ -84,6 +98,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         dpi,
         guides,
         pp,
+        profile: crate::profile::resolve_profile_option(profile, profile_env.as_deref())?,
     })
 }
 
@@ -94,14 +109,17 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
         let _ = write!(out, "{HELP}");
         return 0;
     }
-    let args = match parse(args) {
+    let args = match parse(args, std::env::var("SHEM_PROFILE").ok()) {
         Ok(args) => args,
         Err(message) => {
             let _ = writeln!(err, "shem: {message}\n{HELP}");
             return 64;
         }
     };
-    match preview(&args) {
+    let guard = args
+        .profile
+        .map(|_| crate::profile::SessionGuard::start("cover-preview", 1));
+    let code = match preview(&args) {
         Ok(template) => {
             if template {
                 let _ = writeln!(err, "shem: {}: design template", args.finishing);
@@ -112,14 +130,24 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
             let _ = writeln!(err, "shem: {message}");
             1
         }
+    };
+    if let (Some(fmt), Some(guard)) = (args.profile, guard)
+        && let Some(report) = guard.finish(code)
+    {
+        crate::profile::write_report(&report, fmt, err);
     }
+    code
 }
 
 fn preview(args: &Args<'_>) -> Result<bool, String> {
     let read = |path| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
-    let pdf = read(args.input)?;
-    let manifest = finishing::Finishing::parse(&read(args.finishing)?)
-        .map_err(|error| format!("{}: {error}", args.finishing))?;
+    let (pdf, manifest) = {
+        let _parse = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+        let pdf = read(args.input)?;
+        let manifest = finishing::Finishing::parse(&read(args.finishing)?)
+            .map_err(|error| format!("{}: {error}", args.finishing))?;
+        (pdf, manifest)
+    };
     if manifest.pdf_sha256 != crate::rip_input::digest(&pdf) {
         return Err(format!(
             "{}: pdfSha256: does not match the input PDF",
@@ -127,19 +155,37 @@ fn preview(args: &Args<'_>) -> Result<bool, String> {
         ));
     }
     let input_error = |error| format!("{}: {error}", args.input);
-    let doc = Document::parse(&pdf).map_err(input_error)?;
-    let media_pages = doc.pages().map_err(input_error)?;
-    manifest
-        .check_pdf(&doc, &media_pages)
-        .map_err(|error| format!("{}: {error}", args.finishing))?;
-    let pages = doc
-        .pages_with_box(NonZeroUsize::MIN, args.page_box)
-        .map_err(input_error)?;
+    let (doc, media_pages) = {
+        let _parse = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+        let doc = Document::parse(&pdf).map_err(input_error)?;
+        let media_pages = doc.pages().map_err(input_error)?;
+        (doc, media_pages)
+    };
+    {
+        let _check = crate::profile::PhaseGuard::enter(crate::profile::Phase::CheckPages);
+        manifest
+            .check_pdf(&doc, &media_pages)
+            .map_err(|error| format!("{}: {error}", args.finishing))?;
+    }
+    let pages = {
+        let _parse = crate::profile::PhaseGuard::enter(crate::profile::Phase::PdfParse);
+        doc.pages_with_box(NonZeroUsize::MIN, args.page_box)
+            .map_err(input_error)?
+    };
     let session = Session::from_pages(&doc, &pages, args.dpi)
         .with_system_font_dirs(crate::font::system_font_dirs());
-    session.check(0).map_err(input_error)?;
-    let (mut canvas, geometry) = session.render_geometry_v1(0).map_err(input_error)?;
-    overlay::apply(&mut canvas, &geometry, &manifest, args.guides, args.pp).map_err(input_error)?;
+    {
+        let _check = crate::profile::PhaseGuard::enter(crate::profile::Phase::CheckPages);
+        session.check(0).map_err(input_error)?;
+    }
+    crate::profile::set_pages(1);
+    let mut canvas = {
+        let _cov = crate::profile::PhaseGuard::enter(crate::profile::Phase::CoverPreview);
+        let (mut canvas, geometry) = session.render_geometry_v1(0).map_err(input_error)?;
+        overlay::apply(&mut canvas, &geometry, &manifest, args.guides, args.pp)
+            .map_err(input_error)?;
+        canvas
+    };
 
     let output = Path::new(args.output);
     if let Ok(target) = output.canonicalize()
@@ -153,8 +199,15 @@ fn preview(args: &Args<'_>) -> Result<bool, String> {
             args.output
         ));
     }
-    publish_png(output, &encode_png(&canvas))
-        .map_err(|error| format!("{}: {error}", args.output))?;
+    let png = {
+        let _encode = crate::profile::PhaseGuard::enter(crate::profile::Phase::EncodePng);
+        encode_png(&canvas)
+    };
+    let _ = &mut canvas;
+    {
+        let _write = crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
+        publish_png(output, &png).map_err(|error| format!("{}: {error}", args.output))?;
+    }
     Ok(manifest.template)
 }
 

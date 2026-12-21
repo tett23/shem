@@ -2026,6 +2026,7 @@ impl Canvas {
     /// `(i32, i32)` dense grid when within limits, or falling back to the
     /// `i64` sparse path; the same pixels as [`Canvas::paint`] of the coverage.
     pub fn fill(&mut self, path: &Path, rule: FillRule, rgb: [u8; 3], scratch: &mut Scratch) {
+        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
         let (width, height) = (self.width, self.height);
         // Black, the color of most fills, has no term of its own: the
         // products c · a are 0.
@@ -2098,6 +2099,7 @@ impl Canvas {
         scratch: &mut Scratch,
         clip: &Clip,
     ) {
+        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
         if clip.is_empty() {
             return;
         }
@@ -2206,6 +2208,7 @@ impl Capture {
         scratch: &mut Scratch,
         clip: Option<&Clip>,
     ) {
+        let _phase = crate::profile::PhaseGuard::enter(crate::profile::Phase::CanvasFill);
         if clip.is_some_and(Clip::is_empty) {
             return;
         }
