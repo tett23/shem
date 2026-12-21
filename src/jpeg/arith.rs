@@ -392,10 +392,14 @@ fn dc_difference(
     bins: &mut [u8; 64],
     prediction: &mut Prediction,
     (l, u): (u8, u8),
+    differential: bool,
 ) -> Result<()> {
     let st = prediction.context;
     if dec.decode(&mut bins[st]) == 0 {
         prediction.context = 0;
+        if differential {
+            prediction.last_dc = 0;
+        }
         return Ok(());
     }
     let sign = dec.decode(&mut bins[st + 1]) as usize;
@@ -410,7 +414,11 @@ fn dc_difference(
     };
     let v = magnitude_bits(dec, &mut bins[st + 14], m);
     let v = if sign == 1 { -v } else { v };
-    prediction.last_dc = (prediction.last_dc + v) & 0xFFFF;
+    prediction.last_dc = if differential {
+        v & 0xFFFF
+    } else {
+        (prediction.last_dc + v) & 0xFFFF
+    };
     Ok(())
 }
 
@@ -504,6 +512,7 @@ pub(super) fn decode_scan(
     let mut predictions = vec![Prediction::default(); scan.components.len()];
     let mut dec = Decoder::new(data, pos);
     let band = (scan.ss, scan.se, scan.al);
+    let differential = frame.differential;
     super::for_each_block(frame, scan, restart_interval, |frame, step| {
         let (n, row, col) = match step {
             Step::Restart(expected) => {
@@ -526,7 +535,13 @@ pub(super) fn decode_scan(
         let dc = conditioning.dc[td];
         match scan.kind {
             Kind::Sequential => {
-                dc_difference(&mut dec, &mut stats.dc[td], &mut predictions[n], dc)?;
+                dc_difference(
+                    &mut dec,
+                    &mut stats.dc[td],
+                    &mut predictions[n],
+                    dc,
+                    differential,
+                )?;
                 block[0] = predictions[n].last_dc as u16 as i16;
                 let kx = conditioning.ac[ta];
                 ac_coefficients(
@@ -539,7 +554,13 @@ pub(super) fn decode_scan(
                 )
             }
             Kind::DcFirst => {
-                dc_difference(&mut dec, &mut stats.dc[td], &mut predictions[n], dc)?;
+                dc_difference(
+                    &mut dec,
+                    &mut stats.dc[td],
+                    &mut predictions[n],
+                    dc,
+                    differential,
+                )?;
                 block[0] = (predictions[n].last_dc << scan.al) as i16;
                 Ok(())
             }
