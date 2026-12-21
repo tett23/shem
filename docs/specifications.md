@@ -106,7 +106,8 @@ PDF/X-4 の入力規則の検査と、`plates.json` や製版ジョブとの照�
 空白か見えない文字は、U+0000〜U+0020、U+007F〜U+00A0、U+00AD、U+061C、U+1680、U+180E、U+2000〜U+200F、U+2028〜U+202F、U+205F〜U+206F、U+3000、U+FE00〜U+FE0F、U+FEFF、U+E0000〜U+E0FFF とする。
 Unicode の文字列が分からないコードは数える。
 埋め込まれたフォントの `.notdef` と、手続きの無い Type3 のグリフは対象にしない。
-`render` と `rip` は、この警告を書かない。
+`render` は、この警告を書かない。
+`rip` は、これらの警告を書かず、代替で描く文字か、代替にグリフの無い文字があれば[エラーで止まる](#製版で止める文字)。
 
 再構築の警告は文書を読んだ直後に書き、ほかの警告は出力先を公開した後に、ページの番号の順に、同じページの中では起きた順に書く。
 同じ内容の警告は、一つの文書で一度だけ書く。
@@ -278,11 +279,35 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 出力先がすでにある場合はエラーにする。
 成功は終了 0、入力や書き出しの失敗は 1、使い方の誤りは 64 とする。
 
+#### 製版で止める文字
+
+`rip` は、埋め込まれていないフォントで文字を描く PDF では止まり、TIFF を一つも公開しない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行を書き、終了 1 とする。
+止まるのは、埋め込まれていないフォントのコードを描くときに、次のどちらかに当たる場合である。
+
+| 条件 | 内容 |
+| --- | --- |
+| 同梱の代替にグリフが無い。数えないコードは、[`separate` の `no glyph` の警告](#版ごとの-png)と同じである | `no glyph for code <コード> of <BaseFont>, which is not embedded` |
+| 代替のグリフのどれかの輪郭が空でない。描画モード 3（不可視）の文字と、非表示のオプショナルコンテンツの中の文字は数えない | `font program not embedded: <BaseFont>` |
+
+`<コード>` は、コードのバイト列を大文字の十六進で `<41>`、`<0E01>` のように書く。
+`<BaseFont>` の書き方は、[代替の警告](#埋め込まないフォントの代替)と同じである。
+場所は、ページの番号と、文字を描く演算子のオフセットである。Form の中では、オブジェクトの番号も書く。
+
+選んだだけで文字を描かないフォントと、空白のように輪郭が空のグリフでは止まらない。
+埋め込まれたフォントの `.notdef` と、手続きの無い Type3 のグリフでも止まらない。
+
+エラーは、ページの番号、演算子、文字列の中のコードの順で最初の一つだけを書く。
+引数、出力先と入力ファイル、PDF と PDF/X-4 の入力規則、`plates.json` と発注条件のエラーは、これより先に書く。
+ページの中では、ほかの分版のエラーと合わせて、先に起きたほうを書く。
+ジョブの版名と分版した版名の不一致は、そのページを描いた後に調べる。
+
 ### PDF からの製版
 
 `rip::TiffJob::render_pdf` は、PDF、必要な場合は Golem の `plates.json`、ページボックス、検査モードと CMYK 出力プロファイルの指定を受け取り、各ページの TIFF を返す（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
 プロファイルを省略した場合は、分版経路の規則で PDF/X 出力インテントを選ぶ。
 一つでもエラーがあれば、文書の TIFF を返さない。
+[製版で止める文字](#製版で止める文字)は、どちらの検査モードでも同じ内容のエラーにする（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
 
 特色のある PDF では、版 1 の `plates.json` を必須とする。
 PDF の SHA-256、復号した特色名のバイト列の集合、各色材の DeviceCMYK 代替色を照合する。
@@ -429,6 +454,7 @@ Acrobat の観測を根拠にした規則はない。
 
 再計算した連続階調、網点、総インキ量と、納品 TIFF の構造、解像度、標本、指定されたハッシュを比較する。
 再計算が停止した場合は、その工程に依存する検査を未確認として残す。
+[製版で止める文字](#製版で止める文字)があれば、計画の `mode` によらず、`rip-capability` を `unsupported` とし、`rip` と同じ場所と内容を理由に書いて、終了 1 とする。`inputConformance` の判定は変わらない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
 
 版 TIFF の属性は `stage: "tiff"` と `kind: "tag"` で照合する（[ADR 0099](adr/0099-check-selected-plate-tiff-tags.md)）。
 `point` には `page` と `plate` を指定する。
@@ -966,6 +992,8 @@ CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`
 `<BaseFont>` は単純フォントではフォントの、CIDFont では CIDFont の `BaseFont` で、0x21〜0x7E でないバイトを `#XX`（大文字の 16 進）で書く。
 警告は、フォントを `Tf` か `gs` で選んだ演算子の順に、[コマンド](#コマンド)の形で書く。ライブラリと wasm は、この警告を返さない。
 
+製版（`rip`、`rip-check` と `rip::TiffJob::render_pdf`）では、代替で文字を描かず、[エラーにする](#製版で止める文字)（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+
 ### Unicode による代替
 
 代替で描くフォントのうち、上の規則でグリフを引けないコードは、コードの Unicode の文字列で代替のフォントを選んで描く（[ADR 0077](adr/0077-shape-complex-scripts-for-substituted-fonts.md)）。
@@ -976,6 +1004,7 @@ Adobe の文字集合の CIDFont と、そのほかの CIDFont では、Type0 �
 `ToUnicode` は `beginbfchar` と `beginbfrange`（値の形と配列の形）を読み、同じコードには後の項目を使う。
 値が 512 バイトを超える項目と、サロゲートの組が壊れた項目は、無いものとする。
 文字列が決まらないコードは、グリフを描かず、送りだけを進める。
+製版では、この代替で描く文字も、グリフの無い文字も、[エラーにする](#製版で止める文字)（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
 
 文字列の文字体系は、`Script` が `Common` でも `Inherited` でもない最初の文字の `Script` とする。
 そのような文字が無ければ、最初の文字の `Script_Extensions` が一つの値ならそれとし、二つ以上なら、直前に隣り合うグリフの文字体系を含めばそれ、含まなければ `Devanagari`、`Bengali`、`Arabic`、`Han`、`Hiragana`、`Katakana`、`Hangul`、`Bopomofo` の順で最初に含まれるものとする。

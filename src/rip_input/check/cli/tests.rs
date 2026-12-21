@@ -1015,3 +1015,65 @@ fn adr0103_i3_a2_rip_gate() {
         assert!(!normal.object().unwrap().contains_key("inputConformance"));
     }
 }
+
+#[test]
+fn adr0139_i4_i5_modes_and_rip_check_agree() {
+    use crate::rip::tests::production_text;
+
+    let profile = crate::color::fixture_proof_profile();
+    let pdf = |font| production_text::pdf(&profile, &[production_text::show(font, "(A)")]);
+    let fixture = EvidenceFixture::with_pdf("unembedded-fonts", pdf("E"));
+    let plan = |mode| PDFX4_IDENTIFIER_PLAN.replace("pdfx4", mode);
+    let (code, embedded) = fixture.run(&plan("pdfx4"));
+    assert_eq!(code, 0, "{embedded:?}");
+    let conformance = |report: &Json| {
+        let report = report.object().unwrap()["inputConformance"].object();
+        let rules = report.unwrap()["rules"].array().unwrap().iter();
+        rules
+            .map(|rule| ["id", "verdict"].map(|key| rule.object().unwrap()[key].clone()))
+            .collect::<Vec<_>>()
+    };
+    let job = Job::parse(fixture.job.as_bytes()).unwrap();
+    for (font, message) in [
+        (
+            "H",
+            "page 1: offset 23: font program not embedded: Helvetica",
+        ),
+        (
+            "T",
+            "page 1: offset 23: no glyph for code <41> of Courier, which is not embedded",
+        ),
+    ] {
+        let pdf = pdf(font);
+        let manifest = fixture
+            .manifest
+            .replace(&hex(&digest(&fixture.pdf)), &hex(&digest(&pdf)));
+        std::fs::write(fixture.root.join("input.pdf"), &pdf).unwrap();
+        std::fs::write(fixture.root.join("plates.json"), &manifest).unwrap();
+        for (name, mode) in [("pdf", RipMode::Pdf), ("pdfx4", RipMode::PdfX4)] {
+            let options = PdfRipOptions {
+                mode,
+                ..PdfRipOptions::default()
+            };
+            let result = job
+                .tiff
+                .render_pdf(&pdf, Some(manifest.as_bytes()), options);
+            assert_eq!(result.unwrap_err().to_string(), message, "{name}");
+
+            let (code, report) = fixture.run(&plan(name));
+            assert_eq!(code, 1, "{name}");
+            let capability = finding(&report, "rip-capability");
+            assert_eq!(capability["status"].text(), Some("unsupported"));
+            assert_eq!(capability["reason"].text(), Some(message));
+            assert_eq!(
+                finding(&report, "tiff-1-4b")["status"].text(),
+                Some("unverified")
+            );
+            if mode == RipMode::PdfX4 {
+                assert_eq!(conformance(&report), conformance(&embedded));
+                let conformance = report.object().unwrap()["inputConformance"].object();
+                assert_eq!(conformance.unwrap()["aggregate"].text(), Some("satisfied"));
+            }
+        }
+    }
+}

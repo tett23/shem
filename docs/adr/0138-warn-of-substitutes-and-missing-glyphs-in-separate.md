@@ -1,6 +1,6 @@
 # ADR 0138: `shem separate` でフォントの代替と文字の欠けを警告する
 
-Status: accepted
+Status: superseded [{"part":"実装の位置のうち `rip` の今の出力と標準エラーを保つこと","by":["docs/adr/0139-stop-rip-on-fonts-that-are-not-embedded.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -366,6 +366,9 @@ fn adr0087_i1_screen_measurements_are_fixed() {
     assert!(angle.raw().abs_diff(Fixed::from_int(-45).unwrap().raw()) <= 16);
 }
 
+#[path = "../../tests/common/production_text.rs"]
+pub(crate) mod production_text;
+
 mod pdf_production {
     use super::*;
     use crate::color::fixture_proof_profile;
@@ -698,5 +701,50 @@ mod pdf_production {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn adr0139_i2_other_text_keeps_the_same_tiffs() {
+        let profile = fixture_proof_profile();
+        let job = tiff_job(&[]);
+        for case in production_text::cases() {
+            if case.error.is_some() {
+                continue;
+            }
+            let pdf = production_text::pdf(&profile, &case.pages);
+            let doc = crate::pdf::Document::parse(&pdf).unwrap();
+            let session = crate::render::Session::new(&doc, 72).unwrap();
+            let expected: Vec<_> = (0..case.pages.len())
+                .map(|page| {
+                    let (planar, geometry) =
+                        session.render_separations(page, Some(&profile)).unwrap();
+                    let (width, height) = (geometry.width as u32, geometry.height as u32);
+                    let tiles: Vec<_> = planar
+                        .planes
+                        .iter()
+                        .map(|plane| [tile(0, 0, width, height, &plane.samples)])
+                        .collect();
+                    let planes: Vec<_> = planar
+                        .planes
+                        .iter()
+                        .zip(&tiles)
+                        .map(|(plane, tiles)| Plane {
+                            name: &plane.name,
+                            tiles,
+                        })
+                        .collect();
+                    job.encode_page(page + 1, width, height, &planes, None)
+                        .unwrap()
+                })
+                .collect();
+            for mode in [RipMode::Pdf, RipMode::PdfX4] {
+                let options = PdfRipOptions {
+                    mode,
+                    ..Default::default()
+                };
+                let pages = job.render_pdf(&pdf, None, options);
+                assert!(pages.as_ref() == Ok(&expected), "{}: {mode:?}", case.name);
+            }
+        }
     }
 }

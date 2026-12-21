@@ -168,6 +168,11 @@ impl Separation {
         Ok(())
     }
 
+    /// Whether the planes are for the plates of a RIP job.
+    pub(super) fn in_production(&self) -> bool {
+        self.production.is_some()
+    }
+
     pub(super) fn in_process_group(&self) -> bool {
         !self.process_layers.is_empty()
     }
