@@ -92,6 +92,8 @@ adr0113_i1_i2_macos_translation_status() {
   # keeps continue-on-error: true so Rust runs independently, and exports translations_passed.
   checkout_depth=$("$yq" 'explode(.) | .jobs."rust-macos".steps[] | select(.uses != null and (.uses | test("^actions/checkout@"))) | .with."fetch-depth" // ""' "$f" | squeeze)
   printf '%s\n' "$checkout_depth" | grep -q "macos-15" || return 1
+  # `cond && 0 || 1` yields 1 because 0 is falsy in GitHub expressions.
+  printf '%s\n' "$checkout_depth" | grep -q '&& 0 ||' && return 1
 
   trans_idx=$("$yq" 'explode(.) | .jobs."rust-macos".steps | to_entries[] | select(.value.id == "translations") | .key' "$f")
   test_idx=$("$yq" 'explode(.) | .jobs."rust-macos".steps | to_entries[] | select(.value.run != null and (.value.run | test("cargo test --locked"))) | .key' "$f" | head -n 1)
