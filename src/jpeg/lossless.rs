@@ -102,6 +102,10 @@ pub(super) fn reconstruct_sample(
     (psv, first_row, initial): (usize, usize, i32),
     difference: i32,
 ) {
+    if psv == 0 {
+        plane[y * width + x] = difference as u16;
+        return;
+    }
     let at = |x: usize, y: usize| i32::from(plane[y * width + x]);
     let prediction = match (y == first_row, x == 0) {
         (true, true) => initial,
