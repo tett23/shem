@@ -73,7 +73,7 @@ v0.1 の範囲を実装した。
 | `shem.wasm` | WebAssembly。ブラウザと Deno 用（どのリリースでも同じ名前） |
 
 ```sh
-tag=v0.1.0-rc12
+tag=v0.1.0-rc13
 target=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/shem-$tag-$target.tar.gz"
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/SHA256SUMS"
