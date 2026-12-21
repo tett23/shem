@@ -128,6 +128,7 @@ pub fn to_device(ctm: &Matrix, x: Fixed, y: Fixed) -> Result<Point> {
 
 /// [`to_device`] of a point that [`fits_in_device`] has shown to fit: the
 /// same sum and the same two roundings, without the checks.
+#[inline]
 pub fn to_device_fitting(m: &Matrix, x: Fixed, y: Fixed) -> Point {
     let (x, y) = (i128::from(x.raw()), i128::from(y.raw()));
     let map = |p: Fixed, q: Fixed, t: Fixed| {
@@ -139,6 +140,7 @@ pub fn to_device_fitting(m: &Matrix, x: Fixed, y: Fixed) -> Point {
 }
 
 /// [`round_shift`] of an i64.
+#[inline]
 fn round_shift_i64(v: i64, s: u32) -> i64 {
     let q = v >> s;
     let r = v - (q << s);
@@ -165,25 +167,33 @@ fn fits_with_extent(m: &Matrix, extent: (u64, u64)) -> bool {
     fits_within(m, extent, i64::from(i32::MAX))
 }
 
-/// [`fits_with_extent`] with every unit at most `reach` in size: the
-/// points of a stroked glyph leave room for the margin of its stroke
-/// (docs/adr/0022).
-fn fits_within(m: &Matrix, (mx, my): (u64, u64), reach: i64) -> bool {
-    if reach < 2 {
-        return false;
-    }
-    // The bound of |p x + q y + t| in units of 2^-64.
+/// The upper bounds of `|p x + q y + t|` in units of 2^-64 for x and y
+/// within `extent` (docs/adr/0015, 0128).
+fn affine_bounds(m: &Matrix, (mx, my): (u64, u64)) -> (Option<u128>, Option<u128>) {
     let bound = |p: Fixed, q: Fixed, t: Fixed| -> Option<u128> {
         let px = u128::from(p.raw().unsigned_abs()).checked_mul(u128::from(mx))?;
         let qy = u128::from(q.raw().unsigned_abs()).checked_mul(u128::from(my))?;
         px.checked_add(qy)?
             .checked_add(u128::from(t.raw().unsigned_abs()) << 32)
     };
+    (bound(m.a, m.c, m.e), bound(m.b, m.d, m.f))
+}
+
+/// Whether precomputed `affine_bounds` stay within `reach` device units.
+fn bounds_within((bx, by): (Option<u128>, Option<u128>), reach: i64) -> bool {
+    if reach < 2 {
+        return false;
+    }
     // raw ≤ S / 2^32 + 1 and units ≤ raw / 2^24 + 1 ≤ reach.
     let limit: u128 = (((reach as u128 - 1) << 24) - 1) << 32;
-    [bound(m.a, m.c, m.e), bound(m.b, m.d, m.f)]
-        .iter()
-        .all(|b| b.is_some_and(|b| b <= limit))
+    bx.is_some_and(|b| b <= limit) && by.is_some_and(|b| b <= limit)
+}
+
+/// [`fits_with_extent`] with every unit at most `reach` in size: the
+/// points of a stroked glyph leave room for the margin of its stroke
+/// (docs/adr/0022).
+fn fits_within(m: &Matrix, extent: (u64, u64), reach: i64) -> bool {
+    bounds_within(affine_bounds(m, extent), reach)
 }
 
 /// The margin around the points of a path that holds the polygons
@@ -559,6 +569,33 @@ fn thousandth(value: Fixed) -> Result<Fixed> {
 
 fn outline_point_limit() -> Error {
     Error::new("text clip exceeds the outline point limit")
+}
+
+/// Specialized outline tracing for the common fitting non-clipping path
+/// without per-segment error or point-limit checks.
+fn trace_outline_fitting(
+    outline: &[Segment],
+    path: &mut Path,
+    m: &Matrix,
+    frame: &Frame,
+    flatness: i64,
+) {
+    for segment in outline {
+        match *segment {
+            Segment::Move(x, y) => path.move_to(to_device_fitting(m, x, y)),
+            Segment::Line(x, y) => path.line_to(to_device_fitting(m, x, y)),
+            Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
+                path.curve_to_flat_within(
+                    to_device_fitting(m, x1, y1),
+                    to_device_fitting(m, x2, y2),
+                    to_device_fitting(m, x3, y3),
+                    frame,
+                    flatness,
+                );
+            }
+            Segment::Close => path.close(),
+        }
+    }
 }
 
 fn trace_outline<C: Coord>(
@@ -1473,17 +1510,20 @@ impl Renderer<'_> {
         } else {
             usize::MAX
         };
-        let fits = fits_with_extent(&glyph_to_device, extent);
+        let bounds = affine_bounds(&glyph_to_device, extent);
+        let fits = bounds_within(bounds, i64::from(i32::MAX));
         // Check the controls as well as the flattened points under the
         // stroke's coordinate margin, as for the original mode 2.
         let half =
             (stroke && !affine).then(|| stroke_half_width(&self.state.ctm, self.state.line_width));
         let reach = i64::from(i32::MAX) - half.and_then(Result::ok).map_or(0, stroke_margin);
-        let within = !stroke || affine || fits_within(&glyph_to_device, extent, reach);
+        let within = !stroke || affine || bounds_within(bounds, reach);
         let mut path = std::mem::take(&mut self.glyph);
         path.clear();
         let result = (|| {
-            if draw_outline || !fits || !within {
+            if draw_outline && fits && within && !clipping {
+                trace_outline_fitting(outline, &mut path, &glyph_to_device, &frame, flatness);
+            } else if draw_outline || !fits || !within {
                 let point = |x, y| {
                     let p = if fits {
                         to_device_fitting(&glyph_to_device, x, y)

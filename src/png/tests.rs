@@ -283,7 +283,7 @@ fn reference_choose_filter(row: &[u8], prev: Option<&[u8]>) -> (u8, Vec<u8>) {
             .map(|&b| u64::from((b as i8).unsigned_abs()))
             .sum::<u64>()
     };
-    (0..5u8)
+    (0..4u8)
         .map(|k| (k, filtered(k)))
         .min_by_key(|(k, r)| (cost(r), *k))
         .unwrap_or((0, row.to_vec()))
@@ -578,6 +578,384 @@ fn adr0123_i3_png_and_zlib_round_trip_valid() {
         expected_ihdr.extend((canvas.height as u32).to_be_bytes());
         expected_ihdr.extend([8, 2, 0, 0, 0]);
         assert_eq!(cs[0].1, expected_ihdr);
+        let raw = inflate_zlib(&cs[1].1, 1 << 26).unwrap();
+        assert_eq!(unfilter(&raw, canvas.width, canvas.height), canvas.pixels);
+    }
+}
+
+#[test]
+fn adr0126_i1_choose_filter_matches_reference_on_boundaries() {
+    // 空行
+    assert_eq!(
+        choose_filter(&[], None),
+        super::reference::choose_filter(&[], None)
+    );
+    assert_eq!(
+        choose_filter(&[], Some(&[])),
+        super::reference::choose_filter(&[], Some(&[]))
+    );
+
+    // 全ゼロ行
+    for len in [1usize, 2, 3, 4, 300] {
+        let zeros = vec![0u8; len];
+        assert_eq!(
+            choose_filter(&zeros, None),
+            super::reference::choose_filter(&zeros, None),
+            "zeros len={len} None"
+        );
+        assert_eq!(
+            choose_filter(&zeros, Some(&zeros)),
+            super::reference::choose_filter(&zeros, Some(&zeros)),
+            "zeros len={len} Some"
+        );
+    }
+
+    // 非ゼロ定数行
+    for c in [1u8, 127, 128, 255] {
+        for len in [1usize, 2, 3, 4, 300] {
+            let row = vec![c; len];
+            assert_eq!(
+                choose_filter(&row, Some(&row)),
+                super::reference::choose_filter(&row, Some(&row)),
+                "const c={c} len={len}"
+            );
+        }
+    }
+
+    // 直前行と同一の任意行、先頭/末尾のみ異なる行、擬似乱数行
+    for len in [1usize, 2, 3, 4, 37 * 3, 300] {
+        let row = lcg(len, 101 + len as u32);
+        assert_eq!(
+            choose_filter(&row, Some(&row)),
+            super::reference::choose_filter(&row, Some(&row)),
+            "equal lcg len={len}"
+        );
+        let mut head_diff = row.clone();
+        head_diff[0] = head_diff[0].wrapping_add(1);
+        assert_eq!(
+            choose_filter(&row, Some(&head_diff)),
+            super::reference::choose_filter(&row, Some(&head_diff)),
+            "head_diff len={len}"
+        );
+        let mut tail_diff = row.clone();
+        *tail_diff.last_mut().unwrap() = tail_diff.last().unwrap().wrapping_add(1);
+        assert_eq!(
+            choose_filter(&row, Some(&tail_diff)),
+            super::reference::choose_filter(&row, Some(&tail_diff)),
+            "tail_diff len={len}"
+        );
+        let other = lcg(len, 202 + len as u32);
+        assert_eq!(
+            choose_filter(&row, None),
+            super::reference::choose_filter(&row, None),
+            "other None len={len}"
+        );
+        assert_eq!(
+            choose_filter(&row, Some(&other)),
+            super::reference::choose_filter(&row, Some(&other)),
+            "other Some len={len}"
+        );
+    }
+}
+
+#[test]
+fn adr0126_i1_choose_filter_into_resets_dirty_best_row() {
+    let row = vec![10u8, 20, 30, 40, 50, 60];
+    let mut best_row = vec![0xAAu8; row.len()];
+    let mut cand_row = vec![0x55u8; row.len()];
+    let kind = choose_filter_into(&row, Some(&row), &mut best_row, &mut cand_row);
+    assert_eq!(kind, 2);
+    assert!(
+        best_row.iter().all(|&b| b == 0),
+        "best_row not zeroed: {best_row:?}"
+    );
+}
+
+#[test]
+fn adr0126_i2_encode_png_identical_on_equal_rows_and_golden() {
+    let mut canvases = vec![
+        Canvas {
+            width: 0,
+            height: 0,
+            pixels: vec![],
+        },
+        Canvas {
+            width: 1,
+            height: 1,
+            pixels: vec![1, 2, 3],
+        },
+        Canvas {
+            width: 64,
+            height: 32,
+            pixels: vec![255; 64 * 32 * 3],
+        },
+        // 横帯（連続同一行を含む）
+        Canvas {
+            width: 32,
+            height: 16,
+            pixels: (0..16)
+                .flat_map(|y| {
+                    let row = lcg(32 * 3, (y / 4) as u32 + 10);
+                    row.into_iter()
+                })
+                .collect(),
+        },
+        // 部分一致（一部行のみ直前行と同一）
+        Canvas {
+            width: 17,
+            height: 10,
+            pixels: (0..10)
+                .flat_map(|y| {
+                    let seed = if y == 3 || y == 4 || y == 8 {
+                        99
+                    } else {
+                        y as u32 + 1
+                    };
+                    lcg(17 * 3, seed).into_iter()
+                })
+                .collect(),
+        },
+    ];
+    for path in golden_png_paths().into_iter().take(4) {
+        canvases.push(crate::image::decode(&std::fs::read(&path).unwrap()).unwrap());
+    }
+    for canvas in canvases {
+        assert_eq!(
+            encode_png(&canvas),
+            super::reference::encode_png(&canvas),
+            "adr0126 {}x{}",
+            canvas.width,
+            canvas.height
+        );
+    }
+}
+
+fn adr0124_boundary_inputs() -> Vec<Vec<u8>> {
+    // 一致終端が連続の途中に掛かる列を含む
+    let mut split_run = vec![1, 2, 3, 4];
+    split_run.extend(std::iter::repeat_n(9u8, 20));
+    split_run.extend([5, 6, 7]);
+    split_run.extend(std::iter::repeat_n(9u8, 15));
+
+    let mut inputs = adr0123_boundary_inputs();
+    inputs.push(split_run);
+    inputs
+}
+
+#[test]
+fn adr0124_i1_png_and_zlib_deterministic_on_boundary_inputs() {
+    for input in adr0124_boundary_inputs() {
+        let first = zlib(&input);
+        assert_eq!(zlib(&input), first, "zlib len={}", input.len());
+    }
+    for canvas in adr0123_test_canvases() {
+        let first = encode_png(&canvas);
+        assert_eq!(
+            encode_png(&canvas),
+            first,
+            "png {}x{}",
+            canvas.width,
+            canvas.height
+        );
+    }
+}
+
+#[test]
+fn adr0124_i2_zlib_and_png_match_reference_skipping_match_interior_hashes() {
+    for input in adr0124_boundary_inputs() {
+        assert_eq!(
+            zlib(&input),
+            super::reference::zlib(&input),
+            "zlib len={}",
+            input.len()
+        );
+    }
+    for canvas in adr0123_test_canvases() {
+        assert_eq!(
+            encode_png(&canvas),
+            super::reference::encode_png(&canvas),
+            "png {}x{}",
+            canvas.width,
+            canvas.height
+        );
+    }
+    for path in golden_png_paths() {
+        let canvas = crate::image::decode(&std::fs::read(&path).unwrap()).unwrap();
+        let rows: Vec<&[u8]> = canvas.pixels.chunks(canvas.width * 3).collect();
+        let raw: Vec<u8> = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(y, row)| {
+                let (k, f) = choose_filter(row, if y == 0 { None } else { Some(rows[y - 1]) });
+                std::iter::once(k).chain(f)
+            })
+            .collect();
+        assert_eq!(
+            zlib(&raw),
+            super::reference::zlib(&raw),
+            "golden zlib {}",
+            path.display()
+        );
+        assert_eq!(
+            encode_png(&canvas),
+            super::reference::encode_png(&canvas),
+            "golden png {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn adr0124_i3_png_and_zlib_round_trip_valid() {
+    for input in adr0124_boundary_inputs() {
+        assert_eq!(
+            inflate_zlib(&zlib(&input), 1 << 26).unwrap(),
+            input,
+            "zlib round-trip len={}",
+            input.len()
+        );
+    }
+    for canvas in adr0123_test_canvases() {
+        let png = encode_png(&canvas);
+        let cs = chunks(&png);
+        let names: Vec<&str> = cs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["IHDR", "IDAT", "IEND"]);
+        let raw = inflate_zlib(&cs[1].1, 1 << 26).unwrap();
+        assert_eq!(unfilter(&raw, canvas.width, canvas.height), canvas.pixels);
+    }
+}
+
+#[test]
+fn adr0125_i1_filter_and_png_deterministic_on_boundary_inputs() {
+    let mut canvases = adr0123_test_canvases();
+    // 白紙 (255)、グラデーション
+    canvases.push(Canvas {
+        width: 16,
+        height: 4,
+        pixels: vec![255; 16 * 4 * 3],
+    });
+    canvases.push(Canvas {
+        width: 16,
+        height: 16,
+        pixels: (0..16 * 16 * 3)
+            .map(|i| ((i * 11 + i / 7) % 256) as u8)
+            .collect(),
+    });
+    for canvas in canvases {
+        let first = encode_png(&canvas);
+        assert_eq!(
+            encode_png(&canvas),
+            first,
+            "adr0125 {}x{}",
+            canvas.width,
+            canvas.height
+        );
+        let stride = canvas.width * 3;
+        let rows: Vec<&[u8]> = canvas
+            .pixels
+            .chunks(stride.max(1))
+            .take(canvas.height)
+            .collect();
+        for (y, row) in rows.iter().enumerate() {
+            let prev = (y > 0).then(|| rows[y - 1]);
+            assert_eq!(choose_filter(row, prev), choose_filter(row, prev));
+        }
+    }
+}
+
+#[test]
+fn adr0125_i2_choose_filter_selects_min_cost_in_kinds_0_to_3() {
+    let brute_0_to_3 = |row: &[u8], prev: Option<&[u8]>| -> (u8, Vec<u8>) {
+        let up = |x: usize| prev.map_or(0, |p| p[x]);
+        let left = |x: usize| if x >= BPP { row[x - BPP] } else { 0 };
+        let filtered = |kind: u8| -> Vec<u8> {
+            (0..row.len())
+                .map(|x| {
+                    let predicted = match kind {
+                        0 => 0,
+                        1 => left(x),
+                        2 => up(x),
+                        _ => ((u16::from(left(x)) + u16::from(up(x))) / 2) as u8,
+                    };
+                    row[x].wrapping_sub(predicted)
+                })
+                .collect()
+        };
+        let cost = |r: &[u8]| {
+            r.iter()
+                .map(|&b| u64::from((b as i8).unsigned_abs()))
+                .sum::<u64>()
+        };
+        (0..4u8)
+            .map(|k| (k, filtered(k)))
+            .min_by_key(|(k, r)| (cost(r), *k))
+            .unwrap_or((0, row.to_vec()))
+    };
+
+    // 斜め階調（Paeth が最小コストになりやすい行）を含む境界行群
+    let prev_diag: Vec<u8> = (0..30).map(|x| (x * 7) as u8).collect();
+    let row_diag: Vec<u8> = (0..30)
+        .map(|x| if x < 3 { 10 } else { (x * 7 + 5) as u8 })
+        .collect();
+    let boundary_cases: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+        (vec![], None),
+        (vec![], Some(vec![])),
+        (vec![10, 20, 30], None),
+        (vec![10, 20, 30], Some(vec![15, 25, 35])),
+        (vec![0; 12], None),
+        (vec![0; 12], Some(vec![0; 12])),
+        (vec![255; 12], None),
+        (vec![255; 12], Some(vec![255; 12])),
+        (row_diag, Some(prev_diag)),
+    ];
+    for (row, prev) in &boundary_cases {
+        let p = prev.as_deref();
+        let (kind, filtered) = choose_filter(row, p);
+        assert!(kind <= 3, "kind={kind}");
+        assert_eq!((kind, filtered), brute_0_to_3(row, p));
+    }
+
+    // 2,000 行の擬似乱数入力
+    for k in 0..2000u32 {
+        let len = 3 + ((k as usize * 7) % 60);
+        let row = lcg(len, 1000 + k);
+        let prev = if k % 3 == 0 {
+            None
+        } else if k % 3 == 1 {
+            Some(row.clone())
+        } else {
+            Some(lcg(len, 5000 + k))
+        };
+        let (kind, filtered) = choose_filter(&row, prev.as_deref());
+        assert!(kind <= 3, "k={k} kind={kind}");
+        assert_eq!(
+            (kind, filtered),
+            brute_0_to_3(&row, prev.as_deref()),
+            "k={k}"
+        );
+    }
+}
+
+#[test]
+fn adr0125_i3_encode_png_round_trip_matches_canvas_pixels() {
+    let mut canvases = adr0123_test_canvases();
+    canvases.push(Canvas {
+        width: 16,
+        height: 8,
+        pixels: vec![255; 16 * 8 * 3],
+    });
+    canvases.push(Canvas {
+        width: 24,
+        height: 24,
+        pixels: (0..24 * 24 * 3)
+            .map(|i| ((i * 13 + i / 5) % 256) as u8)
+            .collect(),
+    });
+    for canvas in canvases {
+        let png = encode_png(&canvas);
+        let cs = chunks(&png);
+        let names: Vec<&str> = cs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["IHDR", "IDAT", "IEND"]);
         let raw = inflate_zlib(&cs[1].1, 1 << 26).unwrap();
         assert_eq!(unfilter(&raw, canvas.width, canvas.height), canvas.pixels);
     }
