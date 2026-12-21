@@ -628,20 +628,25 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
         match &space {
             Space::Device(Device::Rgb) => rgb.copy_from_slice(bytes),
             Space::Device(Device::Gray) => {
-                for (&g, out) in bytes.iter().zip(rgb.chunks_exact_mut(3)) {
+                for (&g, out) in bytes.iter().zip(rgb.as_chunks_mut::<3>().0) {
                     out[0] = g;
                     out[1] = g;
                     out[2] = g;
                 }
             }
             Space::Device(Device::Cmyk) => {
-                for (cmyk, out) in bytes.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+                for (cmyk, out) in bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(rgb.as_chunks_mut::<3>().0)
+                {
                     out.copy_from_slice(&Device::Cmyk.rgb8(cmyk));
                 }
             }
             Space::Indexed { hival, palette } => {
                 let hival = *hival;
-                for (&index, out) in bytes.iter().zip(rgb.chunks_exact_mut(3)) {
+                for (&index, out) in bytes.iter().zip(rgb.as_chunks_mut::<3>().0) {
                     if index > hival {
                         return Err(Error::new(format!(
                             "index {index} out of range of an Indexed color space of hival {hival}"
@@ -652,7 +657,7 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
             }
             Space::Other(other) => {
                 let mut colors = Colors::with_ranges(other, rendering, ranges);
-                for (comp, out) in bytes.chunks_exact(n).zip(rgb.chunks_exact_mut(3)) {
+                for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
                     out.copy_from_slice(&colors.get(comp)?);
                 }
             }
@@ -679,8 +684,8 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
                     palette[index as usize]
                 }
                 _ => {
-                    for k in 0..n {
-                        comps[k] = decoding.device(k, byte_at(k));
+                    for (k, c) in comps.iter_mut().enumerate().take(n) {
+                        *c = decoding.device(k, byte_at(k));
                     }
                     if let (Some((matte_vals, _)), Some(a)) = (&matte, alpha_val) {
                         for k in 0..n {

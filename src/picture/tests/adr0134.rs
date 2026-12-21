@@ -203,7 +203,13 @@ fn assert_draw_matches_reference(picture: &Picture, ctm: Matrix, clip: Option<&C
         return;
     };
     let mut expected = Canvas::new(cw, ch);
-    for (i, chunk) in expected.pixels.chunks_exact_mut(3).enumerate() {
+    for (i, chunk) in expected
+        .pixels
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         chunk.copy_from_slice(&[
             ((i * 17) % 256) as u8,
             ((i * 31) % 256) as u8,
@@ -421,7 +427,7 @@ fn adr0134_i1_rotated_and_decode_variants_exact() {
     let p_cmyk = load_with(&doc, &cmyk_stream, Rendering::DEFAULT).unwrap();
     assert_eq!(
         p_cmyk.rgb,
-        vec![
+        [
             Device::Cmyk.rgb8(&[0, 0, 0, 0]),
             Device::Cmyk.rgb8(&[50, 100, 150, 20]),
         ]
