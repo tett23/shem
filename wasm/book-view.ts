@@ -15,7 +15,37 @@ export type BookPreviewInput = Omit<BookLayoutInput, "pages" | "cover"> & {
   cover?: PreviewPage;
 };
 type View = "closed" | "open" | "cover" | "spread";
+type RotationState = Readonly<{
+  yaw: number;
+  pitch: number;
+}>;
+type DragState = Readonly<{
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startYaw: number;
+  startPitch: number;
+}>;
 type RectMm = { x: number; y: number; width: number; height: number };
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function defaultRotation(view: View, binding: Binding): RotationState {
+  if (view === "closed") {
+    return { yaw: binding === "left" ? -35 : 35, pitch: -16 };
+  }
+  if (view === "open") {
+    return { yaw: 0, pitch: 13 };
+  }
+  return { yaw: 0, pitch: 0 };
+}
+
+function rotationTransform(rotation: RotationState): string {
+  return `rotateX(${rotation.pitch}deg) rotateY(${rotation.yaw}deg)`;
+}
 
 function div(style: Partial<CSSStyleDeclaration> = {}): HTMLDivElement {
   const node = document.createElement("div");
@@ -171,6 +201,9 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   direction.add(new Option("Right binding", "right"));
   direction.value = binding;
   const yaw = range(-180, 180, input.binding === "left" ? -35 : 35);
+  yaw.step = "any";
+  const pitch = range(-85, 85, -16);
+  pitch.step = "any";
   const angle = range(0, 180, layout.openingDegrees);
   angle.step = "any";
   const spread = range(1, layout.spreads.length, 1);
@@ -183,6 +216,8 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     overflow: "hidden",
     height: "380px",
     background: "#e9e6df",
+    userSelect: "none",
+    touchAction: "none",
   });
   scene.setAttribute("role", "region");
   scene.setAttribute("aria-label", "Book preview");
@@ -190,6 +225,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   status.setAttribute("role", "status");
   const viewLabel = labeled("View", selector);
   const yawLabel = labeled("Rotate", yaw);
+  const pitchLabel = labeled("Tilt", pitch);
   const angleLabel = labeled("Opening angle", angle);
   const turnLabel = labeled("Spread", spread);
   const guidesLabel = labeled("Guides", guides);
@@ -197,6 +233,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     viewLabel,
     labeled("Binding", direction),
     yawLabel,
+    pitchLabel,
     angleLabel,
     turnLabel,
     guidesLabel,
@@ -208,6 +245,12 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
   const cache = new Map<number | "cover", Promise<CanvasImageSource>>();
   let generation = 0;
   let closed = false;
+  let currentView: View = "closed";
+  let rotation: RotationState = defaultRotation("closed", binding);
+  let drag: DragState | null = null;
+  let activeFrame: HTMLElement | null = null;
+  let openFaces: { left?: HTMLElement; right?: HTMLElement } | null = null;
+  let rafId: number | null = null;
 
   function picture(
     key: number | "cover",
@@ -224,7 +267,7 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       });
     }
     cache.set(key, pending);
-    if (cache.size > 3) {
+    if (cache.size > 16) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
@@ -301,8 +344,9 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     const book3d = layers(
       w * scale,
       h * scale,
-      `rotateX(-16deg) rotateY(${yaw.value}deg)`,
+      rotationTransform(rotation),
     );
+    book3d.style.willChange = "transform";
     const spineOnLeft = binding === "left";
     const frame = layout.coverFrame;
     const art = layout.coverArtwork;
@@ -452,13 +496,18 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     spreadIndex: number,
     left: CanvasImageSource | undefined,
     right: CanvasImageSource | undefined,
-  ) {
+  ): {
+    frame: HTMLDivElement;
+    faces: { left?: HTMLElement; right?: HTMLElement } | null;
+  } {
     const open = view === "open";
     const bookOpen = layers(
       2 * w * scale,
       h * scale,
-      open ? "rotateX(13deg)" : "",
+      open ? rotationTransform(rotation) : "",
     );
+    if (open) bookOpen.style.willChange = "transform";
+    const faces: { left?: HTMLElement; right?: HTMLElement } = {};
     const slant = (180 - angle.valueAsNumber) / 2;
     for (
       const [side, rendered] of [["left", left], ["right", right]] as const
@@ -475,7 +524,11 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       const onLeft = side === "left";
       face.style.left = onLeft ? "0" : `${w * scale}px`;
       face.style.transformOrigin = onLeft ? "right center" : "left center";
-      if (open) face.style.transform = `rotateY(${onLeft ? slant : -slant}deg)`;
+      if (open) {
+        face.style.willChange = "transform";
+        face.style.transform = `rotateY(${onLeft ? slant : -slant}deg)`;
+        faces[side] = face;
+      }
       if (rendered) {
         const rect = { x: 0, y: 0, width: w, height: h };
         paint(face, rendered, layout.frames[item.index], rect, rect, scale);
@@ -488,14 +541,39 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
       }
       bookOpen.append(face);
     }
-    return bookOpen;
+    return { frame: bookOpen, faces: open ? faces : null };
+  }
+
+  function applyRotation(nextYaw: number, nextPitch: number) {
+    rotation = {
+      yaw: clamp(nextYaw, -180, 180),
+      pitch: clamp(nextPitch, -85, 85),
+    };
+    yaw.value = String(rotation.yaw);
+    pitch.value = String(rotation.pitch);
+    if (activeFrame && (currentView === "closed" || currentView === "open")) {
+      activeFrame.style.transform = `translate(-50%, -50%) ${
+        rotationTransform(rotation)
+      }`;
+    }
   }
 
   async function draw() {
     const current = ++generation;
     const view = selector.value as View;
+    if (view !== currentView) {
+      currentView = view;
+      drag = null;
+      if (view === "closed" || view === "open") {
+        rotation = defaultRotation(view, direction.value as Binding);
+        yaw.value = String(rotation.yaw);
+        pitch.value = String(rotation.pitch);
+      }
+    }
     const index = spread.valueAsNumber - 1;
-    yawLabel.hidden = view !== "closed";
+    const isFlat = view === "cover" || view === "spread";
+    yawLabel.hidden = isFlat;
+    pitchLabel.hidden = isFlat;
     angleLabel.hidden = view !== "open";
     turnLabel.hidden = view === "closed" || view === "cover";
     guidesLabel.hidden = view === "closed";
@@ -524,16 +602,27 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
         Number.EPSILON,
         Math.min(Math.max(1, scene.clientWidth - 32) / width, 300 / height),
       );
-      const frame = view === "closed"
-        ? closedBook(scale, art)
-        : view === "cover"
-        ? flatCover(scale, art)
-        : spreadView(scale, view, index, left, right);
+      let frame: HTMLDivElement;
+      let nextOpenFaces: { left?: HTMLElement; right?: HTMLElement } | null =
+        null;
+      if (view === "closed") {
+        frame = closedBook(scale, art);
+      } else if (view === "cover") {
+        frame = flatCover(scale, art);
+      } else {
+        const built = spreadView(scale, view, index, left, right);
+        frame = built.frame;
+        nextOpenFaces = built.faces;
+      }
       frame.dataset.view = view;
+      activeFrame = frame;
+      openFaces = nextOpenFaces;
       scene.replaceChildren(frame);
       status.textContent = describe(view, index);
     } catch (error) {
       if (!closed && current === generation) {
+        activeFrame = null;
+        openFaces = null;
         scene.replaceChildren();
         status.textContent = error instanceof Error
           ? error.message
@@ -542,8 +631,100 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     }
   }
 
-  controls.addEventListener("input", draw);
-  const resize = new ResizeObserver(draw);
+  function onControlInput(event: Event) {
+    if (closed) return;
+    const target = event.target;
+    if (target === yaw || target === pitch) {
+      if (currentView !== "closed" && currentView !== "open") return;
+      const nextYaw = Number.isFinite(yaw.valueAsNumber)
+        ? yaw.valueAsNumber
+        : Number(yaw.value);
+      const nextPitch = Number.isFinite(pitch.valueAsNumber)
+        ? pitch.valueAsNumber
+        : Number(pitch.value);
+      applyRotation(nextYaw, nextPitch);
+      return;
+    }
+    if (
+      target === angle &&
+      currentView === "open" &&
+      openFaces &&
+      activeFrame?.dataset.view === "open"
+    ) {
+      const deg = Number.isFinite(angle.valueAsNumber)
+        ? angle.valueAsNumber
+        : Number(angle.value);
+      const slant = (180 - deg) / 2;
+      if (openFaces.left) {
+        openFaces.left.style.transform = `rotateY(${slant}deg)`;
+      }
+      if (openFaces.right) {
+        openFaces.right.style.transform = `rotateY(${-slant}deg)`;
+      }
+      status.textContent = describe("open", spread.valueAsNumber - 1);
+      return;
+    }
+    void draw();
+  }
+
+  const win = scene.ownerDocument.defaultView ?? globalThis;
+
+  function onPointerDown(event: PointerEvent) {
+    if (closed) return;
+    if (currentView !== "closed" && currentView !== "open") return;
+    if (!event.isPrimary) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startYaw: rotation.yaw,
+      startPitch: rotation.pitch,
+    };
+    try {
+      scene.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointer.
+    }
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (closed || !drag || event.pointerId !== drag.pointerId) return;
+    if (currentView !== "closed" && currentView !== "open") {
+      drag = null;
+      return;
+    }
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    applyRotation(drag.startYaw + dx * 0.5, drag.startPitch - dy * 0.5);
+  }
+
+  function onPointerEnd(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag = null;
+    try {
+      if (scene.hasPointerCapture?.(event.pointerId)) {
+        scene.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors for synthetic pointer events.
+    }
+  }
+
+  function scheduleDraw() {
+    if (closed || rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      if (!closed) void draw();
+    });
+  }
+
+  controls.addEventListener("input", onControlInput);
+  scene.addEventListener("pointerdown", onPointerDown);
+  win.addEventListener("pointermove", onPointerMove);
+  win.addEventListener("pointerup", onPointerEnd);
+  win.addEventListener("pointercancel", onPointerEnd);
+  const resize = new ResizeObserver(scheduleDraw);
   const ready = draw().then(() => {
     if (!closed) resize.observe(scene);
   });
@@ -554,7 +735,18 @@ export function mountBookPreview(host: HTMLElement, input: BookPreviewInput) {
     ready,
     close() {
       closed = true;
-      controls.removeEventListener("input", draw);
+      drag = null;
+      activeFrame = null;
+      openFaces = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      controls.removeEventListener("input", onControlInput);
+      scene.removeEventListener("pointerdown", onPointerDown);
+      win.removeEventListener("pointermove", onPointerMove);
+      win.removeEventListener("pointerup", onPointerEnd);
+      win.removeEventListener("pointercancel", onPointerEnd);
       resize.disconnect();
       cache.clear();
       book.remove();
