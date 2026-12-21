@@ -1,4 +1,4 @@
-# 最近実装した機能（ADR 0124〜0130）のボトルネック調査
+# 最近実装した機能（[ADR 0124](../adr/0124-skip-deflate-match-hash-updates.md)〜0130）のボトルネック調査
 
 ## 概要
 
@@ -13,7 +13,7 @@
 - **プロファイル対象**: `origin/impl/0124-0128`（コミット `7135231`）、Apple M1 Max、macOS arm64、`tests/fixtures/golem/kanikosen.pdf`（129 ページ、144 dpi / 300 dpi PNG、`--jobs 1`）。
 - **コード調査対象**: `origin/impl/0124-0128`（`src/png.rs`, `src/raster.rs`, `src/render.rs`）、`origin/impl/0129-hierarchical-jpeg`（`713da2a`、`src/jpeg.rs`, `src/jpeg/hierarchy.rs`, `src/jpeg/arith.rs`, `src/jpeg/lossless.rs`）、`origin/impl/0130-book-preview-3d`（`wasm/book-pdf.ts`, `wasm/proof.ts`, `src/wasm.rs`）。
 
-## プロファイル比較（[ADR 0123](../adr/0123-reduce-deflate-max-chain.md) → ADR 0124〜0128）
+## プロファイル比較（[ADR 0123](../adr/0123-reduce-deflate-max-chain.md) → [ADR 0124](../adr/0124-skip-deflate-match-hash-updates.md)〜0128）
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ flowchart LR
 | --- | ---: | ---: | --- |
 | `shem::main` 総サンプル数 | 1,380 → **861** (-37.6%) | 3,604 → **1,920** (-46.7%) | 全体処理量が大幅に減少 |
 | `png::encode_png` | 46.9% → **35.8%** | 62.2% → **51.7%** | 144 dpi で描画を下回る |
-| `png::zlib` | 36.2% → **28.6%** | 43.7% → **38.5%** | ハッシュ更新省略（ADR 0124）が効いた |
+| `png::zlib` | 36.2% → **28.6%** | 43.7% → **38.5%** | ハッシュ更新省略（[ADR 0124](../adr/0124-skip-deflate-match-hash-updates.md)）が効いた |
 | `png::choose_filter_into` | 7.3% → **2.3%** | 13.9% → **5.9%** | `Paeth` 除外と `Up` 即決で半減以下 |
 | `render::interpret_ops` | 47.2% → **54.4%** | 33.1% → **41.8%** | **144 dpi の新最大ボトルネック** |
 | `Canvas::fill` | 25.1% → **27.6%** | 20.8% → **28.8%** | 内 `build_dense_grid` 17.3% / 13.9% |
