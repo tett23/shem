@@ -247,3 +247,118 @@ fn adr0090_a1_cli_leaves_no_output_for_a_late_pdf_error() {
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 3);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[path = "../common/production_text.rs"]
+mod production_text;
+
+/// Writes the inputs of a job of the process plates for these pages.
+fn text_inputs(directory: &std::path::Path, pages: &[String]) -> [String; 3] {
+    let paths = ["book.pdf", "plates.json", "job.json"].map(|name| directory.join(name));
+    let pdf = production_text::pdf(&icc_profile::fixture_profile(), pages);
+    let digest: String = shem::rip_input::digest(&pdf)
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(&paths[0], pdf).unwrap();
+    std::fs::write(
+        &paths[1],
+        format!(r#"{{"version":1,"pdfSha256":"{digest}","plates":[]}}"#),
+    )
+    .unwrap();
+    std::fs::write(&paths[2], text_job(&["C", "M", "Y", "K"])).unwrap();
+    paths.map(|path| path.to_str().unwrap().to_owned())
+}
+
+fn text_job(names: &[&str]) -> String {
+    let each = |value: &str| {
+        names
+            .iter()
+            .map(|name| format!(r#""{name}":{value}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        r#"{{"dpi":72,"box":"media","plates":{{{}}},"delivery":{{{}}}}}"#,
+        each(r#"{"kind":"gray","bits":8}"#),
+        each(r#"{"embeddedScreenRequired":false,"compression":"none","acceptedBits":[8]}"#)
+    )
+}
+
+#[test]
+fn adr0139_i1_a_font_that_is_not_embedded_publishes_nothing() {
+    for (i, case) in production_text::cases().into_iter().enumerate() {
+        let directory = scratch(&format!("unembedded-{i}"));
+        let input = text_inputs(&directory, &case.pages);
+        let output = directory.join("output");
+        let (status, out, err) = rip(&input, &output);
+        assert_eq!(out, "", "{}", case.name);
+        let published = case.error.is_none();
+        assert_eq!(status, i32::from(!published), "{}: {err}", case.name);
+        assert_eq!(output.exists(), published, "{}", case.name);
+        // No staging directory is left beside the three inputs.
+        assert_eq!(
+            std::fs::read_dir(&directory).unwrap().count(),
+            3 + usize::from(published),
+            "{}",
+            case.name
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn adr0139_i3_the_first_code_is_reported() {
+    let directory = scratch("first-code");
+    let output = directory.join("output");
+    for case in production_text::cases() {
+        let Some(error) = case.error else { continue };
+        let input = text_inputs(&directory, &case.pages);
+        let expected = format!("shem: {}: {error}\n", input[0]);
+        assert_eq!(
+            rip(&input, &output),
+            (1, String::new(), expected),
+            "{}",
+            case.name
+        );
+    }
+
+    // The checks before the pages, and the plates of an earlier page, win.
+    const THAI: &str = "no glyph for code <41> of Courier, which is not embedded";
+    const NAMES: &str = "contone, output and delivery plate names must match";
+    let thai = production_text::show("T", "(A)");
+    let embedded = production_text::show("E", "(A)");
+    for (pages, error) in [
+        (vec![thai.clone()], format!("page 1: offset 23: {THAI}")),
+        (vec![embedded, thai.clone()], format!("page 1: {NAMES}")),
+    ] {
+        let input = text_inputs(&directory, &pages);
+        std::fs::write(&input[2], text_job(&["C", "M", "Y"])).unwrap();
+        let expected = format!("shem: {}: {error}\n", input[0]);
+        assert_eq!(rip(&input, &output), (1, String::new(), expected));
+    }
+
+    let input = text_inputs(&directory, &[thai]);
+    let plates = std::fs::read_to_string(&input[1]).unwrap();
+    std::fs::write(
+        &input[1],
+        format!(
+            r#"{{"version":1,"pdfSha256":"{}","plates":[]}}"#,
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let expected = format!(
+        "shem: {}: plates.json PDF SHA-256 does not match the input PDF\n",
+        input[0]
+    );
+    assert_eq!(rip(&input, &output), (1, String::new(), expected));
+    std::fs::write(&input[1], plates).unwrap();
+
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(output.join("kept"), b"kept").unwrap();
+    let expected = format!("shem: {}: output already exists\n", output.display());
+    assert_eq!(rip(&input, &output), (1, String::new(), expected));
+    assert_eq!(std::fs::read_dir(&output).unwrap().count(), 1);
+    assert_eq!(std::fs::read(output.join("kept")).unwrap(), b"kept");
+    std::fs::remove_dir_all(directory).unwrap();
+}

@@ -202,7 +202,7 @@ For a DNP delivery plan, set `delivery.policy` to `dnp` and give every required 
 shem rip book.pdf --plates plates.json --job job.json --output plates
 ```
 
-The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory.
+The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory. If the PDF shows text in a font that it does not embed, the command stops with an error and publishes no TIFFs.
 
 ### Write separation plates
 

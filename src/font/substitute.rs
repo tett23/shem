@@ -640,13 +640,14 @@ pub(crate) fn warning(substitute: &str, base_font: &[u8]) -> String {
 
 /// The warning that some characters of a font that is not embedded are not
 /// drawn, for the substitutes have no glyph for them (docs/adr/0138).
-pub(crate) fn missing_glyph_warning(base_font: &[u8]) -> String {
-    format!("no glyph for some characters of {}", printable(base_font))
+/// `base_font` is already [`printable`].
+pub(crate) fn missing_glyph_warning(base_font: &str) -> String {
+    format!("no glyph for some characters of {base_font}")
 }
 
-/// A `BaseFont` in a warning: the bytes that are not printable ASCII are
+/// A `BaseFont` in a message: the bytes that are not printable ASCII are
 /// written as `#xx`.
-fn printable(base_font: &[u8]) -> String {
+pub(crate) fn printable(base_font: &[u8]) -> String {
     base_font
         .iter()
         .map(|&b| {

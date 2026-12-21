@@ -211,7 +211,7 @@ DNP 向けの検査計画では `delivery.policy` に `dnp` を指定し、す�
 shem rip book.pdf --plates plates.json --job job.json --output plates
 ```
 
-PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。
+PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。埋め込まれていないフォントで文字を描く PDF では、エラーで止まり、TIFF を公開しない。
 
 ### 版の書き出し
 

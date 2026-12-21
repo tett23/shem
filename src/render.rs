@@ -8,7 +8,7 @@ use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
 use crate::font::{
     Font, FontCache, Plan as GlyphPlan, SYSTEM_FONT_DEPENDENCE, Segment, is_blank_text,
-    is_system_warning,
+    is_system_warning, missing_glyph_warning,
 };
 use crate::pdf::Object;
 use crate::pdf::{Annotation, Dict, Document, Page, Ref, Stream};
@@ -450,6 +450,38 @@ impl TextMatrices {
 struct SavedState {
     graphics: GraphicsState,
     text: Option<TextMatrices>,
+}
+
+/// How the substitutes of a font draw a code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawing {
+    NoGlyph,
+    EmptyOutline,
+    Outline,
+}
+
+impl Drawing {
+    /// The drawing of a code by these outlines of glyphs.
+    fn of<'a>(outlines: impl IntoIterator<Item = &'a [Segment]>) -> Self {
+        outlines
+            .into_iter()
+            .fold(Self::NoGlyph, |drawing, outline| {
+                if outline.is_empty() && drawing != Self::Outline {
+                    Self::EmptyOutline
+                } else {
+                    Self::Outline
+                }
+            })
+    }
+}
+
+/// A visible glyph of a font that is not embedded, on the separations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnembeddedGlyph {
+    /// The substitutes have no glyph for the code, so nothing is drawn.
+    Missing,
+    /// A substitute draws the code.
+    Substituted,
 }
 
 struct Renderer<'a> {
@@ -1078,19 +1110,50 @@ impl Renderer<'_> {
         }
     }
 
-    /// Keeps once on the page the warning that a font that is not embedded
-    /// has no glyph for a character that would be visible; `text` is the
-    /// Unicode of the character, empty if it is not known (docs/adr/0138).
-    fn note_missing_glyph(&mut self, font: &Font, text: &[u32]) {
-        if !self.paints() || self.state.render_mode == 3 || is_blank_text(text) {
-            return;
+    /// What the separations lack in a visible code of a font that is not
+    /// embedded: `text` is the Unicode of the code, empty if it is not known,
+    /// and `drawing` how the substitutes draw it (docs/adr/0138, 0139).
+    fn unembedded_glyph(&self, text: &[u32], drawing: Drawing) -> Option<UnembeddedGlyph> {
+        if self.separation.is_none() || !self.paints() || self.state.render_mode == 3 {
+            return None;
         }
-        if let Some(warning) = font.missing_glyph()
-            && !self.substitutions.iter().any(|(_, w)| w == warning)
+        match drawing {
+            Drawing::NoGlyph => (!is_blank_text(text)).then_some(UnembeddedGlyph::Missing),
+            Drawing::Outline => Some(UnembeddedGlyph::Substituted),
+            Drawing::EmptyOutline => None,
+        }
+    }
+
+    /// Stops the plates of a RIP job at a glyph that [`Self::unembedded_glyph`]
+    /// found (docs/adr/0139); other separations keep, once on the page, the
+    /// warning of a missing glyph (docs/adr/0138). `raw` is the code.
+    fn report_unembedded_glyph(
+        &mut self,
+        base_font: &str,
+        raw: (usize, u32),
+        glyph: UnembeddedGlyph,
+    ) -> Result<()> {
+        if self
+            .separation
+            .as_ref()
+            .is_some_and(Separation::in_production)
         {
-            self.substitutions
-                .push((self.op_number, warning.to_string()));
+            return Err(Error::new(match glyph {
+                UnembeddedGlyph::Missing => format!(
+                    "no glyph for code <{:0digits$X}> of {base_font}, which is not embedded",
+                    raw.1,
+                    digits = 2 * raw.0
+                ),
+                UnembeddedGlyph::Substituted => format!("font program not embedded: {base_font}"),
+            }));
         }
+        if glyph == UnembeddedGlyph::Missing {
+            let warning = missing_glyph_warning(base_font);
+            if !self.substitutions.iter().any(|(_, w)| *w == warning) {
+                self.substitutions.push((self.op_number, warning));
+            }
+        }
+        Ok(())
     }
 
     /// Keeps, after the warning of a system font, the warning that the
@@ -1444,10 +1507,17 @@ impl Renderer<'_> {
         }
         match unicode {
             None => {
-                if self.separation.is_some() && font.lacks_glyph(cid)? {
-                    self.note_missing_glyph(font, &[]);
-                }
                 let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
+                if let Some(base_font) = font.unembedded() {
+                    let drawing = if font.lacks_glyph(cid)? {
+                        Drawing::NoGlyph
+                    } else {
+                        Drawing::of([&*outline])
+                    };
+                    if let Some(glyph) = self.unembedded_glyph(&[], drawing) {
+                        self.report_unembedded_glyph(base_font, raw, glyph)?;
+                    }
+                }
                 let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
                 self.draw_glyph_outline(
                     &outline,
@@ -1479,8 +1549,11 @@ impl Renderer<'_> {
                     self.substitutions.push((self.op_number, warning.clone()));
                     self.note_system_font(&warning);
                 }
-                if self.separation.is_some() && pieces.is_empty() {
-                    self.note_missing_glyph(font, &text);
+                if let Some(base_font) = font.unembedded() {
+                    let drawing = Drawing::of(pieces.iter().map(|piece| &*piece.outline.0));
+                    if let Some(glyph) = self.unembedded_glyph(&text, drawing) {
+                        self.report_unembedded_glyph(base_font, raw, glyph)?;
+                    }
                 }
                 for piece in pieces {
                     let glyph_to_text = piece.matrix.concat(&shift)?;

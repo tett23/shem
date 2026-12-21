@@ -30,7 +30,7 @@ pub(crate) use by_unicode::{Piece, Plan};
 use cff::{Cff, Type1cEncoding};
 use cmap::{CMap, Code};
 use encoding::{EncodingDictionary, named_gids};
-pub(crate) use substitute::is_blank_text;
+pub(crate) use substitute::{is_blank_text, missing_glyph_warning};
 use system::SystemFont;
 pub(crate) use system::{DEPENDS as SYSTEM_FONT_DEPENDENCE, is_system_warning};
 pub use system::{default_dirs as default_system_font_dirs, system_font_dirs};
@@ -349,9 +349,9 @@ pub struct Font {
     /// The warning that the font is drawn with a substitute, which draws
     /// nothing for glyph 0 (docs/adr/0067).
     substitution: Option<String>,
-    /// The warning of the characters without a glyph, for a font that is
-    /// not embedded (docs/adr/0138).
-    missing_glyph: Option<String>,
+    /// The `BaseFont`, as messages write it, of a font that is not embedded
+    /// (docs/adr/0138, 0139).
+    unembedded: Option<String>,
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
@@ -609,7 +609,7 @@ impl Font {
         let vertical = cmap.as_ref().map_or(vertical, CMap::is_vertical);
         let mut by_unicode = None;
         let embedded = has_program(doc, &descriptor)?;
-        let missing_glyph = (!embedded).then(|| substitute::missing_glyph_warning(&base));
+        let unembedded = (!embedded).then(|| substitute::printable(&base));
         let substitute = if embedded {
             None
         } else {
@@ -730,7 +730,7 @@ impl Font {
             program,
             outlines,
             substitution,
-            missing_glyph,
+            unembedded,
             interpretations: AtomicUsize::new(0),
             vertical,
             encoding: cmap.map_or(Encoding::Identity, Encoding::CMap),
@@ -1124,7 +1124,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(choice.file_name(), glyphs),
             substitution: Some(substitute::warning(choice.file_name(), base)),
-            missing_glyph: Some(substitute::missing_glyph_warning(base)),
+            unembedded: Some(substitute::printable(base)),
             by_unicode: Some(Box::new(by_unicode)),
             ..font
         }))
@@ -1207,7 +1207,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(system.key, glyphs),
             substitution: Some(system.warning(base)),
-            missing_glyph: Some(substitute::missing_glyph_warning(base)),
+            unembedded: Some(substitute::printable(base)),
             ..font
         }))
     }
@@ -1251,7 +1251,7 @@ impl Font {
             program,
             outlines: new_outlines(glyphs),
             substitution: None,
-            missing_glyph: None,
+            unembedded: None,
             interpretations: AtomicUsize::new(0),
             vertical: false,
             encoding: Encoding::Simple(Box::new(SimpleFont {
@@ -1306,10 +1306,10 @@ impl Font {
         self.substitution.as_deref()
     }
 
-    /// The warning of the characters that the substitutes of the font have
-    /// no glyph for; `None` for an embedded font (docs/adr/0138).
-    pub(crate) fn missing_glyph(&self) -> Option<&str> {
-        self.missing_glyph.as_deref()
+    /// The `BaseFont` of a font that is not embedded, as messages write it;
+    /// `None` for an embedded font (docs/adr/0138, 0139).
+    pub(crate) fn unembedded(&self) -> Option<&str> {
+        self.unembedded.as_deref()
     }
 
     /// Whether a code that is not drawn by Unicode has no glyph in the

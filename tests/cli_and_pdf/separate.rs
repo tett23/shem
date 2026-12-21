@@ -900,3 +900,20 @@ fn adr0138_i5_failure_writes_only_the_rebuild_warning() {
     assert_eq!(code, 64);
     assert!(!stderr.contains("warning: "), "{stderr}");
 }
+
+#[test]
+fn adr0139_i6_separations_still_draw_substitutes() {
+    let pages = [show("H", "(A)"), show("T", "(A)")];
+    let case = Case::new("w6", text_pdf(&pages.each_ref().map(String::as_str)));
+    assert_eq!(
+        case.run(&[], "out"),
+        (0, case.warnings(&[HELVETICA, COURIER, NO_COURIER]))
+    );
+    let inked = [0, 1].map(|page| {
+        case.planar(page).planes[3]
+            .samples
+            .iter()
+            .any(|&ink| ink > 0)
+    });
+    assert_eq!(inked, [true, false]);
+}
