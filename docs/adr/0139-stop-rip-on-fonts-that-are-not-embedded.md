@@ -1,6 +1,6 @@
 # ADR 0139: `shem rip` は、埋め込まれていないフォントで文字を描く PDF では止まり、何も公開しない
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
