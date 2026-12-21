@@ -7,7 +7,8 @@ use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, div_round, div_round_i64, isqrt, round_shift};
 use crate::font::type3::{GlyphProcedure, Type3};
 use crate::font::{
-    Font, FontCache, Plan as GlyphPlan, SYSTEM_FONT_DEPENDENCE, Segment, is_system_warning,
+    Font, FontCache, Plan as GlyphPlan, SYSTEM_FONT_DEPENDENCE, Segment, is_blank_text,
+    is_system_warning,
 };
 use crate::pdf::Object;
 use crate::pdf::{Annotation, Dict, Document, Page, Ref, Stream};
@@ -1077,6 +1078,21 @@ impl Renderer<'_> {
         }
     }
 
+    /// Keeps once on the page the warning that a font that is not embedded
+    /// has no glyph for a character that would be visible; `text` is the
+    /// Unicode of the character, empty if it is not known (docs/adr/0138).
+    fn note_missing_glyph(&mut self, font: &Font, text: &[u32]) {
+        if !self.paints() || self.state.render_mode == 3 || is_blank_text(text) {
+            return;
+        }
+        if let Some(warning) = font.missing_glyph()
+            && !self.substitutions.iter().any(|(_, w)| w == warning)
+        {
+            self.substitutions
+                .push((self.op_number, warning.to_string()));
+        }
+    }
+
     /// Keeps, after the warning of a system font, the warning that the
     /// output depends on the system fonts, once (docs/adr/0078).
     fn note_system_font(&mut self, warning: &str) {
@@ -1428,6 +1444,9 @@ impl Renderer<'_> {
         }
         match unicode {
             None => {
+                if self.separation.is_some() && font.lacks_glyph(cid)? {
+                    self.note_missing_glyph(font, &[]);
+                }
                 let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
                 let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
                 self.draw_glyph_outline(
@@ -1459,6 +1478,9 @@ impl Renderer<'_> {
                 {
                     self.substitutions.push((self.op_number, warning.clone()));
                     self.note_system_font(&warning);
+                }
+                if self.separation.is_some() && pieces.is_empty() {
+                    self.note_missing_glyph(font, &text);
                 }
                 for piece in pieces {
                     let glyph_to_text = piece.matrix.concat(&shift)?;
@@ -3008,8 +3030,8 @@ pub struct Session<'a> {
     /// rendered; only for pages borrowed by [`Session::from_pages`], whose
     /// contents outlive the session (docs/adr/0015).
     parsed: Vec<Mutex<Option<PreparedPage<'a>>>>,
-    /// The warnings of the substitutes of each page that the check read,
-    /// with their operators (docs/adr/0067).
+    /// The warnings of the fonts of each page that the check or the
+    /// separation read, with their operators (docs/adr/0067, 0138).
     substitutions: Vec<Mutex<Vec<(usize, String)>>>,
 }
 
@@ -3210,6 +3232,7 @@ impl<'a> Session<'a> {
             ..Workspace::default()
         };
         let layout = self.render_to_workspace(&mut ws, page)?;
+        self.keep_substitutions(&mut ws, page);
         let geometry = PageGeometry::new(self.doc, source, self.dpi, layout).map_err(at_page)?;
         Ok((ws.separation.expect("the planar target").finish(), geometry))
     }
@@ -3248,15 +3271,17 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Keeps the warnings of the substitutes of the page that `ws` checked.
+    /// Keeps the warnings of the fonts of the page that `ws` checked or
+    /// separated.
     fn keep_substitutions(&self, ws: &mut Workspace, page: usize) {
         if let Some(slot) = self.substitutions.get(page) {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut ws.substitutions);
         }
     }
 
-    /// The warnings of the checked pages, in the order of `pages`: on a
-    /// page, the substitutes (docs/adr/0067) and the `notices` of the mark
+    /// The warnings of the checked or separated pages, in the order of
+    /// `pages`: on a page, the substitutes (docs/adr/0067), the missing
+    /// glyphs of a separation (docs/adr/0138) and the `notices` of the mark
     /// mode, in the order of their operators (docs/adr/0062).
     pub(crate) fn page_warnings(&self, pages: &[usize], notices: &[FallbackNotice]) -> Vec<String> {
         pages

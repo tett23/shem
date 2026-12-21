@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[path = "../common/type1.rs"]
-mod type1;
+pub(crate) mod type1;
 
 use crate::json;
 
@@ -886,7 +886,7 @@ pub(crate) fn pdf_of_objects(objects: &[String]) -> Vec<u8> {
 }
 
 /// [`pdf_of_objects`] for objects with bytes that are not UTF-8.
-fn pdf_of_byte_objects(objects: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn pdf_of_byte_objects(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.6\n".to_vec();
     let offsets: Vec<usize> = objects
         .iter()
@@ -1862,7 +1862,7 @@ fn adr0037_a2_errors_of_marks_and_known_operators_on_a_later_page_write_nothing(
 
 /// The bytes before the last `startxref`: a PDF whose cross-reference
 /// table must be rebuilt (docs/adr/0062).
-fn without_startxref(data: &[u8]) -> Vec<u8> {
+pub(crate) fn without_startxref(data: &[u8]) -> Vec<u8> {
     let at = data.windows(9).rposition(|w| w == b"startxref").unwrap();
     data[..at].to_vec()
 }

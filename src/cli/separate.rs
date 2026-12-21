@@ -1,4 +1,5 @@
-//! The plates of the pages as grayscale PNGs (docs/adr/0137).
+//! The plates of the pages as grayscale PNGs (docs/adr/0137), with
+//! the warnings of docs/adr/0138.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -153,7 +154,7 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     let guard = args.profile.map(|_| {
         crate::profile::SessionGuard::start("separate", args.jobs.get(), args.profile_detail)
     });
-    let code = match separate(&args) {
+    let code = match separate(&args, err) {
         Ok(()) => 0,
         Err(error) => {
             let _ = writeln!(err, "shem: {}: {error}", args.input);
@@ -168,7 +169,7 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     code
 }
 
-fn separate(args: &Args) -> Result<(), Error> {
+fn separate(args: &Args, err: &mut dyn Write) -> Result<(), Error> {
     let at = |path: &str, e: std::io::Error| Error::new(format!("{path}: {e}"));
     let output_error = |e| at(&args.output, e);
     absent(Path::new(&args.output)).map_err(output_error)?;
@@ -178,11 +179,23 @@ fn separate(args: &Args) -> Result<(), Error> {
         .map(|path| fs::read(path).map_err(|e| at(path, e)))
         .transpose()?;
     let data = fs::read(&args.input).map_err(|e| Error::new(e.to_string()))?;
-    let (doc, pages) = {
+    let doc = {
         let _parse = PhaseGuard::enter(Phase::PdfParse);
-        let doc = Document::parse_with_password(&data, &args.password)?;
-        let pages = doc.pages_with_box(args.jobs, args.page_box)?;
-        (doc, pages)
+        Document::parse_with_password(&data, &args.password)?
+    };
+    // The warnings of reading the document go first, and those of the pages
+    // after the plates are published, so that what a failure writes does not
+    // depend on `--jobs`; the same warning is written once (docs/adr/0138).
+    let mut written = std::collections::BTreeSet::new();
+    let mut warn = |warning: &str| {
+        if written.insert(warning.to_owned()) {
+            let _ = writeln!(err, "shem: {}: warning: {warning}", args.input);
+        }
+    };
+    doc.warnings().iter().for_each(|warning| warn(warning));
+    let pages = {
+        let _parse = PhaseGuard::enter(Phase::PdfParse);
+        doc.pages_with_box(args.jobs, args.page_box)?
     };
     // The session has no system fonts, so that the plates do not depend on
     // the machine.
@@ -216,7 +229,13 @@ fn separate(args: &Args) -> Result<(), Error> {
             })
     })
     .map_err(|(_, e)| e)?;
-    stage.publish().map_err(output_error)
+    stage.publish().map_err(output_error)?;
+    let indices: Vec<usize> = selected.iter().map(|number| number - 1).collect();
+    session
+        .page_warnings(&indices, &[])
+        .iter()
+        .for_each(|warning| warn(warning));
+    Ok(())
 }
 
 /// The names of the files of the planes, in their order.
