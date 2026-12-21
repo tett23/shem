@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "../common/icc_profile.rs"]
-mod icc_profile;
+use super::icc_profile;
 
 fn scratch(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("shem-cover-{}-{name}", std::process::id()));
