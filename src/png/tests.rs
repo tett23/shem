@@ -663,7 +663,7 @@ fn adr0126_i1_choose_filter_into_resets_dirty_best_row() {
     let row = vec![10u8, 20, 30, 40, 50, 60];
     let mut best_row = vec![0xAAu8; row.len()];
     let mut cand_row = vec![0x55u8; row.len()];
-    let kind = choose_filter_into(&row, Some(&row), &mut best_row, &mut cand_row);
+    let kind = choose_filter_into::<BPP>(&row, Some(&row), &mut best_row, &mut cand_row);
     assert_eq!(kind, 2);
     assert!(
         best_row.iter().all(|&b| b == 0),
@@ -1092,5 +1092,61 @@ fn adr0132_i1_generation_wrap_resets_hash_table_cleanly() {
         let expected = encode_png(canvas);
         let actual = encode_png_with(canvas, &mut ws);
         assert_eq!(actual, expected.as_slice(), "wrap page {idx} mismatch");
+    }
+}
+
+#[test]
+fn adr0137_i5_gray_png_filters_by_the_bytes_of_a_pixel() {
+    let mut ws = PngWorkspace::default();
+    for (width, height, seed) in [(1, 1, 1), (7, 5, 2), (64, 9, 3), (3, 40, 4)] {
+        for (depth, bits, bpp) in [(GrayDepth::Eight, 8, 1), (GrayDepth::Sixteen, 16, 2)] {
+            let stride = width * bpp;
+            let noise = lcg(stride * height, seed);
+            let ramp: Vec<u8> = (0..stride * height)
+                .map(|i| (i % stride / bpp * 5 + i % bpp * 90 + i / stride) as u8)
+                .collect();
+            for samples in [noise, ramp, vec![255; stride * height]] {
+                let png = encode_gray_with(&samples, (width, height), depth, &mut ws).to_vec();
+                assert_eq!(png[24..29], [bits, 0, 0, 0, 0]);
+                let length = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+                assert_eq!(png.len(), 33 + 12 + length + 12);
+                let raw = inflate_zlib(&png[41..41 + length], 1 << 20).unwrap();
+                assert_eq!(raw.len(), (stride + 1) * height);
+                for (y, line) in raw.chunks_exact(stride + 1).enumerate() {
+                    let row = &samples[y * stride..][..stride];
+                    let up = |x: usize| {
+                        if y > 0 {
+                            samples[(y - 1) * stride + x]
+                        } else {
+                            0
+                        }
+                    };
+                    let left = |x: usize| if x >= bpp { row[x - bpp] } else { 0 };
+                    // The first of the cheapest filters, written plainly.
+                    let expected = (0..4u8)
+                        .map(|kind| {
+                            let filtered: Vec<u8> = (0..stride)
+                                .map(|x| {
+                                    row[x].wrapping_sub(match kind {
+                                        0 => 0,
+                                        1 => left(x),
+                                        2 => up(x),
+                                        _ => ((u16::from(left(x)) + u16::from(up(x))) / 2) as u8,
+                                    })
+                                })
+                                .collect();
+                            (kind, filtered)
+                        })
+                        .min_by_key(|(_, filtered)| {
+                            filtered
+                                .iter()
+                                .map(|&b| u64::from((b as i8).unsigned_abs()))
+                                .sum::<u64>()
+                        })
+                        .unwrap();
+                    assert_eq!((line[0], &line[1..]), (expected.0, &expected.1[..]));
+                }
+            }
+        }
     }
 }

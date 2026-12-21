@@ -14,6 +14,8 @@ use crate::render::{PageError, Session};
 mod cover_preview;
 mod help;
 mod rip;
+mod separate;
+mod stage;
 
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
@@ -21,6 +23,7 @@ const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages 
        shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
        shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
        shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
+       shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--output-icc <FILE>] [--depth 8|16] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
        shem help [<SUBCOMMAND>...] [--human | --ai]";
 
 const HELP: &str =
@@ -33,6 +36,7 @@ commands:
   cover-preview  Render a cover finishing preview image
   rip            Prepare plates and job output for RIP
   rip-check      Verify RIP plan against plates and job
+  separate       Write each plate of the pages as a grayscale PNG
   help           Show human-readable or AI-structured help
 
 usage:
@@ -47,6 +51,9 @@ usage:
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
            [--profile [text|json]] [--profile-detail]
   shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
+  shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art]
+                [--output-icc <FILE>] [--depth 8|16] [--password <password>]
+                [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
   shem help [<SUBCOMMAND>...] [--human | --ai]
   shem --version
   shem --help
@@ -145,7 +152,7 @@ struct Render {
     jobs: NonZeroUsize,
     ppm: bool,
     mark_unsupported: bool,
-    pages: Option<Vec<(usize, usize)>>,
+    pages: Option<PageRanges>,
     /// The password of an encrypted PDF; empty for none (docs/adr/0063).
     password: String,
     profile: Option<crate::profile::ProfileFormat>,
@@ -158,7 +165,30 @@ fn usage_error(message: &str) -> std::result::Result<Render, String> {
     Err(message.to_string())
 }
 
-fn parse_pages(s: &str) -> Option<Vec<(usize, usize)>> {
+fn parse_dpi(v: &str) -> std::result::Result<u32, String> {
+    v.parse::<u32>()
+        .ok()
+        .filter(|n| (1..=1200).contains(n) && v.bytes().all(|c| c.is_ascii_digit()))
+        .ok_or_else(|| format!("--dpi must be an integer from 1 to 1200: {v}"))
+}
+
+fn parse_box(v: &str) -> std::result::Result<PageBox, String> {
+    match v {
+        "media" => Ok(PageBox::Media),
+        "crop" => Ok(PageBox::Crop),
+        "bleed" => Ok(PageBox::Bleed),
+        "trim" => Ok(PageBox::Trim),
+        "art" => Ok(PageBox::Art),
+        _ => Err(format!(
+            "--box must be media, crop, bleed, trim or art: {v}"
+        )),
+    }
+}
+
+/// Ranges of page numbers from 1, with both ends.
+type PageRanges = Vec<(usize, usize)>;
+
+fn parse_pages(s: &str) -> std::result::Result<PageRanges, String> {
     s.split(',')
         .map(|item| {
             let number = |t: &str| {
@@ -171,7 +201,34 @@ fn parse_pages(s: &str) -> Option<Vec<(usize, usize)>> {
                 None => number(item).map(|n| (n, n)),
             }
         })
-        .collect()
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("malformed --pages: {s}"))
+}
+
+/// The numbers of the selected pages in order, each once; all of the `count`
+/// pages without ranges.
+fn selected_pages(
+    ranges: Option<&[(usize, usize)]>,
+    count: usize,
+) -> std::result::Result<Vec<usize>, Error> {
+    let Some(ranges) = ranges else {
+        return Ok((1..=count).collect());
+    };
+    let mut numbers: Vec<usize> = ranges.iter().flat_map(|&(a, b)| a..=b).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    match numbers.iter().find(|&&n| n > count) {
+        Some(n) => Err(Error::new(format!(
+            "page {n} does not exist: the document has {count} pages"
+        ))),
+        None => Ok(numbers),
+    }
+}
+
+/// `page-<number>`, with as many digits as the page count, at least 4.
+fn page_name(number: usize, count: usize) -> String {
+    let digits = count.to_string().len().max(4);
+    format!("page-{number:0digits$}")
 }
 
 /// The options of render; `environment` is SHEM_PASSWORD, used when
@@ -212,13 +269,7 @@ fn parse_render(
         };
         match arg.as_str() {
             "--dpi" => {
-                let v = value("--dpi")?;
-                let n = v
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (1..=1200).contains(n) && v.bytes().all(|c| c.is_ascii_digit()))
-                    .ok_or_else(|| format!("--dpi must be an integer from 1 to 1200: {v}"))?;
-                if dpi.replace(n).is_some() {
+                if dpi.replace(parse_dpi(&value("--dpi")?)?).is_some() {
                     return usage_error("--dpi is given twice");
                 }
             }
@@ -234,9 +285,7 @@ fn parse_render(
                 }
             }
             "--pages" => {
-                let v = value("--pages")?;
-                let ranges = parse_pages(&v).ok_or_else(|| format!("malformed --pages: {v}"))?;
-                if pages.replace(ranges).is_some() {
+                if pages.replace(parse_pages(&value("--pages")?)?).is_some() {
                     return usage_error("--pages is given twice");
                 }
             }
@@ -246,20 +295,7 @@ fn parse_render(
                 }
             }
             "--box" => {
-                let v = value("--box")?;
-                let selection = match v.as_str() {
-                    "media" => PageBox::Media,
-                    "crop" => PageBox::Crop,
-                    "bleed" => PageBox::Bleed,
-                    "trim" => PageBox::Trim,
-                    "art" => PageBox::Art,
-                    _ => {
-                        return usage_error(&format!(
-                            "--box must be media, crop, bleed, trim or art: {v}"
-                        ));
-                    }
-                };
-                if page_box.replace(selection).is_some() {
+                if page_box.replace(parse_box(&value("--box")?)?).is_some() {
                     return usage_error("--box is given twice");
                 }
             }
@@ -367,20 +403,7 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let session = Session::from_pages(&doc, &pages, r.dpi)
         .with_system_font_dirs(crate::font::system_font_dirs());
     let count = session.page_count();
-    let selected: Vec<usize> = match &r.pages {
-        None => (1..=count).collect(),
-        Some(ranges) => {
-            let mut numbers: Vec<usize> = ranges.iter().flat_map(|&(a, b)| a..=b).collect();
-            numbers.sort_unstable();
-            numbers.dedup();
-            if let Some(&n) = numbers.iter().find(|&&n| n > count) {
-                return Err(Error::new(format!(
-                    "page {n} does not exist: the document has {count} pages"
-                )));
-            }
-            numbers
-        }
-    };
+    let selected = selected_pages(r.pages.as_deref(), count)?;
     let indices: Vec<usize> = selected.iter().map(|n| n - 1).collect();
     // Every page is checked before any file is written (docs/adr/0002).
     let notices = if r.mark_unsupported {
@@ -392,7 +415,6 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
     let dir = PathBuf::from(&r.output);
     let io = |e: std::io::Error| Error::new(format!("{}: {e}", r.output));
     std::fs::create_dir_all(&dir).map_err(io)?;
-    let digits = count.to_string().len().max(4);
     let extension = if r.ppm { "ppm" } else { "png" };
     session
         .render_pages_with(
@@ -400,8 +422,7 @@ fn render(r: &Render, err: &mut dyn Write) -> std::result::Result<(), Error> {
             r.jobs,
             PngWorkspace::default,
             |png_ws, page, canvas| {
-                let n = page + 1;
-                let name = format!("page-{n:0digits$}.{extension}");
+                let name = format!("{}.{extension}", page_name(page + 1, count));
                 if r.ppm {
                     // The pixels go to the file as they are (docs/adr/0013).
                     let _write =
@@ -664,6 +685,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         Some("cover-preview") => cover_preview::run(&args[1..], out, err),
         Some("rip") => rip::run(&args[1..], out, err),
         Some("rip-check") => crate::rip_input::check::run(&args[1..], out, err),
+        Some("separate") => separate::run(&args[1..], out, err),
         Some("diff") => match parse_diff(&args[1..]) {
             Err(message) => usage(err, &message),
             Ok(d) if Path::new(&d.before).is_dir() != Path::new(&d.after).is_dir() => usage(

@@ -73,6 +73,10 @@ const SUBCOMMANDS: &[HelpAiSubcommand] = &[
         about: Some("Verify RIP plan against plates and job"),
     },
     HelpAiSubcommand {
+        name: "separate",
+        about: Some("Write each plate of the pages as a grayscale PNG"),
+    },
+    HelpAiSubcommand {
         name: "help",
         about: Some("Show human-readable or AI-structured help"),
     },
@@ -210,6 +214,7 @@ pub(super) fn run(
         Some("cover-preview") => cover_preview_document(),
         Some("rip") => rip_document(),
         Some("rip-check") => rip_check_document(),
+        Some("separate") => separate_document(),
         Some("help") => help_document(),
         Some(other) => {
             let _ = writeln!(err, "shem help: unknown command {other}");
@@ -851,6 +856,146 @@ fn rip_check_document() -> HelpAiDocument {
     }
 }
 
+fn separate_document() -> HelpAiDocument {
+    HelpAiDocument {
+        schema_version: "1",
+        command: "separate",
+        path: vec!["shem", "separate"],
+        about: Some("Write each plate of the pages as a grayscale PNG"),
+        usage: "shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--output-icc <FILE>] [--depth 8|16] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>",
+        args: vec![
+            HelpAiArg {
+                name: "input.pdf",
+                value_name: Some("INPUT.pdf"),
+                required: true,
+                multiple: false,
+                help: Some("PDF to separate"),
+                possible_values: &[],
+            },
+            HelpAiArg {
+                name: "output",
+                value_name: Some("OUTPUT_DIR"),
+                required: true,
+                multiple: false,
+                help: Some("New directory to publish page-NNNN/<kind>-<name>.png into"),
+                possible_values: &[],
+            },
+        ],
+        options: vec![
+            HelpAiOption {
+                long: Some("dpi"),
+                short: None,
+                value_name: Some("N"),
+                required: false,
+                takes_value: true,
+                help: Some("Resolution from 1 to 1200 (default 150)"),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("pages"),
+                short: None,
+                value_name: Some("RANGE"),
+                required: false,
+                takes_value: true,
+                help: Some("Pages to separate, such as 3, 2-5 or 1,3,5-7 (default all)"),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("jobs"),
+                short: None,
+                value_name: Some("N"),
+                required: false,
+                takes_value: true,
+                help: Some(
+                    "Number of pages separated at once, from 1 to 1024 (default available cores)",
+                ),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("box"),
+                short: None,
+                value_name: Some("BOX"),
+                required: false,
+                takes_value: true,
+                help: Some("PDF page box to separate (default media)"),
+                possible_values: &["media", "crop", "bleed", "trim", "art"],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("output-icc"),
+                short: None,
+                value_name: Some("FILE"),
+                required: false,
+                takes_value: true,
+                help: Some("CMYK output ICC profile (default the PDF/X output intent)"),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("depth"),
+                short: None,
+                value_name: Some("BITS"),
+                required: false,
+                takes_value: true,
+                help: Some("Bits per sample (default 8)"),
+                possible_values: &["8", "16"],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("password"),
+                short: None,
+                value_name: Some("PASSWORD"),
+                required: false,
+                takes_value: true,
+                help: Some("User or owner password for an encrypted PDF"),
+                possible_values: &[],
+                env: Some("SHEM_PASSWORD"),
+            },
+            HelpAiOption {
+                long: Some("profile"),
+                short: None,
+                value_name: Some("FORMAT"),
+                required: false,
+                takes_value: true,
+                help: Some(
+                    "Print phase timings and heap allocation statistics to stderr (value optional, default text)",
+                ),
+                possible_values: &["text", "json"],
+                env: Some("SHEM_PROFILE"),
+            },
+            HelpAiOption {
+                long: Some("profile-detail"),
+                short: None,
+                value_name: None,
+                required: false,
+                takes_value: false,
+                help: Some(
+                    "Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE",
+                ),
+                possible_values: &[],
+                env: Some("SHEM_PROFILE_DETAIL"),
+            },
+            HelpAiOption {
+                long: Some("help"),
+                short: Some("h"),
+                value_name: None,
+                required: false,
+                takes_value: false,
+                help: Some("Print help information"),
+                possible_values: &[],
+                env: None,
+            },
+        ],
+        subcommands: vec![],
+        examples: vec![
+            "shem separate --dpi 300 --output-icc JapanColor2011Coated.icc book.pdf plates",
+        ],
+    }
+}
+
 fn help_document() -> HelpAiDocument {
     HelpAiDocument {
         schema_version: "1",
@@ -871,6 +1016,7 @@ fn help_document() -> HelpAiDocument {
                 "cover-preview",
                 "rip",
                 "rip-check",
+                "separate",
                 "help",
             ],
         }],
