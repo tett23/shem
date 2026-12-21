@@ -1,4 +1,4 @@
-# ADR 0123 反映後のさらなる高速化余地に関するプロファイル調査
+# [ADR 0123](../adr/0123-reduce-deflate-max-chain.md) 反映後のさらなる高速化余地に関するプロファイル調査
 
 ## 概要
 
@@ -14,7 +14,7 @@
 
 計測では `CARGO_PROFILE_RELEASE_DEBUG=1` 付きでビルドした release バイナリを用い、`tests/fixtures/golem/kanikosen.pdf`（129 ページ、`--format png --jobs 1`）を 144 dpi と 300 dpi の両条件で `xcrun xctrace record --template 'Time Profiler'` により記録し、`shem::main` を含むサンプル（144 dpi: 1,380 サンプル、300 dpi: 3,604 サンプル）を集計した。
 
-## ADR 0123 前後のプロファイル比較
+## [ADR 0123](../adr/0123-reduce-deflate-max-chain.md) 前後のプロファイル比較
 
 ```mermaid
 flowchart LR
