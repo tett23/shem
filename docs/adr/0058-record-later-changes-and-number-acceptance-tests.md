@@ -10,7 +10,7 @@ Status: accepted
 欠けは二種類ある。
 
 - **変更の記録の欠け：** 後の ADR が前の ADR の決まりを変えたのに、前の ADR のステータスに `superseded` の記録が無い。前の ADR の文は、今の実装と食い違ったまま残る。
-- **テストの番号の欠け：** 自動で確かめる受けいれ条件に、その番号を名前に持つテストが無い。dotfiles ADR 0124 の決まり（テストの名前に不変条件と受けいれ条件の番号を入れる）に合わない。
+- **テストの番号の欠け：** 自動で確かめる受けいれ条件に、その番号を名前に持つテストが無い。[dotfiles ADR 0124](https://github.com/tett23/dotfiles/blob/master/docs/adr/0124-invariant-and-test-naming.md) の決まり（テストの名前に不変条件と受けいれ条件の番号を入れる）に合わない。
 
 この ADR で「自動で確かめる受けいれ条件」は、その ADR のテスト設計に、番号を添えた手で確かめる手順が無い受けいれ条件をいう。
 
@@ -145,5 +145,5 @@ Status: accepted
 
 ## 参考文献
 
-- dotfiles ADR 0124（番号とテストの名前）
+- [dotfiles ADR 0124](https://github.com/tett23/dotfiles/blob/master/docs/adr/0124-invariant-and-test-naming.md)（番号とテストの名前）
 - [tett23/adr-guard ADR 0025](https://github.com/tett23/adr-guard/blob/v0.13.1/docs/adr/0025-extend-canonical-status-amendments.md)（変更の記録の配列）

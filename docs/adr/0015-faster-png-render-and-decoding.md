@@ -1,6 +1,6 @@
 # ADR 0015: PNG の書き出し、描画、Flate の展開を、バイト列を変えずに速くする
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0124-skip-deflate-match-hash-updates.md"],"part":"Deflate の一致区間ハッシュ登録と連続処理"}]
 
 ## 文脈
 
