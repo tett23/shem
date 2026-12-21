@@ -12,6 +12,7 @@ import "./relief_test.ts";
 import "./paper_test.ts";
 import { proofPdf, proofProfile } from "./proof-fixture.ts";
 import "./book_test.ts";
+import "./book_preview_test.ts";
 import type { PaperProofExports } from "./proof.ts";
 
 const root = new URL("..", import.meta.url).pathname;

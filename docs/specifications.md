@@ -1492,6 +1492,12 @@ macOS のネイティブ Rust キャッシュには、保存と復元の両方�
 時刻がそろう試行が 20 件に満たない場合は参考値を報告する。
 計測と報告はマージの必須チェックに加えない（[予算の一覧](budgets.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
 
+テストのスキップは、完了したコード変更プルリクエスト CI 実行のうち直近の 1 件を対象に、4 つの必須テストジョブ（`rust (ubuntu-24.04)`、`rust (ubuntu-24.04-arm)`、`rust (macos-15)`、`wasm`）の未実行テスト数を測る（[ADR 0135](adr/0135-budget-zero-skipped-tests.md)）。
+`docs_only == 'true'` の試行と、必須テストジョブのすべてが起動したが前段の静的検査やビルドで失敗してテストサマリに到達しなかった試行は除外してさかのぼる。
+通常 `cargo test` で `ignored` になったテストのうち同一試行内の `--ignored` または `--include-ignored` ステップで通過しなかった件数（サマリ超過分を含む）、Deno の `ignored`（サブステップを含む）と `skipped` の件数、必須テストジョブの `skipped` 件数、および `success` 時のテストサマリ欠落件数の合計を `0` 件以下に保つ。
+計測は `.github/workflows/ci-budget.yml` が `scripts/ci/ci-test-skips.sh` で行い、違反時は `bin/budget-check` がラベル `budget-violation` の issue を立てて更新する。
+`scripts/ci/test-ci-test-skips.sh` が `rust (ubuntu-24.04)` ジョブで算出規則を確かめ、`scripts/ci/validate-ci-budget.sh` が予算定義の計測をオフラインで確かめる。
+
 定期のワークフローの失敗は、報告のワークフロー `.github/workflows/ci-failure.yml` が、ラベル `ci-failure` の issue にする（[ADR 0114](adr/0114-report-scheduled-fuzz-failures-in-issues.md)、[dotfiles ADR 0166](https://github.com/tett23/dotfiles/blob/master/docs/adr/0166-accept-adrs-with-measured-conditions.md)）。
 報告のワークフローは、`on.workflow_run` で、`on.schedule` を持つすべてのワークフロー（今は `Fuzz` だけ）の完了を受ける。
 動くのは、見張るワークフローの実行が `main` の上の `schedule` か `workflow_dispatch` の実行で、結論が `cancelled` でないときだけである。
