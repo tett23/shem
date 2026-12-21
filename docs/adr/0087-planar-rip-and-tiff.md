@@ -1,6 +1,6 @@
 # ADR 0087: 版別の連続階調から網点と加工用 TIFF を作る
 
-Status: superseded [{"part":"受けいれ条件 A1 の実機照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"}]
+Status: superseded [{"part":"受けいれ条件 A1 の実機照合","by":["docs/adr/0096-separate-software-acceptance-from-device-qualification.md"],"kind":"replace"},{"part":"PDF/X-4 入力と発注条件","by":["docs/adr/0139-stop-rip-on-fonts-that-are-not-embedded.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0077: 埋め込まないフォントの ToUnicode による代替と、複雑な文字の整形
 
-Status: superseded [{"part":"「そのほか」の文字体系で引けないときの扱い","by":["docs/adr/0078-substitute-system-fonts.md"],"kind":"supplement"}]
+Status: superseded [{"part":"「そのほか」の文字体系で引けないときの扱い","by":["docs/adr/0078-substitute-system-fonts.md"],"kind":"supplement"},{"part":"製版（`rip`）で代替のグリフを描くことと、引けない文字の送りだけを進めること","by":["docs/adr/0139-stop-rip-on-fonts-that-are-not-embedded.md"],"kind":"replace"}]
 
 ## 文脈
 
