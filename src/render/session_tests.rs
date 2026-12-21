@@ -319,3 +319,79 @@ fn adr0121_i1_check_and_render_unchanged() {
         assert_eq!(e2.to_string(), e1.to_string());
     }
 }
+
+#[test]
+fn adr0128_i2_glyph_outline_dispatch_matches_previous() {
+    let fnv1a64 = |bytes: &[u8]| -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    };
+
+    let pdf = fixture("sample");
+    // Render with Tr 0..=7, near-overflow stroke reach, and text clip point limit.
+    let doc = Document::parse(&pdf).unwrap();
+    let base_page = doc.pages().unwrap().remove(0);
+
+    let mut hashes = Vec::new();
+    for tr in 0..=7 {
+        let contents = format!(
+            "q BT /F1 20 Tf 1 0 0 1 20 50 Tm {tr} Tr 2 w <73ed> Tj ET 1 0 0 rg 20 50 15 15 re f Q"
+        );
+        let page = crate::pdf::Page {
+            contents: contents.into_bytes(),
+            ..base_page.clone()
+        };
+        let canvas = render_page(&doc, &page, 72).unwrap();
+        hashes.push((tr, fnv1a64(&canvas.pixels)));
+    }
+    assert_eq!(
+        hashes,
+        vec![
+            (0, 16795440818663462908),
+            (1, 269671064902421144),
+            (2, 269671064902421144),
+            (3, 13159106956967665611),
+            (4, 18249103436120475726),
+            (5, 7840027246034408110),
+            (6, 7840027246034408110),
+            (7, 4802630275090321489),
+        ]
+    );
+    // Tr 3 is invisible and Tr 0..2 differ from Tr 3.
+    assert_ne!(hashes[0].1, hashes[3].1);
+    assert_ne!(hashes[1].1, hashes[3].1);
+    assert_ne!(hashes[2].1, hashes[3].1);
+
+    // Stroke outside coordinate range with Tr 1 and Tr 2.
+    for tr in [1, 2] {
+        let contents = format!("BT /F1 20 Tf 1 0 0 1 8380000 0 Tm {tr} Tr 5000 w <73ed> Tj ET");
+        let page = crate::pdf::Page {
+            contents: contents.into_bytes(),
+            ..base_page.clone()
+        };
+        let err = render_page(&doc, &page, 72).unwrap_err();
+        assert!(
+            err.message()
+                .contains("glyph stroke outside the range of coordinates"),
+            "tr={tr}: {err}"
+        );
+    }
+
+    // Text clip point limit with Tr 7.
+    let many = "73ed".repeat(100_000);
+    let contents = format!("BT /F1 20 Tf 20 Tc 7 Tr 1 0 0 1 20 70 Tm <{many}> Tj ET");
+    let page = crate::pdf::Page {
+        contents: contents.into_bytes(),
+        ..base_page.clone()
+    };
+    let err = render_page(&doc, &page, 72).unwrap_err();
+    assert!(
+        err.message()
+            .contains("text clip exceeds the outline point limit"),
+        "{err}"
+    );
+}
