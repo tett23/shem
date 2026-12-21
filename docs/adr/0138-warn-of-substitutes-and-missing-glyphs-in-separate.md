@@ -1,6 +1,6 @@
 # ADR 0138: `shem separate` でフォントの代替と文字の欠けを警告する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
