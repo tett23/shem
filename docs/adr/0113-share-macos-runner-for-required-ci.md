@@ -1,6 +1,6 @@
 # ADR 0113: macOS の Rust 検査と翻訳検査でランナーを共用する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
