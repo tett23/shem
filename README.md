@@ -204,6 +204,19 @@ shem rip book.pdf --plates plates.json --job job.json --output plates
 
 The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory.
 
+### Write separation plates
+
+In builds from the current source, `shem separate` writes each process and spot plate of the selected pages as a grayscale PNG. It needs no `plates.json` or job file.
+
+```sh
+shem separate --dpi 300 --output-icc JapanColor2011Coated.icc book.pdf plates
+```
+
+This writes `plates/page-0001/process-cyan.png`, the other three process plates, and one `spot-<name>.png` for each spot color painted on the page. In a spot name, every byte other than `a`-`z`, `0`-`9`, `_` and `-` is written as `%XX`, so `DIC 156` becomes `spot-%44%49%43%20156.png`.
+Darker pixels carry more ink. `--depth 16` writes 16-bit samples instead of 8-bit ones.
+`--output-icc` gives the CMYK output ICC profile; without it, shem uses the PDF/X output intent of the PDF and stops with an error if there is none.
+The output directory must not exist yet, and it appears only when every page succeeds. Content that the planar renderer does not support, such as patterns and shadings, is an error.
+
 ### System fonts
 
 

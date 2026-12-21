@@ -484,6 +484,8 @@ pub fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// The bytes of a pixel of 8-bit RGB. The filters take the bytes of a pixel
+/// as a constant, so that each size has loops of its own (docs/adr/0137).
 const BPP: usize = 3;
 
 /// Gives `$body` the bytes of the row filtered by `$kind` as two
@@ -492,9 +494,9 @@ const BPP: usize = 3;
 /// type is a loop of its own over slices, which the compiler can vectorize
 /// (docs/adr/0015).
 macro_rules! with_filtered {
-    ($kind:expr, $row:expr, $prev:expr, |$first:ident, $rest:ident| $body:expr) => {{
+    ($bpp:expr, $kind:expr, $row:expr, $prev:expr, |$first:ident, $rest:ident| $body:expr) => {{
         let (row, prev): (&[u8], Option<&[u8]>) = ($row, $prev);
-        let head = BPP.min(row.len());
+        let head = $bpp.min(row.len());
         let (row_first, row_rest) = row.split_at(head);
         match ($kind, prev) {
             (0, _) | (2, None) => {
@@ -557,12 +559,14 @@ fn filter_cost(kind: u8, row: &[u8], prev: Option<&[u8]>) -> u64 {
     // in u32, which the compiler adds up in fewer steps than u64.
     if row.len() <= 1 << 24 {
         let cost = |b: u8| u32::from((b as i8).unsigned_abs());
-        with_filtered!(kind, row, prev, |first, rest| u64::from(
+        with_filtered!(BPP, kind, row, prev, |first, rest| u64::from(
             first.map(cost).sum::<u32>() + rest.map(cost).sum::<u32>()
         ))
     } else {
         let cost = |b: u8| u64::from((b as i8).unsigned_abs());
-        with_filtered!(kind, row, prev, |first, rest| first.map(cost).sum::<u64>()
+        with_filtered!(BPP, kind, row, prev, |first, rest| first
+            .map(cost)
+            .sum::<u64>()
             + rest.map(cost).sum::<u64>())
     }
 }
@@ -571,7 +575,7 @@ fn filter_cost(kind: u8, row: &[u8], prev: Option<&[u8]>) -> u64 {
 #[cfg(test)]
 fn filter_into(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) {
     let (out_first, out_rest) = out.split_at_mut(BPP.min(row.len()));
-    with_filtered!(kind, row, prev, |first, rest| {
+    with_filtered!(BPP, kind, row, prev, |first, rest| {
         out_first.iter_mut().zip(first).for_each(|(o, b)| *o = b);
         out_rest.iter_mut().zip(rest).for_each(|(o, b)| *o = b);
     })
@@ -579,11 +583,17 @@ fn filter_into(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) {
 
 /// Applies filter `kind` to `row` (with optional previous row `prev`), writing
 /// the filtered bytes into `out` and returning the sum of signed absolute values.
-fn filter_row_and_cost(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]) -> u64 {
-    let (out_first, out_rest) = out.split_at_mut(BPP.min(row.len()));
+/// A pixel has `N` bytes.
+fn filter_row_and_cost<const N: usize>(
+    kind: u8,
+    row: &[u8],
+    prev: Option<&[u8]>,
+    out: &mut [u8],
+) -> u64 {
+    let (out_first, out_rest) = out.split_at_mut(N.min(row.len()));
     let cost = |b: u8| u32::from((b as i8).unsigned_abs());
     if row.len() <= 1 << 24 {
-        with_filtered!(kind, row, prev, |first, rest| {
+        with_filtered!(N, kind, row, prev, |first, rest| {
             let mut sum = 0u32;
             for (o, b) in out_first.iter_mut().zip(first) {
                 *o = b;
@@ -596,7 +606,7 @@ fn filter_row_and_cost(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]
             u64::from(sum)
         })
     } else {
-        with_filtered!(kind, row, prev, |first, rest| {
+        with_filtered!(N, kind, row, prev, |first, rest| {
             let mut sum = 0u64;
             for (o, b) in out_first.iter_mut().zip(first) {
                 *o = b;
@@ -615,7 +625,7 @@ fn filter_row_and_cost(kind: u8, row: &[u8], prev: Option<&[u8]>, out: &mut [u8]
 /// buffers in a single pass, returning `(best_kind, best_is_raw)`.
 /// When `best_is_raw` is true (`best_kind == 0`), the unfiltered `row` itself
 /// holds the winning bytes; otherwise `best_row` holds them.
-fn choose_filter_into(
+fn choose_filter_into<const N: usize>(
     row: &[u8],
     prev: Option<&[u8]>,
     best_row: &mut Vec<u8>,
@@ -639,7 +649,7 @@ fn choose_filter_into(
     // so the lowest kind always wins ties.
     let kinds: &[u8] = if prev.is_some() { &[1, 2, 3] } else { &[1, 3] };
     for &kind in kinds {
-        let sum = filter_row_and_cost(kind, row, prev, cand_row);
+        let sum = filter_row_and_cost::<N>(kind, row, prev, cand_row);
         if sum < best_cost {
             best_cost = sum;
             best_kind = kind;
@@ -652,12 +662,12 @@ fn choose_filter_into(
     best_kind
 }
 
-/// The filter type and the filtered row with the smallest sum of the bytes
-/// as signed values; the lowest type wins a tie.
+/// The filter type and the filtered row of 8-bit RGB with the smallest sum of
+/// the bytes as signed values; the lowest type wins a tie.
 pub fn choose_filter(row: &[u8], prev: Option<&[u8]>) -> (u8, Vec<u8>) {
     let mut best_row = vec![0u8; row.len()];
     let mut cand_row = vec![0u8; row.len()];
-    let kind = choose_filter_into(row, prev, &mut best_row, &mut cand_row);
+    let kind = choose_filter_into::<BPP>(row, prev, &mut best_row, &mut cand_row);
     if kind == 0 {
         (0, row.to_vec())
     } else {
@@ -680,14 +690,47 @@ fn ensure_len(buf: &mut Vec<u8>, need: usize) {
     }
 }
 
+/// The bits of a sample of a grayscale PNG (docs/adr/0137).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrayDepth {
+    Eight,
+    Sixteen,
+}
+
 /// A PNG of 8-bit RGB without interlacing and without ancillary chunks,
 /// reusing buffers and hash tables in `ws`.
 pub fn encode_png_with<'w>(canvas: &Canvas, ws: &'w mut PngWorkspace) -> &'w [u8] {
-    let stride = canvas.width * BPP;
+    encode_rows::<BPP>(&canvas.pixels, (canvas.width, canvas.height), [8, 2], ws)
+}
+
+/// A grayscale PNG without interlacing and without ancillary chunks, with the
+/// filters and the Deflate of [`encode_png_with`] (docs/adr/0137). `samples`
+/// are the bytes of the rows, those of 16 bits with the high byte first.
+pub fn encode_gray_with<'w>(
+    samples: &[u8],
+    size: (usize, usize),
+    depth: GrayDepth,
+    ws: &'w mut PngWorkspace,
+) -> &'w [u8] {
+    match depth {
+        GrayDepth::Eight => encode_rows::<1>(samples, size, [8, 0], ws),
+        GrayDepth::Sixteen => encode_rows::<2>(samples, size, [16, 0], ws),
+    }
+}
+
+/// A PNG of rows with `N` bytes a pixel; `format` is the depth and the color
+/// type of its IHDR.
+fn encode_rows<'w, const N: usize>(
+    pixels: &[u8],
+    (width, height): (usize, usize),
+    format: [u8; 2],
+    ws: &'w mut PngWorkspace,
+) -> &'w [u8] {
+    let stride = width * N;
     let row_count = if stride == 0 {
         0
     } else {
-        canvas.pixels.len().div_ceil(stride).min(canvas.height)
+        pixels.len().div_ceil(stride).min(height)
     };
     let raw_len = (stride + 1) * row_count;
     ensure_len(&mut ws.raw, raw_len);
@@ -698,9 +741,9 @@ pub fn encode_png_with<'w>(canvas: &Canvas, ws: &'w mut PngWorkspace) -> &'w [u8
         let mut prev: Option<&[u8]> = None;
         for (out, row) in ws.raw[..raw_len]
             .chunks_mut(stride + 1)
-            .zip(canvas.pixels.chunks(stride).take(canvas.height))
+            .zip(pixels.chunks(stride).take(height))
         {
-            let kind = choose_filter_into(row, prev, &mut ws.best_row, &mut ws.cand_row);
+            let kind = choose_filter_into::<N>(row, prev, &mut ws.best_row, &mut ws.cand_row);
             out[0] = kind;
             if kind == 0 {
                 out[1..].copy_from_slice(row);
@@ -718,9 +761,9 @@ pub fn encode_png_with<'w>(canvas: &Canvas, ws: &'w mut PngWorkspace) -> &'w [u8
     ws.raw = raw;
 
     let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&(canvas.width as u32).to_be_bytes());
-    ihdr[4..8].copy_from_slice(&(canvas.height as u32).to_be_bytes());
-    ihdr[8..13].copy_from_slice(&[8, 2, 0, 0, 0]);
+    ihdr[0..4].copy_from_slice(&(width as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(height as u32).to_be_bytes());
+    ihdr[8..13].copy_from_slice(&[format[0], format[1], 0, 0, 0]);
 
     ws.png_out.clear();
     ws.png_out.reserve(ws.deflate_out.len() + 64);

@@ -213,6 +213,19 @@ shem rip book.pdf --plates plates.json --job job.json --output plates
 
 PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。
 
+### 版の書き出し
+
+現在のソースからビルドした版では、`shem separate` で、選んだページのプロセス版と特色の版を一つずつグレースケールの PNG に書く。`plates.json` とジョブのファイルは要らない。
+
+```sh
+shem separate --dpi 300 --output-icc JapanColor2011Coated.icc book.pdf plates
+```
+
+これは `plates/page-0001/process-cyan.png` と残りの三つのプロセス版、およびページに描かれた特色ごとに一つの `spot-<名前>.png` を書く。特色の名前では、`a`〜`z`、`0`〜`9`、`_`、`-` 以外のバイトを `%XX` と書くので、`DIC 156` は `spot-%44%49%43%20156.png` になる。
+画素は、インキが濃いほど暗い。`--depth 16` を付けると、8 ビットの代わりに 16 ビットの標本を書く。
+`--output-icc` には CMYK の ICC 出力プロファイルを渡す。省略すると PDF の PDF/X の出力インテントを使い、それもなければエラーで止まる。
+出力のディレクトリは、まだ存在しないものを指定する。すべてのページが成功したときにだけ現れる。パターンやシェーディングなど、分版経路が対応しない内容はエラーになる。
+
 ### システムフォント
 
 

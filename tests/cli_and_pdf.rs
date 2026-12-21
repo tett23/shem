@@ -14,6 +14,8 @@ mod fuzz_regressions;
 mod pdf_filter_chains;
 #[path = "cli_and_pdf/profile.rs"]
 mod profile;
+#[path = "cli_and_pdf/separate.rs"]
+mod separate;
 
 #[path = "common/icc_profile.rs"]
 mod icc_profile;

@@ -2,9 +2,9 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
+use super::stage::{Stage, absent};
 use crate::rip::{Job, PageTiffs, PdfRipOptions, RipMode};
 
 const HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
@@ -158,81 +158,16 @@ fn produce(args: &Args<'_>) -> Result<bool, String> {
     Ok(pages.iter().any(|page| page.ignored_embedded_halftone))
 }
 
-fn absent(output: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(output) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "output already exists",
-        )),
-    }
-}
-
 /// The complete output directory is renamed into place on the same filesystem.
 fn publish(output: &Path, pages: &[PageTiffs]) -> io::Result<()> {
-    let name = output.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the output must name a directory",
-        )
-    })?;
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
-    let output = parent.join(name);
-    absent(&output)?;
-
-    let mut stage = Stage::new(&output, &parent)?;
+    let stage = Stage::new(output, "rip")?;
     for plate in pages.iter().flat_map(|page| &page.plates) {
-        let file = stage.path.join(&plate.path);
+        let file = stage.path().join(&plate.path);
         // A PlateTiff path consists of the decimal page and the hex-encoded name.
         fs::create_dir_all(file.parent().expect("a staged file has a parent"))?;
         File::create_new(file)?.write_all(&plate.tiff)?;
     }
-    absent(&output)?;
-    fs::rename(&stage.path, output)?;
-    stage.published = true;
-    Ok(())
-}
-
-struct Stage {
-    path: PathBuf,
-    published: bool,
-}
-
-impl Stage {
-    fn new(output: &Path, parent: &Path) -> io::Result<Self> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(".shem-rip-{}-{serial}", std::process::id()));
-            if path == output {
-                continue;
-            }
-            match fs::create_dir(&path) {
-                Ok(()) => {
-                    return Ok(Self {
-                        path,
-                        published: false,
-                    });
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for Stage {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
+    stage.publish()
 }
 
 #[cfg(test)]

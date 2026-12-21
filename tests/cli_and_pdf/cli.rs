@@ -8,7 +8,7 @@ mod type1;
 
 use crate::json;
 
-fn shem(args: &[&str]) -> (i32, String, String) {
+pub(crate) fn shem(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_shem"))
         .args(args)
         .output()
@@ -21,7 +21,7 @@ fn shem(args: &[&str]) -> (i32, String, String) {
 }
 
 /// A new empty directory for a test.
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("shem-cli-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -880,7 +880,7 @@ fn errors_of_the_input() {
 }
 
 /// A PDF from object bodies, numbered from 1, with object 1 as the Root.
-fn pdf_of_objects(objects: &[String]) -> Vec<u8> {
+pub(crate) fn pdf_of_objects(objects: &[String]) -> Vec<u8> {
     let bytes: Vec<Vec<u8>> = objects.iter().map(|o| o.clone().into_bytes()).collect();
     pdf_of_byte_objects(&bytes)
 }
@@ -1036,6 +1036,7 @@ fn adr0136_i2_help_ai_outputs_valid_json_for_root_and_subcommands() {
         "cover-preview",
         "rip",
         "rip-check",
+        "separate",
         "help",
     ];
 
