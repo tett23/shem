@@ -175,6 +175,7 @@ Deno.test("adr0131_i1_i2_i3_wasm_preview_profiler", async () => {
     hidden: boolean;
     textContent: string | null;
     clientWidth: number;
+    ownerDocument: { defaultView: null };
     style: Record<string, string>;
     dataset: Record<string, string>;
     children: MockElement[];
@@ -199,6 +200,7 @@ Deno.test("adr0131_i1_i2_i3_wasm_preview_profiler", async () => {
       hidden: false,
       textContent: "",
       clientWidth: 400,
+      ownerDocument: { defaultView: null },
       style: {},
       dataset: {},
       children: [],
