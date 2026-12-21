@@ -1,6 +1,6 @@
 # ADR 0137: `shem separate` でページを版ごとのグレースケール PNG に書き出す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
