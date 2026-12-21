@@ -6,9 +6,7 @@ use std::process::Command;
 #[path = "../common/type1.rs"]
 mod type1;
 
-#[allow(dead_code)]
-#[path = "../../src/json.rs"]
-mod json;
+use crate::json;
 
 fn shem(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_shem"))

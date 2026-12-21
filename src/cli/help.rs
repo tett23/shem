@@ -189,7 +189,12 @@ fn parse(args: &[String]) -> Result<(HelpFormat, Option<&str>), String> {
     Ok((format.unwrap_or(HelpFormat::Human), subcommand))
 }
 
-pub(super) fn run(args: &[String], root_help: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub(super) fn run(
+    args: &[String],
+    root_help: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let (format, subcommand) = match parse(args) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -275,7 +280,9 @@ fn root_document() -> HelpAiDocument {
         schema_version: "1",
         command: "shem",
         path: vec!["shem"],
-        about: Some("Render PDF pages deterministically to PNG or PPM images and verify print output"),
+        about: Some(
+            "Render PDF pages deterministically to PNG or PPM images and verify print output",
+        ),
         usage: "shem <COMMAND> [OPTIONS]",
         args: vec![],
         options: vec![
@@ -417,7 +424,9 @@ fn render_document() -> HelpAiDocument {
                 value_name: Some("FORMAT"),
                 required: false,
                 takes_value: true,
-                help: Some("Print phase timings and heap allocation statistics to stderr (value optional, default text)"),
+                help: Some(
+                    "Print phase timings and heap allocation statistics to stderr (value optional, default text)",
+                ),
                 possible_values: &["text", "json"],
                 env: Some("SHEM_PROFILE"),
             },
@@ -427,7 +436,9 @@ fn render_document() -> HelpAiDocument {
                 value_name: None,
                 required: false,
                 takes_value: false,
-                help: Some("Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE"),
+                help: Some(
+                    "Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE",
+                ),
                 possible_values: &[],
                 env: Some("SHEM_PROFILE_DETAIL"),
             },
@@ -644,7 +655,9 @@ fn cover_preview_document() -> HelpAiDocument {
                 value_name: Some("FORMAT"),
                 required: false,
                 takes_value: true,
-                help: Some("Print phase timings and heap allocation statistics to stderr (value optional, default text)"),
+                help: Some(
+                    "Print phase timings and heap allocation statistics to stderr (value optional, default text)",
+                ),
                 possible_values: &["text", "json"],
                 env: Some("SHEM_PROFILE"),
             },
@@ -654,7 +667,9 @@ fn cover_preview_document() -> HelpAiDocument {
                 value_name: None,
                 required: false,
                 takes_value: false,
-                help: Some("Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE"),
+                help: Some(
+                    "Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE",
+                ),
                 possible_values: &[],
                 env: Some("SHEM_PROFILE_DETAIL"),
             },
@@ -728,7 +743,9 @@ fn rip_document() -> HelpAiDocument {
                 value_name: Some("FORMAT"),
                 required: false,
                 takes_value: true,
-                help: Some("Print phase timings and heap allocation statistics to stderr (value optional, default text)"),
+                help: Some(
+                    "Print phase timings and heap allocation statistics to stderr (value optional, default text)",
+                ),
                 possible_values: &["text", "json"],
                 env: Some("SHEM_PROFILE"),
             },
@@ -738,7 +755,9 @@ fn rip_document() -> HelpAiDocument {
                 value_name: None,
                 required: false,
                 takes_value: false,
-                help: Some("Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE"),
+                help: Some(
+                    "Enable fine-grained profiling timers; requires --profile or SHEM_PROFILE",
+                ),
                 possible_values: &[],
                 env: Some("SHEM_PROFILE_DETAIL"),
             },
@@ -878,10 +897,6 @@ fn help_document() -> HelpAiDocument {
             },
         ],
         subcommands: vec![],
-        examples: vec![
-            "shem help",
-            "shem help --ai",
-            "shem help render --ai",
-        ],
+        examples: vec!["shem help", "shem help --ai", "shem help render --ai"],
     }
 }
