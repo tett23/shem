@@ -349,9 +349,10 @@ pub struct Font {
     /// The warning that the font is drawn with a substitute, which draws
     /// nothing for glyph 0 (docs/adr/0067).
     substitution: Option<String>,
-    /// The `BaseFont`, as messages write it, of a font that is not embedded
-    /// (docs/adr/0138, 0139).
-    unembedded: Option<String>,
+    /// The `BaseFont`, as messages write it.
+    base_font: String,
+    /// Whether the PDF has the program of the font.
+    embedded: bool,
     /// How many outlines were interpreted, for the tests of the cache.
     interpretations: AtomicUsize,
     vertical: bool,
@@ -609,7 +610,6 @@ impl Font {
         let vertical = cmap.as_ref().map_or(vertical, CMap::is_vertical);
         let mut by_unicode = None;
         let embedded = has_program(doc, &descriptor)?;
-        let unembedded = (!embedded).then(|| substitute::printable(&base));
         let substitute = if embedded {
             None
         } else {
@@ -730,7 +730,8 @@ impl Font {
             program,
             outlines,
             substitution,
-            unembedded,
+            base_font: substitute::printable(&base),
+            embedded,
             interpretations: AtomicUsize::new(0),
             vertical,
             encoding: cmap.map_or(Encoding::Identity, Encoding::CMap),
@@ -1040,7 +1041,7 @@ impl Font {
             }
             SimpleFontKind::Type1 => Self::load_type1(doc, &descriptor, encoding, &base, programs)?,
         };
-        Self::simple(program, gids, first_char, widths, default_width)
+        Self::simple(&base, program, gids, first_char, widths, default_width)
     }
 
     /// The Liberation substitute of a simple font that is not embedded, or
@@ -1112,6 +1113,7 @@ impl Font {
             programs: programs.clone(),
         };
         let font = Self::simple(
+            base,
             Program::TrueType {
                 font: substitute,
                 cid_to_gid: None,
@@ -1124,7 +1126,7 @@ impl Font {
         Ok(Some(Self {
             outlines: programs.substitute_outlines(choice.file_name(), glyphs),
             substitution: Some(substitute::warning(choice.file_name(), base)),
-            unembedded: Some(substitute::printable(base)),
+            embedded: false,
             by_unicode: Some(Box::new(by_unicode)),
             ..font
         }))
@@ -1203,11 +1205,11 @@ impl Font {
             } else {
                 Self::simple_widths(doc, font)?
             };
-        let font = Self::simple(program, gids, first_char, widths, default_width)?;
+        let font = Self::simple(base, program, gids, first_char, widths, default_width)?;
         Ok(Some(Self {
             outlines: programs.substitute_outlines(system.key, glyphs),
             substitution: Some(system.warning(base)),
-            unembedded: Some(substitute::printable(base)),
+            embedded: false,
             ..font
         }))
     }
@@ -1220,6 +1222,8 @@ impl Font {
         let descriptor = doc.get_dict(font, "FontDescriptor")?;
         let default_width = Self::missing_width(doc, descriptor.as_ref())?;
         Self::simple(
+            // A Type3 font has no BaseFont.
+            b"",
             Program::Type3(Box::new(type3)),
             [0; 256],
             first_char,
@@ -1236,9 +1240,10 @@ impl Font {
         }
     }
 
-    /// A simple font of a program, the glyph IDs of its codes and its
-    /// widths.
+    /// A simple font of an embedded program, the glyph IDs of its codes and
+    /// its widths.
     fn simple(
+        base: &[u8],
         program: Program,
         gids: [u16; 256],
         first_char: u8,
@@ -1251,7 +1256,8 @@ impl Font {
             program,
             outlines: new_outlines(glyphs),
             substitution: None,
-            unembedded: None,
+            base_font: substitute::printable(base),
+            embedded: true,
             interpretations: AtomicUsize::new(0),
             vertical: false,
             encoding: Encoding::Simple(Box::new(SimpleFont {
@@ -1309,7 +1315,17 @@ impl Font {
     /// The `BaseFont` of a font that is not embedded, as messages write it;
     /// `None` for an embedded font (docs/adr/0138, 0139).
     pub(crate) fn unembedded(&self) -> Option<&str> {
-        self.unembedded.as_deref()
+        (!self.embedded).then_some(self.base_font.as_str())
+    }
+
+    /// The `BaseFont`, as messages write it, if the code selects the
+    /// `.notdef` glyph of an embedded font, which is glyph 0 of every
+    /// program but Type3 (docs/adr/0140).
+    pub(crate) fn notdef(&self, cid: u16) -> Result<Option<&str>> {
+        Ok(
+            (self.embedded && self.type3().is_none() && self.gid(cid)? == 0)
+                .then_some(self.base_font.as_str()),
+        )
     }
 
     /// Whether a code that is not drawn by Unicode has no glyph in the

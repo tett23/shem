@@ -1,4 +1,5 @@
-//! PDF/X-4 files that show text, for the plates of the RIP (docs/adr/0139).
+//! PDF/X-4 files that show text, for the plates of the RIP (docs/adr/0139,
+//! 0140).
 
 // Different test crates use different parts of this fixture.
 #![allow(dead_code)]
@@ -13,7 +14,15 @@ mod type1;
 pub struct Case {
     pub name: &'static str,
     pub pages: Vec<String>,
+    /// More entries of the page dictionaries.
+    pub entries: String,
     pub error: Option<&'static str>,
+}
+
+impl Case {
+    pub fn pdf(&self, profile: &[u8]) -> Vec<u8> {
+        pdf_with(profile, &self.pages, &self.entries)
+    }
 }
 
 /// Shows a string, with its delimiters, in a font of [`pdf`]. `Tj` is at
@@ -23,20 +32,34 @@ pub fn show(font: &str, string: &str) -> String {
 }
 
 /// [`show`] in a text rendering mode, which moves `Tj` by 5 bytes.
-fn show_in_mode(mode: u8, font: &str, string: &str) -> String {
+pub fn show_in_mode(mode: u8, font: &str, string: &str) -> String {
     show(font, string).replacen("BT ", &format!("BT {mode} Tr "), 1)
+}
+
+/// Content in the layer that is off, which moves an operator by 11 bytes.
+pub fn hide(content: &str) -> String {
+    format!("/OC /L BDC {content} EMC")
 }
 
 pub const PATTERN: &str = "/Pattern cs /P0 scn 0 0 9 9 re f";
 
-/// The rows of the table of docs/adr/0139 that only a PDF decides.
+/// The rows of the tables of docs/adr/0139 and 0140 that only a PDF decides.
 pub fn cases() -> Vec<Case> {
     let case = |name, pages: &[String], error| Case {
         name,
         pages: pages.to_vec(),
+        entries: String::new(),
         error,
     };
+    let annotation = |name, subtype: &str, entries: &str, error| Case {
+        entries: format!(
+            "/Annots [<< /Type /Annot /Subtype /{subtype} /Rect [0 0 60 40] /F 4 {entries} \
+             /AP << /N 20 0 R >> >>]"
+        ),
+        ..case(name, &[String::new()], error)
+    };
     let thai = show("T", "(A)");
+    let notdef = show("I", "<0000>");
     vec![
         case("a page without text", &[String::new()], None),
         case(
@@ -44,7 +67,36 @@ pub fn cases() -> Vec<Case> {
             &["BT /H 9 Tf ET".into()],
             None,
         ),
-        case("spaces", &[show("H", "(  )")], None),
+        case("an empty string", &[show("H", "()")], None),
+        case(
+            "only an adjustment",
+            &["BT /H 20 Tf [ -500 ] TJ ET".into()],
+            None,
+        ),
+        case(
+            "a space",
+            &[show("H", "( )")],
+            Some("page 1: offset 23: font program not embedded: Helvetica"),
+        ),
+        case(
+            "spaces",
+            &[show("H", "(  )")],
+            Some("page 1: offset 24: font program not embedded: Helvetica"),
+        ),
+        case(
+            "a hidden space",
+            &[hide(&show("H", "( )"))],
+            Some("page 1: offset 34: font program not embedded: Helvetica"),
+        ),
+        case(
+            "a space that is invisible and then visible",
+            &[format!(
+                "{} {}",
+                show_in_mode(3, "H", "( )"),
+                show_in_mode(0, "H", "( )")
+            )],
+            Some("page 1: offset 62: font program not embedded: Helvetica"),
+        ),
         case(
             "a letter",
             &[show("H", "(A)")],
@@ -90,8 +142,17 @@ pub fn cases() -> Vec<Case> {
             &[show("U", "<0002>")],
             Some("page 1: offset 26: font program not embedded: Other"),
         ),
-        case("a zero width space", &[show("Z", "(A)")], None),
+        case(
+            "a zero width space",
+            &[show("Z", "(A)")],
+            Some("page 1: offset 23: font program not embedded: Times-Roman"),
+        ),
         case("an invisible letter", &[show_in_mode(3, "H", "(A)")], None),
+        case(
+            "an invisible letter in a hidden layer",
+            &[hide(&show_in_mode(3, "H", "(A)"))],
+            None,
+        ),
         case(
             "an invisible Thai letter",
             &[show_in_mode(3, "T", "(A)")],
@@ -99,8 +160,13 @@ pub fn cases() -> Vec<Case> {
         ),
         case(
             "a hidden layer",
-            &[format!("/OC /L BDC {thai} {} EMC", show("H", "(A)"))],
-            None,
+            &[hide(&format!("{thai} {}", show("H", "(A)")))],
+            Some("page 1: offset 34: no glyph for code <41> of Courier, which is not embedded"),
+        ),
+        case(
+            "a hidden letter",
+            &[hide(&show("H", "(A)"))],
+            Some("page 1: offset 34: font program not embedded: Helvetica"),
         ),
         case(
             "a letter that clips",
@@ -113,7 +179,134 @@ pub fn cases() -> Vec<Case> {
             Some("page 1: offset 28: no glyph for code <41> of Courier, which is not embedded"),
         ),
         case("an embedded font", &[show("E", "(A)")], None),
-        case("the .notdef of an embedded font", &[show("E", "(B)")], None),
+        case(
+            "the .notdef of an embedded font",
+            &[show("E", "(B)")],
+            Some("page 1: offset 23: code <42> of X selects the .notdef glyph"),
+        ),
+        case("an embedded TrueType font", &[show("S", "( A)")], None),
+        case(
+            "the .notdef of a TrueType font",
+            &[show("S", "(\\001)")],
+            Some("page 1: offset 26: code <01> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "the .notdef after a letter",
+            &[show("S", "(A\\001)")],
+            Some("page 1: offset 27: code <01> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case("an embedded CFF font", &[show("C", "(A)")], None),
+        case(
+            "the .notdef of a CFF font",
+            &[show("C", "(B)")],
+            Some("page 1: offset 23: code <42> of Compact selects the .notdef glyph"),
+        ),
+        case(
+            "a .notdef without an outline",
+            &[show("N", "(B)")],
+            Some("page 1: offset 23: code <42> of Blank selects the .notdef glyph"),
+        ),
+        case("a CID", &[show("I", "<0024>")], None),
+        case(
+            "CID 0",
+            std::slice::from_ref(&notdef),
+            Some("page 1: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case("a CID of CIDToGIDMap", &[show("G", "<0001>")], None),
+        case(
+            "a CID that CIDToGIDMap maps to 0",
+            &[show("G", "<0002>")],
+            Some("page 1: offset 26: code <0002> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case("a code of an embedded CMap", &[show("M", "<0041>")], None),
+        case(
+            "a code whose CID has no glyph",
+            &[show("M", "<0042>")],
+            Some("page 1: offset 26: code <0042> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a code of a notdef range with a glyph",
+            &[show("M", "<0043>")],
+            None,
+        ),
+        case(
+            "a code that the CMap does not map",
+            &[show("M", "<0044>")],
+            Some("page 1: offset 26: code <0044> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a CID outside the font",
+            &[show("I", "<FFF0>")],
+            Some("page 1: offset 26: glyph 65520 is not in the font"),
+        ),
+        case(
+            "an invisible .notdef",
+            &[show_in_mode(3, "I", "<0000>")],
+            Some("page 1: offset 31: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a .notdef that clips",
+            &[show_in_mode(7, "I", "<0000>")],
+            Some("page 1: offset 31: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a hidden .notdef",
+            &[hide(&notdef)],
+            Some("page 1: offset 37: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a .notdef in a hidden form",
+            &["/O Do".into()],
+            Some(
+                "page 1: object 19: offset 26: code <0000> of ABCDEF+Sans selects the \
+                 .notdef glyph",
+            ),
+        ),
+        case(
+            "a .notdef before a space",
+            &[format!("{notdef} {}", show("H", "( )"))],
+            Some("page 1: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a space before a .notdef",
+            &[format!("{} {notdef}", show("H", "( )"))],
+            Some("page 1: offset 23: font program not embedded: Helvetica"),
+        ),
+        case(
+            "a .notdef on the second page",
+            &[show("S", "(A)"), notdef.clone()],
+            Some("page 2: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a .notdef in a Type3 glyph",
+            &[show("P", "(C)")],
+            // `Tj` in the glyph procedure, after `1000 0 d0 `.
+            Some("page 1: offset 36: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        case(
+            "a .notdef in an invisible Type3 glyph",
+            &[show_in_mode(3, "P", "(C)")],
+            None,
+        ),
+        annotation(
+            "a .notdef in a printer's mark",
+            "PrinterMark",
+            "",
+            Some("page 1: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        annotation(
+            "a .notdef in a stamp",
+            "Stamp",
+            "",
+            Some("page 1: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph"),
+        ),
+        annotation("a .notdef in a pop-up", "Popup", "", None),
+        annotation(
+            "a .notdef in a hidden printer's mark",
+            "PrinterMark",
+            "/OC 8 0 R",
+            None,
+        ),
         case(
             "a Type3 glyph without a procedure",
             &[show("P", "(B)")],
@@ -151,10 +344,22 @@ pub fn cases() -> Vec<Case> {
 ///   letter, and Times-Roman whose `A` is U+200B;
 /// - /J, a CIDFont of Japan1 that is not embedded; /U, one of another
 ///   collection, whose ToUnicode maps 1 to a Thai letter and 2 to `A`;
-/// - /E, an embedded Type 1 font, and /P, a Type3 font, without `B`;
-/// - /L, a layer that is off; /F, a form with the Thai letter; /P0, a
-///   pattern, which the separations do not support.
+/// - /E, an embedded Type 1 font, and /P, a Type3 font, without `B`; `C` of
+///   /P shows CID 0 of /I;
+/// - /S, an embedded TrueType font; /I, /G and /M, CIDFonts of its program
+///   by the CID, by a CIDToGIDMap with a glyph for CID 1 only, and by a CMap
+///   that maps 0041 to a glyph, 0042 to a CID without one and 0043 as an
+///   undefined code to another glyph;
+/// - /C and /N, embedded CFF fonts without `B`; the `.notdef` of /N has no
+///   outline;
+/// - /L, a layer that is off; /F, a form with the Thai letter; /V and /O,
+///   forms with CID 0, of which /O is hidden; /P0, a pattern, which the
+///   separations do not support.
 pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
+    pdf_with(profile, pages, "")
+}
+
+fn pdf_with(profile: &[u8], pages: &[String], entries: &str) -> Vec<u8> {
     let stream = |entries: &str, data: &[u8]| {
         let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
         [head.as_bytes(), data, b"\nendstream"].concat()
@@ -170,7 +375,33 @@ pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
              /FontDescriptor << /Type /FontDescriptor /FontName /{base} /Flags 4 >> >>] >>"
         )
     };
+    let sans = |encoding: &str, map: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Sans /Encoding {encoding} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Sans \
+             /CIDToGIDMap {map} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) \
+             /Supplement 0 >> /FontDescriptor 13 0 R >>] >>"
+        )
+    };
+    let compact = |base: &str, program: u32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar 65 /LastChar 66 \
+             /Widths [600 600] /FontDescriptor << /Type /FontDescriptor /FontName /{base} \
+             /Flags 4 /FontFile3 {program} 0 R >> >>"
+        )
+    };
     let fonts = [
+        ("I", sans("/Identity-H", "/Identity")),
+        ("G", sans("/Identity-H", "14 0 R")),
+        ("M", sans("15 0 R", "/Identity")),
+        (
+            "S",
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Sans /FirstChar 65 \
+             /LastChar 65 /Widths [667] /Encoding /WinAnsiEncoding /FontDescriptor 13 0 R >>"
+                .to_owned(),
+        ),
+        ("C", compact("Compact", 16)),
+        ("N", compact("Blank", 17)),
         ("H", simple("Helvetica", "/WinAnsiEncoding")),
         ("T", simple("Courier", "<< /Differences [65 /uni0E01] >>")),
         (
@@ -189,16 +420,19 @@ pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
         (
             "P",
             "<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] \
-             /FontBBox [0 0 1000 1000] /CharProcs << /a 6 0 R >> \
-             /Encoding << /Differences [65 /a /b] >> \
-             /FirstChar 65 /LastChar 66 /Widths [1000 1000] >>"
-                .to_owned(),
+             /FontBBox [0 0 1000 1000] /CharProcs << /a 6 0 R /c 18 0 R >> \
+             /Encoding << /Differences [65 /a /b /c] >> /FirstChar 65 /LastChar 67 \
+             /Widths [1000 1000 1000] /Resources << /Font << /I "
+                .to_owned()
+                + &sans("/Identity-H", "/Identity")
+                + " >> >> >>",
         ),
     ]
     .map(|(name, font)| format!("/{name} {font} "))
     .concat();
     let (program, [clear, cipher, trailer]) = type1::program(true, false);
-    let first = 12;
+    let notdef = show("I", "<0000>");
+    let first = 21;
     let kids: String = (0..pages.len())
         .map(|i| format!("{} 0 R ", first + 2 * i))
         .collect();
@@ -212,7 +446,8 @@ pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
         )
         .into_bytes(),
         format!(
-            "<< /Font << {fonts} >> /Properties << /L 8 0 R >> /XObject << /F 7 0 R >> \
+            "<< /Font << {fonts} >> /Properties << /L 8 0 R >> \
+             /XObject << /F 7 0 R /O 19 0 R /V 20 0 R >> \
              /Pattern << /P0 << /PatternType 2 /Shading \
              << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 10 0] /Function \
              << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >> >> >>"
@@ -241,11 +476,34 @@ pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
             "/Type /Metadata /Subtype /XML",
             include_bytes!("../../src/rip_input/pdfx4/test-xmp.xml"),
         ),
+        stream(&format!("/Length1 {}", SANS.len()), SANS),
+        b"<< /Type /FontDescriptor /FontName /ABCDEF+Sans /Flags 32 /FontFile2 12 0 R >>".to_vec(),
+        stream("", &[0, 0, 0, 36, 0, 0]),
+        stream(
+            "/Type /CMap /CMapName /X /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+            b"begincmap /CMapName /X def /CIDSystemInfo \
+              << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
+              1 begincodespacerange <0000> <FFFF> endcodespacerange \
+              2 begincidchar <0041> 36 <0042> 60000 endcidchar \
+              1 beginnotdefrange <0043> <0043> 3 endnotdefrange endcmap",
+        ),
+        stream("/Subtype /Type1C", &type1c(&BOX)),
+        stream("/Subtype /Type1C", &type1c(&[14])),
+        stream("", format!("1000 0 d0 {notdef}").as_bytes()),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 60 40] /Resources 3 0 R /OC 8 0 R",
+            notdef.as_bytes(),
+        ),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 60 40] /Resources 3 0 R",
+            notdef.as_bytes(),
+        ),
     ];
     for (i, content) in pages.iter().enumerate() {
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R {entries} >>",
                 first + 2 * i + 1
             )
             .into_bytes(),
@@ -253,6 +511,50 @@ pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
         objects.push(stream("", content.as_bytes()));
     }
     write(&objects)
+}
+
+const SANS: &[u8] = include_bytes!("../../fonts/liberation/LiberationSans-Regular.ttf");
+
+/// A Type 2 charstring of a square: `0 0 rmoveto 100 hlineto 100 vlineto
+/// -100 hlineto endchar`.
+const BOX: [u8; 10] = [139, 139, 21, 239, 6, 239, 7, 39, 6, 14];
+
+/// A CFF font of `.notdef` by this charstring and of `A`, a square of code
+/// 65.
+fn type1c(notdef: &[u8]) -> Vec<u8> {
+    let index = |items: &[&[u8]]| {
+        let mut out = vec![0, items.len() as u8, 1, 1];
+        let mut end = 1;
+        for item in items {
+            end += item.len() as u8;
+            out.push(end);
+        }
+        out.extend(items.concat());
+        out
+    };
+    let start = [&[1, 0, 4, 1][..], &index(&[b"Compact"])].concat();
+    // The charset names glyph 1 `A` (SID 34), and the encoding gives it 65.
+    let (charset, encoding) = ([0, 0, 34], [0, 1, 65]);
+    let dict = |charset_at: usize| {
+        let entry = |at: usize, operator: u8| [28, (at >> 8) as u8, at as u8, operator];
+        [
+            entry(charset_at, 15),
+            entry(charset_at + charset.len(), 16),
+            entry(charset_at + charset.len() + encoding.len(), 17),
+        ]
+        .concat()
+    };
+    // Empty indexes of the strings and of the global subroutines follow.
+    let charset_at = start.len() + index(&[&dict(0)]).len() + 4;
+    [
+        &start[..],
+        &index(&[&dict(charset_at)]),
+        &[0; 4],
+        &charset,
+        &encoding,
+        &index(&[notdef, &BOX]),
+    ]
+    .concat()
 }
 
 fn write(objects: &[Vec<u8>]) -> Vec<u8> {

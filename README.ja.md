@@ -43,7 +43,7 @@ Type1C または `FontFile` のフォントプログラムを埋め込んだ単�
 PDF 1.6 以降では、`FontFile3` に埋め込んだ OpenType フォントから TrueType と CFF 1 の輪郭を読む。
 グリフは PDF のフォントの規則に従って選び、配置する。
 また、`MMType1` のフォントを Type 1 として読み、`FontFile2` の CFF の輪郭、TrueType Collection、二つ以上のフォントを持つ CFF を読み、可変フォントと CFF2 のフォントを既定のインスタンスで描く。
-PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。これらの規則で描けないコードと、Type 0 のフォントが `ToUnicode` の CMap を持つほかの CIDFont のすべてのコードは、グリフの名前か `ToUnicode` から得た Unicode の文字列で描く。文字列の文字体系で Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic、Noto CJK、Liberation のどれかを選び、Devanagari、Bengali、Arabic は、隣りのグリフとあわせて shem 自身の OpenType のレイアウトの器械で整形する。CLI は、使った代替ごとに警告を書く。`shem rip` は、代替で描かずにエラーで止まる。同梱の代替で描けないもの（`Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、Tamil や Thai などの文字体系）は、[システムフォント](#システムフォント)で述べるとおり、システムフォントで描く。描けるシステムフォントが無ければ、今までどおり、フォントはエラーにし、文字は描かない。`ToUnicode` を持たない、埋め込まないほかの CIDFont は、今までどおりエラーにする。
+PDF が埋め込まないフォントは、同梱の代替で描く。単純フォントには Liberation Serif、Sans、Mono を、Adobe の Japan1、GB1、CNS1、Korea1 の文字集合の CIDFont には Noto Sans CJK と Noto Serif CJK を使う。これらの規則で描けないコードと、Type 0 のフォントが `ToUnicode` の CMap を持つほかの CIDFont のすべてのコードは、グリフの名前か `ToUnicode` から得た Unicode の文字列で描く。文字列の文字体系で Noto Sans Devanagari、Noto Sans Bengali、Noto Naskh Arabic、Noto CJK、Liberation のどれかを選び、Devanagari、Bengali、Arabic は、隣りのグリフとあわせて shem 自身の OpenType のレイアウトの器械で整形する。CLI は、使った代替ごとに警告を書く。`shem rip` は、空白でも、代替を使わずにエラーで止まる。同梱の代替で描けないもの（`Symbol`、`ZapfDingbats`、そのほかの記号のフォントと、Tamil や Thai などの文字体系）は、[システムフォント](#システムフォント)で述べるとおり、システムフォントで描く。描けるシステムフォントが無ければ、今までどおり、フォントはエラーにし、文字は描かない。`ToUnicode` を持たない、埋め込まないほかの CIDFont は、今までどおりエラーにする。
 Type3 フォントは、各グリフを `CharProcs` の内容ストリームの手続きで、フォントの `FontMatrix` のもとに描く。`d1` で始まるグリフは、今の文字の色で塗る。
 
 オプショナルコンテンツ（レイヤー）は、文書の既定の設定に従う。隠れたマーク付き区間、Form XObject、画像は塗らないが、その内容は検査する。
@@ -211,7 +211,7 @@ DNP 向けの検査計画では `delivery.policy` に `dnp` を指定し、す�
 shem rip book.pdf --plates plates.json --job job.json --output plates
 ```
 
-PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。埋め込まれていないフォントで文字を描く PDF では、エラーで止まり、TIFF を公開しない。
+PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。埋め込まれていないフォントで空白を含む文字を示す PDF と、埋め込んだフォントの `.notdef`（フォントに無い文字のためのグリフ）を使う PDF では、エラーで止まり、TIFF を公開しない。空の四角（豆腐）を意図して印刷するには、□（U+25A1）などのフォントが持つ文字を使うか、四角をパスで描く。
 
 ### 版の書き出し
 

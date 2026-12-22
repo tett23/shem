@@ -475,12 +475,15 @@ impl Drawing {
     }
 }
 
-/// A visible glyph of a font that is not embedded, on the separations.
+/// What is wrong on the separations with the glyph of a code.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum UnembeddedGlyph {
-    /// The substitutes have no glyph for the code, so nothing is drawn.
+enum GlyphFault {
+    /// The code selects the `.notdef` glyph of an embedded font.
+    Notdef,
+    /// The font is not embedded, and the substitutes have no glyph for the
+    /// code, so nothing is drawn.
     Missing,
-    /// A substitute draws the code.
+    /// The font is not embedded, and a substitute stands for its glyph.
     Substituted,
 }
 
@@ -1110,44 +1113,58 @@ impl Renderer<'_> {
         }
     }
 
-    /// What the separations lack in a visible code of a font that is not
+    /// Whether the separations are for the plates of a RIP job.
+    fn in_production(&self) -> bool {
+        self.separation
+            .as_ref()
+            .is_some_and(Separation::in_production)
+    }
+
+    /// What is wrong on the separations with a code of a font that is not
     /// embedded: `text` is the Unicode of the code, empty if it is not known,
-    /// and `drawing` how the substitutes draw it (docs/adr/0138, 0139).
-    fn unembedded_glyph(&self, text: &[u32], drawing: Drawing) -> Option<UnembeddedGlyph> {
-        if self.separation.is_none() || !self.paints() || self.state.render_mode == 3 {
+    /// and `drawing` how the substitutes draw it. Invisible text is exempt.
+    /// The plates of a RIP job take no other code of such a font, hidden or
+    /// blank (docs/adr/0140); other separations let these pass
+    /// (docs/adr/0138).
+    fn unembedded_glyph(&self, text: &[u32], drawing: Drawing) -> Option<GlyphFault> {
+        if self.separation.is_none() || self.state.render_mode == 3 {
+            return None;
+        }
+        let production = self.in_production();
+        if !production && !self.paints() {
             return None;
         }
         match drawing {
-            Drawing::NoGlyph => (!is_blank_text(text)).then_some(UnembeddedGlyph::Missing),
-            Drawing::Outline => Some(UnembeddedGlyph::Substituted),
-            Drawing::EmptyOutline => None,
+            Drawing::NoGlyph if !is_blank_text(text) => Some(GlyphFault::Missing),
+            Drawing::Outline => Some(GlyphFault::Substituted),
+            Drawing::NoGlyph | Drawing::EmptyOutline => {
+                production.then_some(GlyphFault::Substituted)
+            }
         }
     }
 
-    /// Stops the plates of a RIP job at a glyph that [`Self::unembedded_glyph`]
-    /// found (docs/adr/0139); other separations keep, once on the page, the
-    /// warning of a missing glyph (docs/adr/0138). `raw` is the code.
-    fn report_unembedded_glyph(
+    /// Stops the plates of a RIP job at a fault of a glyph (docs/adr/0139,
+    /// 0140); other separations keep, once on the page, the warning of a
+    /// missing glyph (docs/adr/0138). `raw` is the code.
+    fn report_glyph(
         &mut self,
         base_font: &str,
         raw: (usize, u32),
-        glyph: UnembeddedGlyph,
+        fault: GlyphFault,
     ) -> Result<()> {
-        if self
-            .separation
-            .as_ref()
-            .is_some_and(Separation::in_production)
-        {
-            return Err(Error::new(match glyph {
-                UnembeddedGlyph::Missing => format!(
-                    "no glyph for code <{:0digits$X}> of {base_font}, which is not embedded",
-                    raw.1,
-                    digits = 2 * raw.0
-                ),
-                UnembeddedGlyph::Substituted => format!("font program not embedded: {base_font}"),
+        if self.in_production() {
+            let code = format!("{:0digits$X}", raw.1, digits = 2 * raw.0);
+            return Err(Error::new(match fault {
+                GlyphFault::Notdef => {
+                    format!("code <{code}> of {base_font} selects the .notdef glyph")
+                }
+                GlyphFault::Missing => {
+                    format!("no glyph for code <{code}> of {base_font}, which is not embedded")
+                }
+                GlyphFault::Substituted => format!("font program not embedded: {base_font}"),
             }));
         }
-        if glyph == UnembeddedGlyph::Missing {
+        if fault == GlyphFault::Missing {
             let warning = missing_glyph_warning(base_font);
             if !self.substitutions.iter().any(|(_, w)| *w == warning) {
                 self.substitutions.push((self.op_number, warning));
@@ -1507,6 +1524,11 @@ impl Renderer<'_> {
         }
         match unicode {
             None => {
+                if self.separation.is_some()
+                    && let Some(base_font) = font.notdef(cid)?
+                {
+                    self.report_glyph(base_font, raw, GlyphFault::Notdef)?;
+                }
                 let (outline, extent) = font.outline_and_extent(cid, &mut self.segments)?;
                 if let Some(base_font) = font.unembedded() {
                     let drawing = if font.lacks_glyph(cid)? {
@@ -1514,8 +1536,8 @@ impl Renderer<'_> {
                     } else {
                         Drawing::of([&*outline])
                     };
-                    if let Some(glyph) = self.unembedded_glyph(&[], drawing) {
-                        self.report_unembedded_glyph(base_font, raw, glyph)?;
+                    if let Some(fault) = self.unembedded_glyph(&[], drawing) {
+                        self.report_glyph(base_font, raw, fault)?;
                     }
                 }
                 let glyph_to_text = font.glyph_matrix()?.concat(&shift)?;
@@ -1551,8 +1573,8 @@ impl Renderer<'_> {
                 }
                 if let Some(base_font) = font.unembedded() {
                     let drawing = Drawing::of(pieces.iter().map(|piece| &*piece.outline.0));
-                    if let Some(glyph) = self.unembedded_glyph(&text, drawing) {
-                        self.report_unembedded_glyph(base_font, raw, glyph)?;
+                    if let Some(fault) = self.unembedded_glyph(&text, drawing) {
+                        self.report_glyph(base_font, raw, fault)?;
                     }
                 }
                 for piece in pieces {

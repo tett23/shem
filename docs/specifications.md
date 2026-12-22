@@ -107,7 +107,7 @@ PDF/X-4 の入力規則の検査と、`plates.json` や製版ジョブとの照�
 Unicode の文字列が分からないコードは数える。
 埋め込まれたフォントの `.notdef` と、手続きの無い Type3 のグリフは対象にしない。
 `render` は、この警告を書かない。
-`rip` は、これらの警告を書かず、代替で描く文字か、代替にグリフの無い文字があれば[エラーで止まる](#製版で止める文字)。
+`rip` は、これらの警告を書かない。埋め込まれていないフォントを使う PDF と `.notdef` を使う PDF では、[エラーで止まる](#製版で止める文字)。
 
 再構築の警告は文書を読んだ直後に書き、ほかの警告は出力先を公開した後に、ページの番号の順に、同じページの中では起きた順に書く。
 同じ内容の警告は、一つの文書で一度だけ書く。
@@ -281,21 +281,33 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 
 #### 製版で止める文字
 
-`rip` は、埋め込まれていないフォントで文字を描く PDF では止まり、TIFF を一つも公開しない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+`rip` は、埋め込まれていないフォントの文字か、埋め込んだフォントの `.notdef` を示す PDF では止まり、TIFF を一つも公開しない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
 標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行を書き、終了 1 とする。
-止まるのは、埋め込まれていないフォントのコードを描くときに、次のどちらかに当たる場合である。
+止まるのは、示したコードが次のどれかに当たる場合である。
 
 | 条件 | 内容 |
 | --- | --- |
-| 同梱の代替にグリフが無い。数えないコードは、[`separate` の `no glyph` の警告](#版ごとの-png)と同じである | `no glyph for code <コード> of <BaseFont>, which is not embedded` |
-| 代替のグリフのどれかの輪郭が空でない。描画モード 3（不可視）の文字と、非表示のオプショナルコンテンツの中の文字は数えない | `font program not embedded: <BaseFont>` |
+| 埋め込んだフォントのコードが、グリフ 0（`.notdef`）を選ぶ。輪郭が空の `.notdef` も含む | `code <コード> of <BaseFont> selects the .notdef glyph` |
+| 埋め込まれていないフォントのコードに、同梱の代替のグリフが無い。Unicode の文字列が[空白か見えない文字](#版ごとの-png)だけのコードは、次の行に入れる | `no glyph for code <コード> of <BaseFont>, which is not embedded` |
+| 埋め込まれていないフォントの、そのほかのコード。空白も含む | `font program not embedded: <BaseFont>` |
+
+描画モード 3（不可視）の文字は、`.notdef` の条件では数え、埋め込まれていないフォントの二つの条件では数えない。
+非表示の[オプショナルコンテンツ](#オプショナルコンテンツ)の中の文字は、見える文字と同じに数える。
+どちらも、ISO 15930-7:2010 の 6.5.1、6.5.2 と 6.24 の範囲に合わせている。
 
 `<コード>` は、コードのバイト列を大文字の十六進で `<41>`、`<0E01>` のように書く。
 `<BaseFont>` の書き方は、[代替の警告](#埋め込まないフォントの代替)と同じである。
 場所は、ページの番号と、文字を描く演算子のオフセットである。Form の中では、オブジェクトの番号も書く。
 
-選んだだけで文字を描かないフォントと、空白のように輪郭が空のグリフでは止まらない。
-埋め込まれたフォントの `.notdef` と、手続きの無い Type3 のグリフでも止まらない。
+次のものでは止まらない。
+
+- コードを一つも示さないフォント。選んだだけのフォントや、空文字列である。
+- 手続きの無い Type3 のグリフ。
+- 埋め込んだ CMap の `notdefchar` か `notdefrange` が、グリフ 0 でないグリフに写したコード。
+
+調べるのは、`rip` が版を描くために解釈する内容だけである。
+描かない注釈の外観（`Popup` や、`OC` で非表示のものなど）、呼ばれない Form、選ばれない Type3 の手続きと、描画モード 3 か 7 で示した Type3 の手続きの中は調べない。
+描く注釈の外観は、`Stamp` なども含めて調べる。
 
 エラーは、ページの番号、演算子、文字列の中のコードの順で最初の一つだけを書く。
 引数、出力先と入力ファイル、PDF と PDF/X-4 の入力規則、`plates.json` と発注条件のエラーは、これより先に書く。
@@ -307,7 +319,7 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 `rip::TiffJob::render_pdf` は、PDF、必要な場合は Golem の `plates.json`、ページボックス、検査モードと CMYK 出力プロファイルの指定を受け取り、各ページの TIFF を返す（[ADR 0087](adr/0087-planar-rip-and-tiff.md)）。
 プロファイルを省略した場合は、分版経路の規則で PDF/X 出力インテントを選ぶ。
 一つでもエラーがあれば、文書の TIFF を返さない。
-[製版で止める文字](#製版で止める文字)は、どちらの検査モードでも同じ内容のエラーにする（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+[製版で止める文字](#製版で止める文字)は、どちらの検査モードでも同じ内容のエラーにする（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
 
 特色のある PDF では、版 1 の `plates.json` を必須とする。
 PDF の SHA-256、復号した特色名のバイト列の集合、各色材の DeviceCMYK 代替色を照合する。
@@ -454,7 +466,7 @@ Acrobat の観測を根拠にした規則はない。
 
 再計算した連続階調、網点、総インキ量と、納品 TIFF の構造、解像度、標本、指定されたハッシュを比較する。
 再計算が停止した場合は、その工程に依存する検査を未確認として残す。
-[製版で止める文字](#製版で止める文字)があれば、計画の `mode` によらず、`rip-capability` を `unsupported` とし、`rip` と同じ場所と内容を理由に書いて、終了 1 とする。`inputConformance` の判定は変わらない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+[製版で止める文字](#製版で止める文字)があれば、計画の `mode` によらず、`rip-capability` を `unsupported` とし、`rip` と同じ場所と内容を理由に書いて、終了 1 とする。`inputConformance` の判定は変わらない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
 
 版 TIFF の属性は `stage: "tiff"` と `kind: "tag"` で照合する（[ADR 0099](adr/0099-check-selected-plate-tiff-tags.md)）。
 `point` には `page` と `plate` を指定する。
@@ -992,7 +1004,7 @@ CID の Unicode の候補は、`Ordering` の `UniJIS-UTF16-H`、`UniGB-UTF16-H`
 `<BaseFont>` は単純フォントではフォントの、CIDFont では CIDFont の `BaseFont` で、0x21〜0x7E でないバイトを `#XX`（大文字の 16 進）で書く。
 警告は、フォントを `Tf` か `gs` で選んだ演算子の順に、[コマンド](#コマンド)の形で書く。ライブラリと wasm は、この警告を返さない。
 
-製版（`rip`、`rip-check` と `rip::TiffJob::render_pdf`）では、代替で文字を描かず、[エラーにする](#製版で止める文字)（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)）。
+製版（`rip`、`rip-check` と `rip::TiffJob::render_pdf`）では、代替で文字を描かず、空白でも[エラーにする](#製版で止める文字)（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
 
 ### Unicode による代替
 

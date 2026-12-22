@@ -1017,12 +1017,12 @@ fn adr0103_i3_a2_rip_gate() {
 }
 
 #[test]
-fn adr0139_i4_i5_modes_and_rip_check_agree() {
+fn adr0139_i5_adr0140_i4_modes_and_rip_check_agree() {
     use crate::rip::tests::production_text;
 
     let profile = crate::color::fixture_proof_profile();
-    let pdf = |font| production_text::pdf(&profile, &[production_text::show(font, "(A)")]);
-    let fixture = EvidenceFixture::with_pdf("unembedded-fonts", pdf("E"));
+    let pdf = |font, string| production_text::pdf(&profile, &[production_text::show(font, string)]);
+    let fixture = EvidenceFixture::with_pdf("unembedded-fonts", pdf("E", "(A)"));
     let plan = |mode| PDFX4_IDENTIFIER_PLAN.replace("pdfx4", mode);
     let (code, embedded) = fixture.run(&plan("pdfx4"));
     assert_eq!(code, 0, "{embedded:?}");
@@ -1034,17 +1034,29 @@ fn adr0139_i4_i5_modes_and_rip_check_agree() {
             .collect::<Vec<_>>()
     };
     let job = Job::parse(fixture.job.as_bytes()).unwrap();
-    for (font, message) in [
+    for (font, string, message) in [
+        (
+            "I",
+            "<0000>",
+            "page 1: offset 26: code <0000> of ABCDEF+Sans selects the .notdef glyph",
+        ),
         (
             "H",
+            "( )",
+            "page 1: offset 23: font program not embedded: Helvetica",
+        ),
+        (
+            "H",
+            "(A)",
             "page 1: offset 23: font program not embedded: Helvetica",
         ),
         (
             "T",
+            "(A)",
             "page 1: offset 23: no glyph for code <41> of Courier, which is not embedded",
         ),
     ] {
-        let pdf = pdf(font);
+        let pdf = pdf(font, string);
         let manifest = fixture
             .manifest
             .replace(&hex(&digest(&fixture.pdf)), &hex(&digest(&pdf)));
