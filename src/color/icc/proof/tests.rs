@@ -150,3 +150,6 @@ fn adr0086_i7_fractional_powers_distinguish_both_sides_of_a_midpoint() {
     assert!(rational_power(Fixed::ZERO, -1, 3).is_err());
     assert!(rational_power(Fixed::from_int(2).unwrap(), 64, 1).is_err());
 }
+
+/// The files of tests/fixtures/separation (docs/adr/0141).
+mod separated_image;

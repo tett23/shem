@@ -86,6 +86,33 @@ SHEM_UPDATE_GOLDEN=1 cargo test --lib the_opentype_fixtures_are_the_bytes_of_the
 
 Running it twice gives the same bytes.
 
+## separation/
+
+An image whose separation takes the slow paths of the color conversion, for
+the tests that a change of its speed changes no pixel
+([ADR 0141](../../docs/adr/0141-convert-separated-image-colors-faster.md)).
+The native test
+`adr0141_i1_a2_plates_match_the_hash_from_before_the_change` and the
+test `ADR 0141 I1, A2` of `wasm/test.ts` read the same three files:
+
+| File | Contents |
+|---|---|
+| `rgb-ramps.pdf` | one page of a 256 × 304 image of 8-bit RGB with 69,632 colors, of which 4,096 first appear after 65,536 others and then appear again. At 72 dpi, a pixel of the image is a pixel of the page. The color space is ICCBased, as in the PDF whose slow separation led to the ADR, with the primaries and the transfer of sRGB |
+| `cmyk-lab.icc` | a CMYK output profile whose PCS is Lab, so that each color takes cube roots. Its inks have no physical meaning |
+| `rgb-ramps-plates.sha256` | the SHA-256 of the samples of the plates C, M, Y and K at 72 dpi, in that order, as 16-bit little-endian integers |
+
+The builders of the PDF and of the profile are in
+`src/color/icc/proof/tests/separated_image.rs`, whose tests check that the
+files are the bytes that the builders write. To write them again, run
+
+```sh
+SHEM_UPDATE_GOLDEN=1 cargo test --lib the_separation_fixtures_are_the_bytes_of_their_builders
+```
+
+The hash was made in the commit that added these files, with the conversion
+of before the change. No test writes it, because it is the record of that
+conversion.
+
 ## flate/
 
 zlib streams (`.zz`) and their uncompressed data (`.raw`), for the tests of

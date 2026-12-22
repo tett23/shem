@@ -437,3 +437,48 @@ Deno.test("ADR 0110 I1, I2: explicit paper white replaces the profile white and 
   ex.shem_free(mask);
   ex.shem_close(doc);
 });
+
+Deno.test("ADR 0141 I1, A2: the plates match the native hash", async () => {
+  // The native test of the same name, in src/color/icc/proof/tests, reads
+  // the same three files.
+  const fixtures = `${root}tests/fixtures/separation`;
+  const ex = await instance();
+  const doc = open(ex, await Deno.readFile(`${fixtures}/rgb-ramps.pdf`), 72);
+  assert(doc !== 0, error(ex));
+  const profile = await Deno.readFile(`${fixtures}/cmyk-lab.icc`);
+  const ptr = ex.shem_alloc(profile.length);
+  new Uint8Array(ex.memory.buffer, ptr, profile.length).set(profile);
+  assert(ex.shem_proof_prepare(doc, 0, ptr, profile.length) === 1, error(ex));
+  ex.shem_free(ptr);
+  const { width, height, plates } = JSON.parse(
+    new TextDecoder().decode(
+      new Uint8Array(
+        ex.memory.buffer,
+        ex.shem_proof_manifest_ptr(doc),
+        ex.shem_proof_manifest_len(doc),
+      ),
+    ),
+  );
+  assert(width === 256 && height === 304, `${width} × ${height}`);
+  // The names of the plates are in hexadecimal: C, M, Y and K.
+  assert(String(plates) === "43,4d,59,4b", String(plates));
+  // The memory of WebAssembly is little-endian, as the hash requires.
+  const size = width * height * 2;
+  const planes = new Uint8Array(4 * size);
+  for (let i = 0; i < 4; i++) {
+    planes.set(
+      new Uint8Array(ex.memory.buffer, ex.shem_proof_plane_ptr(doc, i), size),
+      i * size,
+    );
+  }
+  ex.shem_close(doc);
+  const digest = await crypto.subtle.digest("SHA-256", planes);
+  const hash = Array.from(
+    new Uint8Array(digest),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const expected = await Deno.readTextFile(
+    `${fixtures}/rgb-ramps-plates.sha256`,
+  );
+  assert(hash === expected.trimEnd(), `${hash} is not the native hash`);
+});
