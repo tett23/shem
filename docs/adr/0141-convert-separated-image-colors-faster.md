@@ -1,6 +1,6 @@
 # ADR 0141: 分版の画像の色変換を、出力を変えずに速くする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
