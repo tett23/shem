@@ -917,3 +917,24 @@ fn adr0139_i6_separations_still_draw_substitutes() {
     });
     assert_eq!(inked, [true, false]);
 }
+
+#[path = "../common/production_text.rs"]
+mod production_text;
+
+#[test]
+fn adr0140_i6_separations_accept_notdef() {
+    use production_text::{hide, show};
+
+    let profile = super::icc_profile::fixture_profile();
+    let notdef = show("I", "<0000>");
+    for (name, page, warnings) in [
+        ("cid", notdef.clone(), &[][..]),
+        ("hidden", hide(&notdef), &[]),
+        ("form", "/O Do".to_owned(), &[]),
+        ("space", show("H", "( )"), &[HELVETICA]),
+    ] {
+        let pdf = production_text::pdf(&profile, &[page]);
+        let case = Case::new(&format!("w0140-{name}"), pdf);
+        assert_eq!(case.run(&[], "out"), (0, case.warnings(warnings)), "{name}");
+    }
+}

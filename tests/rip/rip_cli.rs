@@ -251,11 +251,14 @@ fn adr0090_a1_cli_leaves_no_output_for_a_late_pdf_error() {
 #[path = "../common/production_text.rs"]
 mod production_text;
 
-/// Writes the inputs of a job of the process plates for these pages.
-fn text_inputs(directory: &std::path::Path, pages: &[String]) -> [String; 3] {
+fn text_pdf(pages: &[String]) -> Vec<u8> {
+    production_text::pdf(&icc_profile::fixture_profile(), pages)
+}
+
+/// Writes the inputs of a job of the process plates for this PDF.
+fn text_inputs(directory: &std::path::Path, pdf: &[u8]) -> [String; 3] {
     let paths = ["book.pdf", "plates.json", "job.json"].map(|name| directory.join(name));
-    let pdf = production_text::pdf(&icc_profile::fixture_profile(), pages);
-    let digest: String = shem::rip_input::digest(&pdf)
+    let digest: String = shem::rip_input::digest(pdf)
         .into_iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -285,10 +288,10 @@ fn text_job(names: &[&str]) -> String {
 }
 
 #[test]
-fn adr0139_i1_a_font_that_is_not_embedded_publishes_nothing() {
+fn adr0140_i1_a_font_violation_publishes_nothing() {
     for (i, case) in production_text::cases().into_iter().enumerate() {
         let directory = scratch(&format!("unembedded-{i}"));
-        let input = text_inputs(&directory, &case.pages);
+        let input = text_inputs(&directory, &case.pdf(&icc_profile::fixture_profile()));
         let output = directory.join("output");
         let (status, out, err) = rip(&input, &output);
         assert_eq!(out, "", "{}", case.name);
@@ -307,12 +310,12 @@ fn adr0139_i1_a_font_that_is_not_embedded_publishes_nothing() {
 }
 
 #[test]
-fn adr0139_i3_the_first_code_is_reported() {
+fn adr0140_i3_the_first_code_is_reported() {
     let directory = scratch("first-code");
     let output = directory.join("output");
     for case in production_text::cases() {
         let Some(error) = case.error else { continue };
-        let input = text_inputs(&directory, &case.pages);
+        let input = text_inputs(&directory, &case.pdf(&icc_profile::fixture_profile()));
         let expected = format!("shem: {}: {error}\n", input[0]);
         assert_eq!(
             rip(&input, &output),
@@ -331,13 +334,30 @@ fn adr0139_i3_the_first_code_is_reported() {
         (vec![thai.clone()], format!("page 1: offset 23: {THAI}")),
         (vec![embedded, thai.clone()], format!("page 1: {NAMES}")),
     ] {
-        let input = text_inputs(&directory, &pages);
+        let input = text_inputs(&directory, &text_pdf(&pages));
         std::fs::write(&input[2], text_job(&["C", "M", "Y"])).unwrap();
         let expected = format!("shem: {}: {error}\n", input[0]);
         assert_eq!(rip(&input, &output), (1, String::new(), expected));
     }
 
-    let input = text_inputs(&directory, &[thai]);
+    // A violation of the input rules comes before a .notdef.
+    let notdef = text_pdf(&[production_text::show("I", "<0000>")]);
+    let intent = b"/S /GTS_PDFX ";
+    let at = notdef
+        .windows(intent.len())
+        .position(|bytes| bytes == intent)
+        .unwrap();
+    let mut other = notdef;
+    other[at + intent.len() - 2] = b'A';
+    let input = text_inputs(&directory, &other);
+    let expected = format!(
+        "shem: {}: object 1: PDF/X-4 input violation: output-intents: Catalog OutputIntents \
+         must contain exactly one GTS_PDFX dictionary\n",
+        input[0]
+    );
+    assert_eq!(rip(&input, &output), (1, String::new(), expected));
+
+    let input = text_inputs(&directory, &text_pdf(&[thai]));
     let plates = std::fs::read_to_string(&input[1]).unwrap();
     std::fs::write(
         &input[1],
