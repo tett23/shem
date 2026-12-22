@@ -207,23 +207,38 @@ impl Power {
             })
             .ok()
             .map(|guess| guess.raw() as u64);
-        if let Some(guess) = guess.filter(|&guess| guess <= limit)
-            && self.below_midpoint(guess)?
-            && (guess == 0 || !self.below_midpoint(guess - 1)?)
-        {
+        least_below(guess, limit, |raw| self.below_midpoint(raw))
+    }
+}
+
+/// The least value in `0..=limit` for which `below` holds, where `below`
+/// holds for every greater value too (docs/adr/0141).
+fn least_below(
+    guess: Option<u64>,
+    limit: u64,
+    mut below: impl FnMut(u64) -> Result<bool>,
+) -> Result<u64> {
+    if let Some(guess) = guess.filter(|&guess| guess <= limit)
+        && below(guess)?
+    {
+        if guess == 0 || !below(guess - 1)? {
             return Ok(guess);
         }
-        let (mut low, mut high) = (0, limit + 1);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if self.below_midpoint(mid)? {
-                high = mid;
-            } else {
-                low = mid + 1;
-            }
+        // The estimate of a cube root is often one too high.
+        if guess == 1 || !below(guess - 2)? {
+            return Ok(guess - 1);
         }
-        (low <= limit).then_some(low).ok_or_else(Error::overflow)
     }
+    let (mut low, mut high) = (0, limit + 1);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if below(mid)? {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    (low <= limit).then_some(low).ok_or_else(Error::overflow)
 }
 
 /// Rounds a real rational power; a zero divisor or an uncertifiable boundary is
@@ -269,3 +284,6 @@ pub(in crate::color) fn pow(base: Fixed, p: i64, q: u64) -> Result<Fixed> {
     let value = i128::from(comparison.rounded(limit)?);
     Fixed::from_wide(if negative_result { -value } else { value })
 }
+
+#[cfg(test)]
+mod tests;

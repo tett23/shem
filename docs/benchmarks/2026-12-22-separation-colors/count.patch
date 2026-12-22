@@ -1,0 +1,60 @@
+diff --git a/examples/proof_bench.rs b/examples/proof_bench.rs
+index d571772..5ace538 100644
+--- a/examples/proof_bench.rs
++++ b/examples/proof_bench.rs
+@@ -41,6 +41,12 @@ fn main() {
+     };
+     let ok = stage("prepare", || m.proof_prepare(doc, page, icc_ptr, icc_len));
+     assert!(ok != 0, "{}", m.error());
++    eprintln!(
++        "conversions={:?} powers={:?} comparisons={:?}",
++        shem::color::CONVERSIONS,
++        shem::color::POWERS,
++        shem::color::COMPARISONS
++    );
+     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+     for i in 0.. {
+         let Some(plane) = m.proof_plane(doc, i) else { break };
+diff --git a/src/color.rs b/src/color.rs
+index fd85c56..2d48372 100644
+--- a/src/color.rs
++++ b/src/color.rs
+@@ -6,6 +6,9 @@
+ //! 10.3, without ICC profiles; the CIE-based colors and the colors of ICC
+ //! profiles become sRGB.
+ 
++pub static CONVERSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub static POWERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub static COMPARISONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ use crate::content::RenderingIntent;
+ use crate::error::{Error, Result};
+ use crate::fixed::{Fixed, round_shift};
+diff --git a/src/color/icc/proof/rational.rs b/src/color/icc/proof/rational.rs
+index 2dfab24..c9e8997 100644
+--- a/src/color/icc/proof/rational.rs
++++ b/src/color/icc/proof/rational.rs
+@@ -207,7 +207,11 @@ impl Power {
+             })
+             .ok()
+             .map(|guess| guess.raw() as u64);
+-        least_below(guess, limit, |raw| self.below_midpoint(raw))
++        crate::color::POWERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        least_below(guess, limit, |raw| {
++            crate::color::COMPARISONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            self.below_midpoint(raw)
++        })
+     }
+ }
+ 
+diff --git a/src/picture/contone.rs b/src/picture/contone.rs
+index d2ab682..4959083 100644
+--- a/src/picture/contone.rs
++++ b/src/picture/contone.rs
+@@ -36,6 +36,7 @@ impl Converted {
+         if let Some(&ink) = self.inks.get(&key) {
+             return Ok(ink);
+         }
++        crate::color::CONVERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         let ink = convert()?;
+         if self.inks.len() < self.limit && self.inks.try_reserve(1).is_ok() {
+             self.inks.insert(key, ink);

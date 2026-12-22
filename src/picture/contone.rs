@@ -10,7 +10,71 @@ use crate::error::{Error, Result};
 use crate::fixed::{Fixed, div_round};
 use crate::pdf::{Document, Stream};
 use crate::transparency::from_fixed;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
+
+/// The most colors that the conversion of an image remembers
+/// (docs/adr/0141).
+const MAX_CONVERTED: usize = 1 << 20;
+
+/// Converted colors by their raw samples, never iterated (docs/adr/0141).
+struct Converted {
+    inks: HashMap<u64, [u16; 4]>,
+    limit: usize,
+}
+
+impl Converted {
+    fn new(limit: usize) -> Self {
+        Self {
+            inks: HashMap::new(),
+            limit,
+        }
+    }
+
+    /// The ink of `key`, converted at most once while the table has room.
+    /// A color that has no room, or no memory, is converted again each time.
+    fn ink(&mut self, key: u64, convert: impl FnOnce() -> Result<[u16; 4]>) -> Result<[u16; 4]> {
+        if let Some(&ink) = self.inks.get(&key) {
+            return Ok(ink);
+        }
+        let ink = convert()?;
+        if self.inks.len() < self.limit && self.inks.try_reserve(1).is_ok() {
+            self.inks.insert(key, ink);
+        }
+        Ok(ink)
+    }
+}
+
+/// The inks of `count` pixels in order, whose samples `raw(pixel, component)`
+/// from 0 to `raw_max` map to `ranges`. `convert` takes the components of a
+/// color that `converted` does not hold.
+fn convert_pixels(
+    count: usize,
+    raw: impl Fn(usize, usize) -> u32,
+    raw_max: i128,
+    ranges: &[[Fixed; 2]],
+    mut converted: Converted,
+    mut convert: impl FnMut(&[Fixed]) -> Result<[u16; 4]>,
+) -> Result<Vec<[u16; 4]>> {
+    let mut inks = Vec::new();
+    inks.try_reserve_exact(count)
+        .map_err(|_| Error::new("the separated image is too large"))?;
+    let mut components = [Fixed::ZERO; 4];
+    for i in 0..count {
+        // At most four components of at most 16 bits.
+        let key = (0..ranges.len()).fold(0, |key, k| key | u64::from(raw(i, k)) << (16 * k));
+        inks.push(converted.ink(key, || {
+            for (k, &[lo, hi]) in ranges.iter().enumerate() {
+                let sample = i128::from((key >> (16 * k)) & 0xffff);
+                let l = i128::from(lo.raw());
+                let h = i128::from(hi.raw());
+                components[k] =
+                    Fixed::from_wide(div_round(l * raw_max + sample * (h - l), raw_max))?;
+            }
+            convert(&components[..ranges.len()])
+        })?);
+    }
+    Ok(inks)
+}
 
 /// 16-bit CMYK samples with the image's opacity in its own grid.
 pub(crate) struct ContoneImage {
@@ -89,32 +153,14 @@ impl ContoneImage {
                 space.ranges()
             }
         });
-        let mut converted = BTreeMap::new();
-        let mut inks = Vec::new();
-        inks.try_reserve_exact(width * height)
-            .map_err(|_| Error::new("the separated image is too large"))?;
-        let mut components = [Fixed::ZERO; 4];
-        for i in 0..width * height {
-            for (k, &[lo, hi]) in ranges.iter().enumerate() {
-                let l = i128::from(lo.raw());
-                let h = i128::from(hi.raw());
-                components[k] = Fixed::from_wide(div_round(
-                    l * raw_max + i128::from(raw(i, k)) * (h - l),
-                    raw_max,
-                ))?;
-            }
-            let ink = match converted.get(&components) {
-                Some(&cached) => cached,
-                None => {
-                    let result = separation_sample(&space, &components[..n], profile)?;
-                    if converted.len() < 65536 {
-                        converted.insert(components, result);
-                    }
-                    result
-                }
-            };
-            inks.push(ink);
-        }
+        let inks = convert_pixels(
+            width * height,
+            raw,
+            raw_max,
+            &ranges,
+            Converted::new(MAX_CONVERTED),
+            |components| separation_sample(&space, components, profile),
+        )?;
         Ok(Self {
             width,
             height,
@@ -254,3 +300,6 @@ fn separation_sample(
         _ => profile.xyz_to_cmyk(space.proof_xyz(values, profile)?),
     }
 }
+
+#[cfg(test)]
+mod tests;
