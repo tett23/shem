@@ -161,6 +161,24 @@ fn scan(doc: &Document, pages: &[Page], pdfx4: bool, production: bool) -> Result
     Ok(checker.input)
 }
 
+/// Resource dictionaries still to check, each with the object that owns it.
+struct Pending {
+    stack: Vec<(Dict, u32)>,
+    /// The indirect dictionaries already taken for an owner, by their key.
+    /// A direct dictionary can hold a reference to one that contains it, so
+    /// only these end a cycle.
+    seen: BTreeSet<(&'static str, Ref, u32)>,
+}
+
+impl Pending {
+    fn new(root: Dict, owner: u32) -> Self {
+        Self {
+            stack: vec![(root, owner)],
+            seen: BTreeSet::new(),
+        }
+    }
+}
+
 struct Checker<'a> {
     doc: &'a Document,
     input: InputRules,
@@ -226,8 +244,8 @@ impl<'a> Checker<'a> {
     }
 
     fn resources(&mut self, root: &Dict, page: usize, owner: u32) -> Result<()> {
-        let mut pending = vec![(root.clone(), owner)];
-        while let Some((resources, owner)) = pending.pop() {
+        let mut pending = Pending::new(root.clone(), owner);
+        while let Some((resources, owner)) = pending.stack.pop() {
             if self.production
                 && let Some(spaces) = self.doc.get_dict(&resources, "ColorSpace")?
             {
@@ -251,8 +269,7 @@ impl<'a> Checker<'a> {
                 Category::Font,
             ] {
                 let list = self
-                    .doc
-                    .get_dict(&resources, category.key())?
+                    .unseen(&resources, category.key(), owner, &mut pending.seen)?
                     .unwrap_or_default();
                 for (name, value) in list {
                     let Some((dict, object)) = self.resource(category, &value, owner)? else {
@@ -438,16 +455,29 @@ impl<'a> Checker<'a> {
         Ok(Some((dict, reference.map_or(owner, |r| r.num))))
     }
 
-    fn push_resources(
-        &self,
-        dict: &Dict,
-        owner: u32,
-        pending: &mut Vec<(Dict, u32)>,
-    ) -> Result<()> {
-        if let Some(resources) = self.doc.get_dict(dict, "Resources")? {
-            pending.push((resources, owner));
+    fn push_resources(&self, dict: &Dict, owner: u32, pending: &mut Pending) -> Result<()> {
+        if let Some(resources) = self.unseen(dict, "Resources", owner, &mut pending.seen)? {
+            pending.stack.push((resources, owner));
         }
         Ok(())
+    }
+
+    /// The entry `key` of a dictionary as a dictionary; `None` if it is
+    /// absent, null, or an indirect object that `seen` has for the owner.
+    fn unseen(
+        &self,
+        dict: &Dict,
+        key: &'static str,
+        owner: u32,
+        seen: &mut BTreeSet<(&'static str, Ref, u32)>,
+    ) -> Result<Option<Dict>> {
+        if let Some(value) = dict.get(key.as_bytes())
+            && let Some(reference) = self.doc.resolve_with_ref(value)?.1
+            && !seen.insert((key, reference, owner))
+        {
+            return Ok(None);
+        }
+        self.doc.get_dict(dict, key)
     }
 
     fn graphics(
@@ -456,7 +486,7 @@ impl<'a> Checker<'a> {
         page: usize,
         object: u32,
         resource: &[u8],
-        pending: &mut Vec<(Dict, u32)>,
+        pending: &mut Pending,
     ) -> Result<()> {
         let issue = |rule, object| Issue {
             rule,

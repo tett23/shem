@@ -11,7 +11,12 @@ use shem::rip_input::{
 };
 
 fn pdf(contents: &str, resources: &str) -> Vec<u8> {
-    let objects = [
+    pdf_with(contents, resources, &[])
+}
+
+/// A PDF of one page whose resources can refer to `extra`, from object 5.
+fn pdf_with(contents: &str, resources: &str, extra: &[&str]) -> Vec<u8> {
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
@@ -22,6 +27,8 @@ fn pdf(contents: &str, resources: &str) -> Vec<u8> {
             contents.len()
         ),
     ];
+    objects.extend(extra.iter().map(|&object| object.to_owned()));
+    let size = objects.len() + 1;
     let mut pdf = String::from("%PDF-1.6\n");
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -29,12 +36,12 @@ fn pdf(contents: &str, resources: &str) -> Vec<u8> {
         pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
     }
     let xref = pdf.len();
-    pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+    pdf.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
     for offset in offsets {
         pdf.push_str(&format!("{offset:010} 00000 n \n"));
     }
     pdf.push_str(&format!(
-        "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
     ));
     pdf.into_bytes()
 }
@@ -187,4 +194,38 @@ fn adr0092_a1_stages_rejects_forbidden_halftone_dictionaries_recursively() {
             pdfx4::Rule::HalftoneType
         ]
     );
+}
+
+#[test]
+fn adr0092_a1_stages_ends_at_resources_that_contain_themselves() {
+    let type3 = |resources: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 65 /LastChar 65 /Widths [1] /Encoding << /Differences [65 /a] >> \
+             /CharProcs << >> /Resources {resources} >>"
+        )
+    };
+    let state = "/ExtGState << /GS << /TR /Identity >> >>";
+    let font = type3("5 0 R");
+    let cases = [
+        // The font is a direct object of the resources that it refers to.
+        (
+            format!("/Font << /P {font} >>"),
+            format!("<< {state} /Font << /P {font} >> >>"),
+        ),
+        // The font is a direct object of the font dictionary that it reaches.
+        (
+            "/Font 5 0 R".to_owned(),
+            format!("<< /P {} >>", type3(&format!("<< {state} /Font 5 0 R >>"))),
+        ),
+    ];
+    for (resources, object) in cases {
+        let doc = Document::parse(&pdf_with("", &resources, &[&object])).unwrap();
+        let issues = pdfx4::halftones(&doc).unwrap();
+        assert_eq!(
+            issues.iter().map(|x| x.rule).collect::<Vec<_>>(),
+            [pdfx4::Rule::Transfer],
+            "{resources}"
+        );
+    }
 }
