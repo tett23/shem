@@ -156,7 +156,7 @@ wasm のメモリは、read の後に 299 MB、open の後に 498 MB、prepare �
 そのため、ほぼすべてがこの立方根だと考える（推測）。
 6 ページ目では 6.0 倍で、入力側の曲線もべき乗を使っている（推測）。
 
-[`Power::rounded`](https://github.com/tett23/shem/blob/3d2c4e41cd67be98809156021a925989c26d4baf/src/color/icc/proof/rational.rs#L200-L229) は、固定小数点の推定値を 2 回の比較で確かめる。
+[`Power::rounded`](https://github.com/tett23/shem/blob/3d2c4e41cd67be98809156021a925989c26d4baf/src/color/icc/proof/rational.rs#L197-L226) は、固定小数点の推定値を 2 回の比較で確かめる。
 推定値が違えば、値の範囲全体を二分探索する。
 二分探索 1 回につき 63 回比較すると、1 ページ目では 7,553,821 × 63 = 475,890,723 回になる。
 これは比較の総数の 90.2 % にあたり、残りは推定値を確かめる 2 回ずつの比較（25,872,408 × 2）と完全に一致する。
