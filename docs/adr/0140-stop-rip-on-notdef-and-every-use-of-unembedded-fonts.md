@@ -1,6 +1,6 @@
 # ADR 0140: `shem rip` は、`.notdef` を使う PDF と、埋め込まれていないフォントを空白や非表示の内容だけに使う PDF でも止まる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

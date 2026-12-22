@@ -1,6 +1,6 @@
 # ADR 0139: `shem rip` は、埋め込まれていないフォントで文字を描く PDF では止まり、何も公開しない
 
-Status: accepted
+Status: superseded [{"part":"止める条件のうち、輪郭が空のグリフ、空白か見えない文字だけのコードと、非表示のオプショナルコンテンツの除外","by":["docs/adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md"],"kind":"replace"},{"part":"対象にしないもののうち、埋め込んだフォントの `.notdef` で止めないこと","by":["docs/adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md"],"kind":"replace"}]
 
 ## 文脈
 
