@@ -1,0 +1,103 @@
+--- a/src/color.rs
++++ b/src/color.rs
+@@ -6,6 +6,9 @@
+ //! 10.3, without ICC profiles; the CIE-based colors and the colors of ICC
+ //! profiles become sRGB.
+ 
++pub static DIST: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
++pub static POWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub static BISECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ use crate::content::RenderingIntent;
+ use crate::error::{Error, Result};
+ use crate::fixed::{Fixed, round_shift};
+--- a/src/color/icc/proof.rs
++++ b/src/color/icc/proof.rs
+@@ -351,6 +351,7 @@
+ }
+ 
+ fn encode_xyz(pcs: Pcs, xyz: [Fixed; 3]) -> Result<[Fixed; 3]> {
++    { static O: std::sync::Once = std::sync::Once::new(); O.call_once(|| eprintln!("reverse pcs is xyz: {}", matches!(pcs, Pcs::Xyz))); }
+     if let Pcs::Xyz = pcs {
+         return Ok(xyz.map(|v| {
+             clamp_unit(Fixed::from_raw(
+--- a/src/color/icc/proof/rational.rs
++++ b/src/color/icc/proof/rational.rs
+@@ -187,6 +187,7 @@
+     }
+ 
+     fn below_midpoint(&self, raw: u64) -> Result<bool> {
++        crate::color::DIST[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         match self.compare(raw)? {
+             Less => Ok(true),
+             Greater => Ok(false),
+@@ -194,9 +195,11 @@
+         }
+     }
+ 
++    #[allow(clippy::all)]
+     fn rounded(&self, limit: u64) -> Result<u64> {
+         // The established fixed-point implementation only seeds the search.
+         // The two bounds, or the bisection, determine the exact rounding.
++        crate::color::POWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         let guess = Fixed::from_wide(self.base as i128)
+             .and_then(|base| {
+                 let exponent = div_round(
+@@ -213,6 +216,7 @@
+         {
+             return Ok(guess);
+         }
++        crate::color::BISECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         let (mut low, mut high) = (0, limit + 1);
+         while low < high {
+             let mid = low + (high - low) / 2;
+@@ -222,6 +226,8 @@
+                 low = mid + 1;
+             }
+         }
++        let d = guess.map_or(u64::MAX, |g| g.abs_diff(low));
++        crate::color::DIST[if d == 1 { 1 } else if d <= 16 { 2 } else { 3 }].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         (low <= limit).then_some(low).ok_or_else(Error::overflow)
+     }
+ }
+--- a/src/picture/contone.rs
++++ b/src/picture/contone.rs
+@@ -90,6 +90,8 @@
+             }
+         });
+         let mut converted = BTreeMap::new();
++        let mut all = std::collections::HashSet::new();
++        let (mut calls, t0) = (0u64, std::time::Instant::now());
+         let mut inks = Vec::new();
+         inks.try_reserve_exact(width * height)
+             .map_err(|_| Error::new("the separated image is too large"))?;
+@@ -103,9 +105,11 @@
+                     raw_max,
+                 ))?;
+             }
++            all.insert(components);
+             let ink = match converted.get(&components) {
+                 Some(&cached) => cached,
+                 None => {
++                    calls += 1;
+                     let result = separation_sample(&space, &components[..n], profile)?;
+                     if converted.len() < 65536 {
+                         converted.insert(components, result);
+@@ -115,6 +119,7 @@
+             };
+             inks.push(ink);
+         }
++        eprintln!("image {width}x{height} n={n} raw_bits={raw_bits} jpeg={} conversions={calls} distinct={} ms={}", filters.is_jpeg(), all.len(), t0.elapsed().as_millis());
+         Ok(Self {
+             width,
+             height,
+--- a/examples/proof_bench.rs
++++ b/examples/proof_bench.rs
+@@ -41,6 +41,8 @@
+     };
+     let ok = stage("prepare", || m.proof_prepare(doc, page, icc_ptr, icc_len));
+     assert!(ok != 0, "{}", m.error());
++    eprintln!("below_midpoint,bisect_off_by_1,by_2_to_16,other={:?}", shem::color::DIST);
++    eprintln!("pows={:?} bisects={:?}", shem::color::POWS, shem::color::BISECTS);
+     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+     for i in 0.. {
+         let Some(plane) = m.proof_plane(doc, i) else { break };
