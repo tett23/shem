@@ -1,8 +1,9 @@
 //! Shadings: function-based, axial, radial and mesh (docs/adr/0033,
-//! docs/adr/0072).
+//! docs/adr/0072), and the axial and radial ones on the plates
+//! (docs/adr/0142).
 
 use super::Renderer;
-use super::mesh::Mesh;
+use super::mesh::{Mesh, PaintPixel};
 use crate::color::{ColorSpace, Rendering};
 use crate::error::{Error, Result};
 use crate::fixed::{Fixed, Matrix, math, round_shift};
@@ -40,7 +41,8 @@ impl Renderer<'_> {
                 String::from_utf8_lossy(name)
             ))
         })?;
-        let shading = Shading::load(self.doc, object, &mut self.functions)?;
+        let plates = self.separation.is_some() && self.paints();
+        let shading = Shading::load_with(self.doc, object, &mut self.functions, plates)?;
         let ctm = self.state.ctm;
         match shading.bbox {
             Some(bbox) => {
@@ -61,6 +63,9 @@ impl Renderer<'_> {
 
     /// Paints a shading placed by `matrix` over the clip.
     fn paint_shading(&mut self, shading: &Shading, matrix: Matrix) -> Result<()> {
+        if self.separation.is_some() && self.paints() {
+            return self.shade_plates(shading, matrix);
+        }
         let rendering = self.state.rendering;
         let clip = self.state.clip.map(|i| self.clips.get(i));
         let bounds = if !self.paints() {
@@ -157,6 +162,17 @@ impl Shading {
         object: &Object,
         cache: &mut function::Cache,
     ) -> Result<Shading> {
+        Self::load_with(doc, object, cache, false)
+    }
+
+    /// [`Shading::load`], for the plates without replacing the ICC profiles
+    /// that cannot be read.
+    fn load_with(
+        doc: &Document,
+        object: &Object,
+        cache: &mut function::Cache,
+        plates: bool,
+    ) -> Result<Shading> {
         let resolved = doc.resolve(object)?;
         let (dict, stream) = match &resolved {
             Object::Dict(dict) => (dict, None),
@@ -174,7 +190,11 @@ impl Shading {
         {
             return Err(Error::new("unsupported shading ColorSpace Pattern"));
         }
-        let space = ColorSpace::load_cached(doc, &space_object, cache)?;
+        let space = if plates {
+            ColorSpace::load_for_proof(doc, &space_object, cache)?
+        } else {
+            ColorSpace::load_cached(doc, &space_object, cache)?
+        };
         let background = optional_numbers(doc, dict, "Background")?;
         if background
             .as_ref()
@@ -272,11 +292,24 @@ impl Shading {
         })
     }
 
-    /// The color of the values of a point: none if the space paints
-    /// nothing.
-    fn color(&self, values: &[Fixed], rendering: Rendering) -> Result<Option<[u8; 3]>> {
+    pub(super) fn space(&self) -> &ColorSpace {
+        &self.space
+    }
+
+    /// The number of a type that is not painted on the plates
+    /// (docs/adr/0142).
+    pub(super) fn type_without_plates(&self) -> Option<i64> {
+        match &self.kind {
+            Kind::Gradient { .. } => None,
+            Kind::Function { .. } => Some(1),
+            Kind::Mesh(mesh) => Some(mesh.kind()),
+        }
+    }
+
+    /// Calls `f` with the components of the values of a point.
+    fn components<T>(&self, values: &[Fixed], f: impl FnOnce(&[Fixed]) -> Result<T>) -> Result<T> {
         match &self.colors {
-            Colors::Direct => self.space.paint(values, rendering),
+            Colors::Direct => f(values),
             Colors::Functions(functions) => {
                 let components = if let [function] = functions.as_slice() {
                     function.eval(values)?
@@ -286,13 +319,12 @@ impl Shading {
                         .map(|f| f.eval(values).map(|v| v[0]))
                         .collect::<Result<Vec<_>>>()?
                 };
-                self.space.paint(&components, rendering)
+                f(&components)
             }
             Colors::Segments(segments) => {
                 let position = values[0].raw() as u64;
                 let components = segment_components(segments, position)?;
-                self.space
-                    .paint(&components[..self.space.components()], rendering)
+                f(&components[..self.space.components()])
             }
         }
     }
@@ -307,8 +339,7 @@ impl Shading {
 
     /// Paints the shading placed by `matrix` (shading space to device
     /// space) on the pixels of `bounds` of a canvas of `size`, calling
-    /// `paint(x, y, rgb)` with each pixel that it colors. The checks that
-    /// do not depend on the pixels run with empty bounds too.
+    /// `paint(x, y, rgb)` with each pixel that it colors.
     pub(super) fn paint(
         &self,
         matrix: Matrix,
@@ -317,12 +348,27 @@ impl Shading {
         rendering: Rendering,
         paint: &mut dyn FnMut(usize, usize, [u8; 3]),
     ) -> Result<()> {
+        self.visit(matrix, size, bounds, &mut |x, y, components| {
+            if let Some(rgb) = self.space.paint(components, rendering)? {
+                paint(x, y, rgb);
+            }
+            Ok(())
+        })
+    }
+
+    /// Calls `f(x, y, components)` with each pixel of `bounds` that the
+    /// shading placed by `matrix` covers. The checks that do not depend on
+    /// the pixels run with empty bounds too.
+    pub(super) fn visit(
+        &self,
+        matrix: Matrix,
+        size: (usize, usize),
+        bounds: (usize, usize, usize, usize),
+        f: &mut PaintPixel<'_>,
+    ) -> Result<()> {
         match &self.kind {
             Kind::Mesh(mesh) => mesh.paint(matrix, bounds, &mut |x, y, values| {
-                if let Some(rgb) = self.color(values, rendering)? {
-                    paint(x, y, rgb);
-                }
-                Ok(())
+                self.components(values, |c| f(x, y, c))
             }),
             Kind::Function {
                 domain,
@@ -338,10 +384,7 @@ impl Shading {
                     if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
                         return Ok(());
                     }
-                    if let Some(rgb) = self.color(&[u, v], rendering)? {
-                        paint(x, y, rgb);
-                    }
-                    Ok(())
+                    self.components(&[u, v], |c| f(x, y, c))
                 })
             }
             Kind::Gradient {
@@ -368,10 +411,7 @@ impl Shading {
                             i128::from(domain[0].raw()) + round_shift(span * i128::from(s), 32),
                         )?
                     };
-                    if let Some(rgb) = self.color(&[t], rendering)? {
-                        paint(x, y, rgb);
-                    }
-                    Ok(())
+                    self.components(&[t], |c| f(x, y, c))
                 })
             }
         }

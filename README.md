@@ -136,9 +136,9 @@ The result includes the initial transformation matrix and lets you map image pos
 
 The Rust library also returns separate 16-bit process and spot planes through `Session::render_separations(page, profile)`.
 Supply a CMYK output ICC profile as bytes or pass `None` to select a PDF/X output intent.
-The result includes the page geometry. The planar renderer handles paths, text outlines, stencil masks, sampled process colors, and non-isolated opaque CMYK transparency groups without knockout.
+The result includes the page geometry. The planar renderer handles paths, text outlines, stencil masks, sampled process colors, axial and radial shadings (types 2 and 3) in DeviceCMYK, Separation, and DeviceN, and non-isolated opaque CMYK transparency groups without knockout.
 It also composites isolated DeviceCMYK forms with Normal blending on process plates. This path requires overprint to be off and uses no knockout or soft masks.
-Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, shadings, and other transparency that requires separate compositing return an error.
+Sampled spot colors, JPEG 2000 sample conversion, preblended image masks with Matte, patterns, other shadings, and other transparency that requires separate compositing return an error.
 
 For a soft proof, `Session::render_proof_page` keeps the separated page so it can be used for several sets of display settings.
 Its `image` method applies the plate mask, simulated paper and black ink, and the requested display color space. The resulting `ProofImage::png()` writes an sRGB or Display P3 PNG.
@@ -215,7 +215,7 @@ shem separate --dpi 300 --output-icc JapanColor2011Coated.icc book.pdf plates
 This writes `plates/page-0001/process-cyan.png`, the other three process plates, and one `spot-<name>.png` for each spot color painted on the page. In a spot name, every byte other than `a`-`z`, `0`-`9`, `_` and `-` is written as `%XX`, so `DIC 156` becomes `spot-%44%49%43%20156.png`.
 Darker pixels carry more ink. `--depth 16` writes 16-bit samples instead of 8-bit ones.
 `--output-icc` gives the CMYK output ICC profile; without it, shem uses the PDF/X output intent of the PDF and stops with an error if there is none.
-The output directory must not exist yet, and it appears only when every page succeeds. Content that the planar renderer does not support, such as patterns and shadings, is an error.
+The output directory must not exist yet, and it appears only when every page succeeds. Content that the planar renderer does not support, such as patterns, mesh shadings, and shadings in color spaces other than DeviceCMYK, Separation, and DeviceN, is an error.
 The command never uses system fonts; it warns on standard error of each font drawn with a bundled substitute, and of each font that is not embedded and has characters left out because no bundled font has a glyph for them.
 
 ### System fonts
