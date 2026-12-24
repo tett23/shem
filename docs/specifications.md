@@ -234,11 +234,28 @@ Separation の `All` は全版に適用し、`None` は描かない。
 標本画像では、`OPM` が 1 でも値が 0 のプロセス版を塗り替える。CMYK の標本は色変換を経由せず、各版で補間する。
 画像のマスクとクリップは、標本を版に重ねるときの不透明度に反映する。
 
+`sh` は、`ShadingType` が 2（軸方向）か 3（放射状）で、`ColorSpace` が DeviceCMYK、Separation、DeviceN のどれかなら版に描く（[ADR 0142](adr/0142-paint-axial-and-radial-shadings-on-plates.md)）。
+版の値は、画素の中心で関数を評価した色空間の成分から直接に求める。成分を 0 から 1 に収め、65535 を掛けて最近接偶数に丸める。代替色、出力プロファイル、RGB は経由しない。
+位置、`Domain`、`Extend`、関数の計算は、RGB 出力の[シェーディング](#シェーディング)と同じである。
+
+- 成分と版の対応は、同じ色空間の塗りと同じである。Separation の `All` は、後から現れる特色を含むすべての版に描き、`None` の成分は描かない。
+- 塗りと同じく、オーバープリントには `op` を、不透明度には `ca` を使う。`op` が無効なら、描く画素で成分のない版を 0 にし、有効なら残す。`OPM` が 1 でも、値が 0 の成分を版に描く。
+- 画素の不透明度はクリップの値と `ca` の積とする。`BBox` はクリップに加える。シェーディングが描かない画素では、すべての版が元の値を保つ。
+- DeviceCMYK を明示した隔離 Form の中では、DeviceCMYK のシェーディングをそのレイヤーに合成し、特色のシェーディングはエラーにする。
+
+次のシェーディングを描こうとすると、`unsupported in page separations: ` に続けて理由を示すエラーを返す。
+
+| 入力 | 理由の文 |
+| --- | --- |
+| `ShadingType` が 1、4、5、6、7 | `a shading of type <型>` |
+| DeviceCMYK、Separation、DeviceN 以外の色空間 | `a shading color space other than DeviceCMYK, Separation and DeviceN` |
+| DeviceCMYK で、資源の `DefaultCMYK` が DeviceCMYK 以外の空間を指す | `a DeviceCMYK shading with DefaultCMYK` |
+
 分離とノックアウトを行わず、外側で不透明な Normal 合成をする CMYK の透明グループは、内部の内容を現在の版へ直接描く。
 DeviceCMYK を明示した隔離 Form は、ノックアウト、ソフトマスク、オーバープリントが無効で、Normal 合成をするプロセス4版のときに別のレイヤーへ描く（[ADR 0105](adr/0105-composite-isolated-cmyk-rip-groups.md)）。
 レイヤーは呼び出し元のクリップと Form の `BBox` に従い、透明から始める。各画素に CMYK の色材量と共通の不透明度を保持する。
 レイヤーを親と合成するときは `Do` の `ca` をレイヤーの不透明度に掛け、色材量と不透明度を固定小数点の Normal 合成で求める。
-特色の標本、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、シェーディング、そのほかの別個の合成を要する透明グループとグラフィックス状態のソフトマスクではエラーを返す。
+特色の標本、JPEG 2000 の標本変換、Matte 付きの画像マスク、パターン、上の表のシェーディング、そのほかの別個の合成を要する透明グループとグラフィックス状態のソフトマスクではエラーを返す。
 
 ### ソフトプルーフ
 
