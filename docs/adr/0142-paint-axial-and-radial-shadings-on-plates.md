@@ -1,6 +1,6 @@
 # ADR 0142: 軸方向と放射状のシェーディングを、色空間の成分のまま版に描く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
