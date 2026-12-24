@@ -2744,9 +2744,6 @@ impl Renderer<'_> {
             }
             Operator::Do(name) => self.xobject(name)?,
             Operator::Shade(name) => {
-                if self.separation.is_some() && self.paints() {
-                    return Err(separation::unsupported("shading"));
-                }
                 // No content is marked now: the tests mark meshes to try
                 // the substitutions (docs/adr/0053, 0072).
                 #[cfg(test)]

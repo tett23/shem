@@ -81,6 +81,11 @@ impl Bits<'_> {
 }
 
 impl Mesh {
+    /// The number of the type, from 4 to 7.
+    pub(super) fn kind(&self) -> i64 {
+        self.kind
+    }
+
     /// Reads the entries of a mesh shading of `kind` whose points have
     /// `parameters` values, and its data.
     pub(super) fn load(

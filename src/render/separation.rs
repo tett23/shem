@@ -1,10 +1,11 @@
 //! Planar output from the page interpreter (docs/adr/0086).
 
+use super::shading::Shading;
 use super::{PageLayout, Paint, ProofPage, Renderer, Space, proof::SpotAlternate};
 use crate::clip::Clip;
 use crate::color::{ColorSpace, Device, MAX_PROFILE_BYTES, ProofProfile, Tint};
 use crate::error::{Error, Result};
-use crate::fixed::{Fixed, div_round};
+use crate::fixed::{Fixed, Matrix, div_round};
 use crate::pdf::{Dict, Document, Object, Stream};
 use crate::picture::{self, ContoneImage};
 use crate::raster::{FillRule, Path, visit_coverage, visit_rows};
@@ -93,6 +94,18 @@ impl Ink {
             direct_cmyk,
         }
     }
+}
+
+/// The plates that the components of a color space paint.
+enum Colorants {
+    /// Each plate with the index of its component. A component of `None`
+    /// has no plate.
+    Channels {
+        plates: Vec<(Plate, usize)>,
+        alternates: Vec<(Vec<u8>, SpotAlternate)>,
+    },
+    /// The one component paints every plate.
+    All,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -258,56 +271,58 @@ impl Separation {
         )
     }
 
-    fn add_spots(&mut self, ink: &Ink) -> Result<()> {
-        if let Ink::Channels {
-            values, alternates, ..
-        } = ink
-        {
-            if self.used_process_group && !alternates.is_empty() {
-                return Err(unsupported(
-                    "an isolated CMYK group with non-process plates",
-                ));
-            }
-            for (name, alternate) in alternates {
-                if let Some(production) = &self.production {
-                    let declared = production.get(name).ok_or_else(|| {
-                        Error::new(format!(
-                            "undeclared production plate {}",
-                            String::from_utf8_lossy(name)
-                        ))
-                    })?;
-                    if alternate.component != 0 || !declared.same_plate_definition(&alternate.tint)
-                    {
-                        return Err(Error::new(format!(
-                            "conflicting Separation definitions for {}",
-                            String::from_utf8_lossy(name)
-                        )));
-                    }
+    fn add_spots<T>(
+        &mut self,
+        values: &[(Plate, T)],
+        alternates: &[(Vec<u8>, SpotAlternate)],
+    ) -> Result<()> {
+        if self.used_process_group && !alternates.is_empty() {
+            return Err(unsupported(
+                "an isolated CMYK group with non-process plates",
+            ));
+        }
+        for (name, alternate) in alternates {
+            if let Some(production) = &self.production {
+                let declared = production.get(name).ok_or_else(|| {
+                    Error::new(format!(
+                        "undeclared production plate {}",
+                        String::from_utf8_lossy(name)
+                    ))
+                })?;
+                if alternate.component != 0 || !declared.same_plate_definition(&alternate.tint) {
+                    return Err(Error::new(format!(
+                        "conflicting Separation definitions for {}",
+                        String::from_utf8_lossy(name)
+                    )));
                 }
-                self.spots
-                    .entry(name.clone())
-                    .or_insert_with(|| alternate.clone());
             }
-            for (plate, _) in values {
-                if !self.planes.contains_key(plate) {
-                    let count = self.planes.len() + 2;
-                    if self.future_spots.len() > MAX_SAMPLES / count {
-                        return Err(too_large());
-                    }
-                    let mut samples = Vec::new();
-                    samples
-                        .try_reserve_exact(self.future_spots.len())
-                        .map_err(|_| too_large())?;
-                    samples.extend_from_slice(&self.future_spots);
-                    self.planes.insert(plate.clone(), samples);
+            self.spots
+                .entry(name.clone())
+                .or_insert_with(|| alternate.clone());
+        }
+        for (plate, _) in values {
+            if !self.planes.contains_key(plate) {
+                let count = self.planes.len() + 2;
+                if self.future_spots.len() > MAX_SAMPLES / count {
+                    return Err(too_large());
                 }
+                let mut samples = Vec::new();
+                samples
+                    .try_reserve_exact(self.future_spots.len())
+                    .map_err(|_| too_large())?;
+                samples.extend_from_slice(&self.future_spots);
+                self.planes.insert(plate.clone(), samples);
             }
         }
         Ok(())
     }
 
     fn targets(&mut self, ink: &Ink, overprint: bool, nonzero: bool) -> Vec<(&mut [u16], u16)> {
-        let color = |plate: &Plate| match ink {
+        let rest = match ink {
+            Ink::All(value) => Some(*value),
+            _ => (!overprint).then_some(0),
+        };
+        self.select(rest, |plate| match ink {
             Ink::All(v) => Some(*v),
             Ink::Channels {
                 values,
@@ -316,21 +331,27 @@ impl Separation {
             } => match values.iter().find(|(key, _)| key == plate) {
                 Some((_, 0)) if overprint && nonzero && *direct_cmyk => None,
                 Some((_, v)) => Some(*v),
-                None => (!overprint).then_some(0),
+                None => rest,
             },
-        };
+        })
+    }
+
+    /// The planes that a painting operation changes, each with what
+    /// `target` gives for its plate; `rest` is that of the plates that have
+    /// not appeared yet.
+    fn select<T>(
+        &mut self,
+        rest: Option<T>,
+        target: impl Fn(&Plate) -> Option<T>,
+    ) -> Vec<(&mut [u16], T)> {
         let mut targets: Vec<_> = self
             .planes
             .iter_mut()
             .filter_map(|(plate, samples)| {
-                color(plate).map(|value| (samples.as_mut_slice(), value))
+                target(plate).map(|value| (samples.as_mut_slice(), value))
             })
             .collect();
-        match ink {
-            Ink::All(value) => targets.push((&mut self.future_spots, *value)),
-            _ if !overprint => targets.push((&mut self.future_spots, 0)),
-            _ => {}
-        }
+        targets.extend(rest.map(|value| (self.future_spots.as_mut_slice(), value)));
         targets
     }
 }
@@ -463,94 +484,17 @@ impl Renderer<'_> {
             }
             ColorSpace::Separation(tint) | ColorSpace::DeviceN(tint) => {
                 let device_n = matches!(space, ColorSpace::DeviceN(_));
-                if !device_n && tint.names()[0] == b"All" {
-                    return Ok(Some(Paint::Ink(Arc::new(Ink::All(alpha::from_fixed(
-                        values[0],
-                    ))))));
-                }
-                let mut reserved = BTreeMap::new();
-                if device_n
-                    && let Some(attributes) = tint.attributes()
-                    && let Some(process) = self.doc.get_dict(attributes, "Process")?
-                {
-                    if self
-                        .doc
-                        .get(&process, "ColorSpace")?
-                        .as_ref()
-                        .and_then(Object::as_name)
-                        != Some(b"DeviceCMYK")
-                    {
-                        return Err(unsupported(
-                            "a DeviceN Process color space other than DeviceCMYK",
-                        ));
-                    }
-                    let Some(Object::Array(names)) = self.doc.get(&process, "Components")? else {
-                        return Err(Error::new("missing DeviceN Process Components"));
-                    };
-                    if names.len() != 4 {
-                        return Err(Error::new("DeviceN Process needs four Components"));
-                    }
-                    for (i, name) in names.iter().enumerate() {
-                        let Object::Name(name) = self.doc.resolve(name)? else {
-                            return Err(Error::new("a DeviceN Process component is not a name"));
-                        };
-                        if reserved.insert(name, i as u8).is_some() {
-                            return Err(Error::new("duplicate DeviceN Process component"));
-                        }
-                    }
-                }
-                let colorants = tint
-                    .attributes()
-                    .map(|dict| self.doc.get_dict(dict, "Colorants"))
-                    .transpose()?
-                    .flatten();
-                let mut channels = Vec::new();
-                let mut alternates = Vec::new();
-                for (component, (name, value)) in tint.names().iter().zip(values).enumerate() {
-                    if name == b"None" {
-                        continue;
-                    }
-                    let process = reserved
-                        .get(name)
-                        .copied()
-                        .or_else(|| PROCESS.iter().position(|&key| key == name).map(|i| i as u8));
-                    let plate = if let Some(i) = process {
-                        Plate::Process(i)
-                    } else {
-                        let entry = colorants.as_ref().and_then(|entries| entries.get(name));
-                        let alternate = if let Some(entry) = entry {
-                            match ColorSpace::load_for_proof(
-                                self.doc,
-                                entry,
-                                &mut Default::default(),
-                            )? {
-                                ColorSpace::Separation(tint) if tint.names()[0] == *name => {
-                                    SpotAlternate { tint, component: 0 }
-                                }
-                                _ => {
-                                    return Err(Error::new(
-                                        "a DeviceN Colorants entry must be the spot's Separation",
-                                    ));
-                                }
-                            }
-                        } else {
-                            SpotAlternate {
-                                tint: Arc::clone(tint),
-                                component,
-                            }
-                        };
-                        alternates.push((name.clone(), alternate));
-                        Plate::Spot(name.clone())
-                    };
-                    channels.push((plate, alpha::from_fixed(*value)));
-                }
-                if channels.is_empty() {
-                    return Ok(None);
-                }
-                Ink::Channels {
-                    values: channels,
-                    alternates,
-                    direct_cmyk: false,
+                match self.tint_colorants(tint, device_n)? {
+                    None => return Ok(None),
+                    Some(Colorants::All) => Ink::All(alpha::from_fixed(values[0])),
+                    Some(Colorants::Channels { plates, alternates }) => Ink::Channels {
+                        values: plates
+                            .into_iter()
+                            .map(|(plate, i)| (plate, alpha::from_fixed(values[i])))
+                            .collect(),
+                        alternates,
+                        direct_cmyk: false,
+                    },
                 }
             }
             _ => {
@@ -559,6 +503,171 @@ impl Renderer<'_> {
             }
         };
         Ok(Some(Paint::Ink(Arc::new(ink))))
+    }
+
+    /// The plates of a Separation or a DeviceN space: none if every
+    /// colorant is `None`.
+    fn tint_colorants(&self, tint: &Arc<Tint>, device_n: bool) -> Result<Option<Colorants>> {
+        if !device_n && tint.names()[0] == b"All" {
+            return Ok(Some(Colorants::All));
+        }
+        let mut reserved = BTreeMap::new();
+        if device_n
+            && let Some(attributes) = tint.attributes()
+            && let Some(process) = self.doc.get_dict(attributes, "Process")?
+        {
+            if self
+                .doc
+                .get(&process, "ColorSpace")?
+                .as_ref()
+                .and_then(Object::as_name)
+                != Some(b"DeviceCMYK")
+            {
+                return Err(unsupported(
+                    "a DeviceN Process color space other than DeviceCMYK",
+                ));
+            }
+            let Some(Object::Array(names)) = self.doc.get(&process, "Components")? else {
+                return Err(Error::new("missing DeviceN Process Components"));
+            };
+            if names.len() != 4 {
+                return Err(Error::new("DeviceN Process needs four Components"));
+            }
+            for (i, name) in names.iter().enumerate() {
+                let Object::Name(name) = self.doc.resolve(name)? else {
+                    return Err(Error::new("a DeviceN Process component is not a name"));
+                };
+                if reserved.insert(name, i as u8).is_some() {
+                    return Err(Error::new("duplicate DeviceN Process component"));
+                }
+            }
+        }
+        let colorants = tint
+            .attributes()
+            .map(|dict| self.doc.get_dict(dict, "Colorants"))
+            .transpose()?
+            .flatten();
+        let mut plates = Vec::new();
+        let mut alternates = Vec::new();
+        for (component, name) in tint.names().iter().enumerate() {
+            if name == b"None" {
+                continue;
+            }
+            let process = reserved
+                .get(name)
+                .copied()
+                .or_else(|| PROCESS.iter().position(|&key| key == name).map(|i| i as u8));
+            let plate = if let Some(i) = process {
+                Plate::Process(i)
+            } else {
+                let entry = colorants.as_ref().and_then(|entries| entries.get(name));
+                let alternate = if let Some(entry) = entry {
+                    match ColorSpace::load_for_proof(self.doc, entry, &mut Default::default())? {
+                        ColorSpace::Separation(tint) if tint.names()[0] == *name => {
+                            SpotAlternate { tint, component: 0 }
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                "a DeviceN Colorants entry must be the spot's Separation",
+                            ));
+                        }
+                    }
+                } else {
+                    SpotAlternate {
+                        tint: Arc::clone(tint),
+                        component,
+                    }
+                };
+                alternates.push((name.clone(), alternate));
+                Plate::Spot(name.clone())
+            };
+            plates.push((plate, component));
+        }
+        Ok((!plates.is_empty()).then_some(Colorants::Channels { plates, alternates }))
+    }
+
+    /// Paints an axial or a radial shading placed by `matrix` on the plates
+    /// of its components, over the clip (docs/adr/0142).
+    pub(super) fn shade_plates(&mut self, shading: &Shading, matrix: Matrix) -> Result<()> {
+        if let Some(kind) = shading.type_without_plates() {
+            return Err(unsupported(&format!("a shading of type {kind}")));
+        }
+        let colorants = match shading.space() {
+            ColorSpace::Device(Device::Cmyk) => {
+                if self.device_color_space(Device::Cmyk)? != ColorSpace::Device(Device::Cmyk) {
+                    return Err(unsupported("a DeviceCMYK shading with DefaultCMYK"));
+                }
+                Some(Colorants::Channels {
+                    plates: (0..4).map(Plate::Process).zip(0..).collect(),
+                    alternates: Vec::new(),
+                })
+            }
+            ColorSpace::Separation(tint) => self.tint_colorants(tint, false)?,
+            ColorSpace::DeviceN(tint) => self.tint_colorants(tint, true)?,
+            _ => {
+                return Err(unsupported(
+                    "a shading color space other than DeviceCMYK, Separation and DeviceN",
+                ));
+            }
+        };
+        let clip = self.state.clip.map(|i| self.clips.get(i));
+        let output = self.separation.as_mut().expect("the planar target");
+        let (width, height) = (output.width, output.height);
+        let size = (width, height);
+        let bounds = clip
+            .map_or(Some((0, 0, width, height)), Clip::bounds)
+            .unwrap_or_default();
+        let Some(colorants) = colorants else {
+            return shading.visit(matrix, size, (0, 0, 0, 0), &mut |_, _, _| Ok(()));
+        };
+        if let Colorants::Channels { plates, alternates } = &colorants {
+            output.add_spots(plates, alternates)?;
+        }
+        let component = |plate: &Plate| match &colorants {
+            Colorants::All => Some(0),
+            Colorants::Channels { plates, .. } => plates
+                .iter()
+                .find_map(|(key, i)| (key == plate).then_some(*i)),
+        };
+        let opacity = i128::from(self.state.fill_alpha);
+        let coverage = |x, y| i128::from(clip.map_or(255, |clip| clip.value(x, y))) * opacity;
+        let ink = |components: &[Fixed], i: Option<usize>| {
+            i.map_or(0, |i| alpha::from_fixed(components[i]))
+        };
+        if let Some(layer) = output.process_layers.last_mut() {
+            let sources = [0, 1, 2, 3].map(|i| component(&Plate::Process(i)));
+            return shading.visit(matrix, size, bounds, &mut |x, y, components| {
+                let a = div_round(coverage(x, y), 255) as u16;
+                layer.compose_at(x, y, sources.map(|i| ink(components, i)), a);
+                Ok(())
+            });
+        }
+        let all = matches!(colorants, Colorants::All);
+        let forbidden_all = output.reject_all && all;
+        // A shading selects every component of its space, even under OPM 1
+        // (ISO 32000-1 8.6.7). The plates of no component are erased unless
+        // the operation overprints.
+        let erased = (!self.state.overprint.fill).then_some(None);
+        let rest = if all { Some(Some(0)) } else { erased };
+        let mut targets = output.select(rest, |plate| component(plate).map(Some).or(erased));
+        shading.visit(matrix, size, bounds, &mut |x, y, components| {
+            let a = coverage(x, y);
+            if a == 0 {
+                return Ok(());
+            }
+            if forbidden_all {
+                return Err(all_on_finishes());
+            }
+            for (samples, i) in &mut targets {
+                blend(
+                    &mut samples[y * width + x],
+                    ink(components, *i),
+                    a,
+                    255 * 65535,
+                );
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn sampled_image(&mut self, stream: &Stream) -> Result<()> {
@@ -693,7 +802,12 @@ impl Renderer<'_> {
             .separation
             .as_mut()
             .expect("an ink paint has a planar target");
-        output.add_spots(ink)?;
+        if let Ink::Channels {
+            values, alternates, ..
+        } = ink
+        {
+            output.add_spots(values, alternates)?;
+        }
         let (op, opacity) = if output.stroke {
             (self.state.overprint.stroke, self.state.stroke_alpha)
         } else {
@@ -750,12 +864,14 @@ impl Renderer<'_> {
             }
         });
         if covered_all {
-            return Err(Error::new(
-                "Separation All touches the output of a job with finishing plates",
-            ));
+            return Err(all_on_finishes());
         }
         Ok(())
     }
+}
+
+fn all_on_finishes() -> Error {
+    Error::new("Separation All touches the output of a job with finishing plates")
 }
 
 fn clip_sample(clip: Option<&Clip>, x: usize, y: usize) -> u8 {
@@ -767,5 +883,7 @@ fn blend(sample: &mut u16, target: u16, a: i128, total: i128) {
     *sample = div_round(next, total) as u16;
 }
 
+#[cfg(test)]
+mod shading_tests;
 #[cfg(test)]
 mod tests;
