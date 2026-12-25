@@ -3,6 +3,23 @@
 
 use super::*;
 
+/// The quotients of the series against the division of `i128`.
+#[test]
+fn a_quotient_of_a_term_is_that_of_i128() {
+    let mut state = 11u64;
+    for n in 1..=200i128 {
+        for shift in 0..63 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let t = i128::from(state >> 2) >> shift;
+            for t in [t, -t, ONE >> shift, (ONE >> shift) - 1] {
+                assert_eq!(quotient(t, n), t / n, "{t} / {n}");
+            }
+        }
+    }
+}
+
 /// `(function, x, y, round(f(x, y) × 2^32))` with `x` and `y` in units of
 /// 2^-32.
 const TABLE: &[(&str, i64, i64, i64)] = &[

@@ -6,10 +6,14 @@ use super::Renderer;
 use super::mesh::{Mesh, PaintPixel};
 use crate::color::{ColorSpace, Rendering};
 use crate::error::{Error, Result};
+use crate::fixed::bounds::Bounds;
 use crate::fixed::{Fixed, Matrix, math, round_shift};
 use crate::function::{self, Function};
 use crate::pdf::{Dict, Document, Object};
 use std::sync::Arc;
+use table::Table;
+
+mod table;
 
 const ONE: u128 = 1 << 32;
 type UserPoint = (i64, i64);
@@ -82,6 +86,7 @@ impl Renderer<'_> {
             (self.width, self.height),
             bounds.unwrap_or((0, 0, 0, 0)),
             rendering,
+            &|x, y| clip.is_none_or(|clip| clip.value(x, y) > 0),
             &mut |x, y, rgb| {
                 let coverage = clip.map_or(255, |clip| clip.value(x, y));
                 if coverage > 0 {
@@ -337,38 +342,124 @@ impl Shading {
         }
     }
 
+    /// The range of each value of a point: the position of a gradient, or
+    /// the values of a mesh. None for the functions of two inputs.
+    fn value_ranges(&self) -> Option<Vec<Bounds>> {
+        match &self.kind {
+            Kind::Function { .. } => None,
+            Kind::Gradient { domain, .. } => Some(vec![Bounds::new(domain[0], domain[1])]),
+            Kind::Mesh(mesh) => mesh.value_ranges(),
+        }
+    }
+
+    /// The bounds of the components of the values of ranges.
+    fn component_bounds(&self, values: &[Bounds]) -> Option<Vec<Bounds>> {
+        match (&self.colors, values) {
+            (Colors::Direct, _) => Some(values.to_vec()),
+            (Colors::Segments(segments), &[position]) => {
+                let mut components = segment_bounds(segments, position)?.to_vec();
+                components.truncate(self.space.components());
+                Some(components)
+            }
+            (Colors::Functions(functions), &[value]) => match functions.as_slice() {
+                [function] => function.bounds(value),
+                _ => functions
+                    .iter()
+                    .map(|f| f.bounds(value).map(|v| v[0]))
+                    .collect(),
+            },
+            _ => None,
+        }
+    }
+
     /// Paints the shading placed by `matrix` (shading space to device
-    /// space) on the pixels of `bounds` of a canvas of `size`, calling
-    /// `paint(x, y, rgb)` with each pixel that it colors.
+    /// space) on the pixels of `bounds` of a canvas of `size` that `covers`
+    /// holds, calling `paint(x, y, rgb)` with each pixel that it colors.
+    /// The pixels that `covers` does not hold may be painted too.
     pub(super) fn paint(
         &self,
         matrix: Matrix,
         size: (usize, usize),
         bounds: (usize, usize, usize, usize),
         rendering: Rendering,
+        covers: &dyn Fn(usize, usize) -> bool,
         paint: &mut dyn FnMut(usize, usize, [u8; 3]),
     ) -> Result<()> {
-        self.visit(matrix, size, bounds, &mut |x, y, components| {
-            if let Some(rgb) = self.space.paint(components, rendering)? {
-                paint(x, y, rgb);
-            }
+        let ranges = self.value_ranges();
+        let color_bounds = |values: &[Bounds]| {
+            self.space
+                .rgb_bounds(&self.component_bounds(values)?, rendering)
+        };
+        // Without an error at any value, the pixels out of the clip need no
+        // color; else they show the error that they always did.
+        let total = ranges
+            .as_deref()
+            .is_some_and(|ranges| color_bounds(ranges).is_some());
+        let covers = |x, y| !total || covers(x, y);
+        let exact = |values: &[Fixed]| -> Result<Option<[u8; 3]>> {
+            self.components(values, |c| self.space.paint(c, rendering))
+        };
+        let pixels = (bounds.2 - bounds.0) * (bounds.3 - bounds.1);
+        let table = match ranges.as_deref() {
+            Some(&[range]) if self.space.visible() => Table::new(range, pixels),
+            _ => None,
+        };
+        let Some(mut table) = table else {
+            return self.values(matrix, size, bounds, &covers, &mut |x, y, values| {
+                if let Some(rgb) = exact(values)? {
+                    paint(x, y, rgb);
+                }
+                Ok(())
+            });
+        };
+        self.values(matrix, size, bounds, &covers, &mut |x, y, values| {
+            let rgb = table.color(
+                values[0],
+                |value| exact(&[value]).map(|rgb| rgb.expect("a visible space paints")),
+                |cell| color_bounds(&[cell])?.constant(),
+            )?;
+            paint(x, y, rgb);
             Ok(())
         })
     }
 
     /// Calls `f(x, y, components)` with each pixel of `bounds` that the
-    /// shading placed by `matrix` covers. The checks that do not depend on
-    /// the pixels run with empty bounds too.
+    /// shading placed by `matrix` covers and `covers` holds; the others may
+    /// come too. The checks that do not depend on the pixels run with empty
+    /// bounds too.
     pub(super) fn visit(
         &self,
         matrix: Matrix,
         size: (usize, usize),
         bounds: (usize, usize, usize, usize),
+        covers: &dyn Fn(usize, usize) -> bool,
+        f: &mut PaintPixel<'_>,
+    ) -> Result<()> {
+        let total = self
+            .value_ranges()
+            .is_some_and(|ranges| self.component_bounds(&ranges).is_some());
+        let covers = |x, y| !total || covers(x, y);
+        self.values(matrix, size, bounds, &covers, &mut |x, y, values| {
+            self.components(values, |c| f(x, y, c))
+        })
+    }
+
+    /// Calls `f(x, y, values)` with the values of the pixels of
+    /// [`Shading::visit`].
+    fn values(
+        &self,
+        matrix: Matrix,
+        size: (usize, usize),
+        bounds: (usize, usize, usize, usize),
+        covers: &dyn Fn(usize, usize) -> bool,
         f: &mut PaintPixel<'_>,
     ) -> Result<()> {
         match &self.kind {
             Kind::Mesh(mesh) => mesh.paint(matrix, bounds, &mut |x, y, values| {
-                self.components(values, |c| f(x, y, c))
+                if covers(x, y) {
+                    f(x, y, values)?;
+                }
+                Ok(())
             }),
             Kind::Function {
                 domain,
@@ -384,7 +475,7 @@ impl Shading {
                     if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
                         return Ok(());
                     }
-                    self.components(&[u, v], |c| f(x, y, c))
+                    f(x, y, &[u, v])
                 })
             }
             Kind::Gradient {
@@ -395,10 +486,15 @@ impl Shading {
                 let Some(inverse) = Inverse::new(matrix)? else {
                     return Ok(());
                 };
+                // The points of the pixels are within those of the corners,
+                // so that no pixel is an error if the corners are none.
                 let corners = corners(&inverse, size)?;
                 let shift = geometry.prepare(&corners)?;
                 let segments = matches!(self.colors, Colors::Segments(_));
                 for_each(bounds, |x, y| {
+                    if !covers(x, y) {
+                        return Ok(());
+                    }
                     let point = inverse.center(x, y)?;
                     let Some(s) = geometry.position(point, *extend, shift)? else {
                         return Ok(());
@@ -411,7 +507,7 @@ impl Shading {
                             i128::from(domain[0].raw()) + round_shift(span * i128::from(s), 32),
                         )?
                     };
-                    self.components(&[t], |c| f(x, y, c))
+                    f(x, y, &[t])
                 })
             }
         }
@@ -728,11 +824,57 @@ fn segment_components(segments: &[Segment], position: u64) -> Result<[Fixed; 4]>
     } else {
         i128::from(math::pow(Fixed::from_raw(weight as i64), segment.exponent)?.raw())
     };
-    Ok(std::array::from_fn(|i| {
-        let lo = i128::from(segment.from[i].raw());
-        let hi = i128::from(segment.to[i].raw());
-        Fixed::from_raw(round_shift(lo * (ONE as i128 - weight) + hi * weight, 32) as i64)
-    }))
+    Ok(segment.at(weight))
+}
+
+impl Segment {
+    /// The components at a weight of the end, in Q32 from 0 to 1.
+    fn at(&self, weight: i128) -> [Fixed; 4] {
+        std::array::from_fn(|i| {
+            let lo = i128::from(self.from[i].raw());
+            let hi = i128::from(self.to[i].raw());
+            Fixed::from_raw(round_shift(lo * (ONE as i128 - weight) + hi * weight, 32) as i64)
+        })
+    }
+
+    /// The bounds of the components over the part of the segment within
+    /// `positions`: they are monotone in the weight.
+    fn bounds(&self, positions: Bounds) -> Option<[Bounds; 4]> {
+        let (start, end) = (self.start as i64, self.end as i64);
+        let part = positions.within(Fixed::from_raw(start), Fixed::from_raw(end))?;
+        let length = (end - start) as u128;
+        let linear = part.map(|position| {
+            ratio((position.raw() - start) as u128, length)
+                .and_then(|weight| i64::try_from(weight).ok())
+                .map(Fixed::from_raw)
+                .ok_or_else(Error::overflow)
+        })?;
+        let weights = if self.exponent == Fixed::ONE {
+            linear
+        } else {
+            linear.pow(self.exponent)?.clamp(Fixed::ZERO, Fixed::ONE)
+        };
+        let [a, b] = [weights.lo, weights.hi].map(|weight| self.at(i128::from(weight.raw())));
+        Some(std::array::from_fn(|i| Bounds::new(a[i], b[i])))
+    }
+}
+
+/// The bounds of [`segment_components`] over a range of positions.
+fn segment_bounds(segments: &[Segment], positions: Bounds) -> Option<[Bounds; 4]> {
+    let last = segments.len() - 1;
+    let index = |position: Fixed| {
+        segments
+            .partition_point(|segment| segment.end as i64 <= position.raw())
+            .min(last)
+    };
+    segments[index(positions.lo)..=index(positions.hi)]
+        .iter()
+        .map(|segment| segment.bounds(positions))
+        .reduce(|a, b| {
+            let (a, b) = (a?, b?);
+            Some(std::array::from_fn(|i| a[i].hull(b[i])))
+        })
+        .flatten()
 }
 
 /// The segments of a function of Golem's gradients: a type 2 function of
@@ -915,6 +1057,9 @@ pub(super) fn ratio(numerator: u128, denominator: u128) -> Option<u128> {
         half.is_gt() || (half.is_eq() && quotient % 2 == 1),
     ))
 }
+
+#[cfg(test)]
+mod tests;
 
 /// A stand-in for the content without a drawing, which the tests of the
 /// substitutions of ADR 0053 mark: a mesh shading, when they ask for it.

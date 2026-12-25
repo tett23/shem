@@ -10,6 +10,7 @@ use crate::pdf::{Dict, Document, Object, Ref};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod bounds;
 mod postscript;
 
 /// The most levels of nested functions, the function itself included.
@@ -424,21 +425,32 @@ impl Sampled {
         (0..outputs)
             .map(|j| {
                 let s = self.interpolate(&positions, &strides, 0, j);
-                let [d0, d1] = self.decode[j];
-                let max = (1i128 << self.bits) - 1;
-                let span = i128::from(d1.raw()) - i128::from(d0.raw());
-                // d0 + s × (d1 − d0) / max, rounded once when the product
-                // fits, else after the quotient s / max.
-                let offset = match s.checked_mul(span) {
-                    Some(p) => div_round(p, max << 32),
-                    None => {
-                        let t = Fixed::from_wide(div_round(s, max))?;
-                        i128::from(t.checked_mul(d1.checked_sub(d0)?)?.raw())
-                    }
-                };
-                Fixed::from_wide(i128::from(d0.raw()) + offset)
+                self.decoded(s, j)
             })
             .collect()
+    }
+
+    /// `s × (d1 − d0)` of the `Decode` of output `j`, if it fits.
+    fn product(&self, s: i128, j: usize) -> Option<i128> {
+        let [d0, d1] = self.decode[j];
+        s.checked_mul(i128::from(d1.raw()) - i128::from(d0.raw()))
+    }
+
+    /// The value `s` of the table, in units of 2^-32 of a sample, in the
+    /// `Decode` of output `j`.
+    fn decoded(&self, s: i128, j: usize) -> Result<Fixed> {
+        let [d0, d1] = self.decode[j];
+        let max = (1i128 << self.bits) - 1;
+        // d0 + s × (d1 − d0) / max, rounded once when the product fits, else
+        // after the quotient s / max.
+        let offset = match self.product(s, j) {
+            Some(p) => div_round(p, max << 32),
+            None => {
+                let t = Fixed::from_wide(div_round(s, max))?;
+                i128::from(t.checked_mul(d1.checked_sub(d0)?)?.raw())
+            }
+        };
+        Fixed::from_wide(i128::from(d0.raw()) + offset)
     }
 
     /// The table interpolated in the dimensions from `d`, at the offset

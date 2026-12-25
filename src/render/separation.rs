@@ -618,7 +618,9 @@ impl Renderer<'_> {
             .map_or(Some((0, 0, width, height)), Clip::bounds)
             .unwrap_or_default();
         let Some(colorants) = colorants else {
-            return shading.visit(matrix, size, (0, 0, 0, 0), &mut |_, _, _| Ok(()));
+            return shading.visit(matrix, size, (0, 0, 0, 0), &|_, _| true, &mut |_, _, _| {
+                Ok(())
+            });
         };
         if let Colorants::Channels { plates, alternates } = &colorants {
             output.add_spots(plates, alternates)?;
@@ -631,12 +633,13 @@ impl Renderer<'_> {
         };
         let opacity = i128::from(self.state.fill_alpha);
         let coverage = |x, y| i128::from(clip.map_or(255, |clip| clip.value(x, y))) * opacity;
+        let covers = |x, y| clip.is_none_or(|clip| clip.value(x, y) > 0);
         let ink = |components: &[Fixed], i: Option<usize>| {
             i.map_or(0, |i| alpha::from_fixed(components[i]))
         };
         if let Some(layer) = output.process_layers.last_mut() {
             let sources = [0, 1, 2, 3].map(|i| component(&Plate::Process(i)));
-            return shading.visit(matrix, size, bounds, &mut |x, y, components| {
+            return shading.visit(matrix, size, bounds, &covers, &mut |x, y, components| {
                 let a = div_round(coverage(x, y), 255) as u16;
                 layer.compose_at(x, y, sources.map(|i| ink(components, i)), a);
                 Ok(())
@@ -650,7 +653,7 @@ impl Renderer<'_> {
         let erased = (!self.state.overprint.fill).then_some(None);
         let rest = if all { Some(Some(0)) } else { erased };
         let mut targets = output.select(rest, |plate| component(plate).map(Some).or(erased));
-        shading.visit(matrix, size, bounds, &mut |x, y, components| {
+        shading.visit(matrix, size, bounds, &covers, &mut |x, y, components| {
             let a = coverage(x, y);
             if a == 0 {
                 return Ok(());

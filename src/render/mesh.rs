@@ -8,6 +8,7 @@
 
 use super::shading::ratio;
 use crate::error::{Error, Result};
+use crate::fixed::bounds::Bounds;
 use crate::fixed::{Fixed, Matrix, div_round, round_shift};
 use crate::pdf::{Document, Stream};
 
@@ -143,6 +144,20 @@ impl Mesh {
             per_row,
             decode,
         })
+    }
+
+    /// The range of each value over the mesh: that of `Decode`, and the
+    /// rounding of the weights of a triangle, whose sum is 1 but whose first
+    /// may be a unit below 0.
+    pub(super) fn value_ranges(&self) -> Option<Vec<Bounds>> {
+        self.decode[2..]
+            .iter()
+            .map(|&[a, b]| {
+                let range = Bounds::new(a, b);
+                let span = range.hi.raw().abs_diff(range.lo.raw());
+                range.widen((span >> 32) as i64 + 2)
+            })
+            .collect()
     }
 
     /// `low + raw × (high − low) / (2^bits − 1)`.
