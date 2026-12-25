@@ -11,8 +11,10 @@ use crate::fixed::{Fixed, Matrix, math, round_shift};
 use crate::function::{self, Function};
 use crate::pdf::{Dict, Document, Object};
 use std::sync::Arc;
+use steps::{Axis, Points};
 use table::Table;
 
+mod steps;
 mod table;
 
 const ONE: u128 = 1 << 32;
@@ -454,6 +456,9 @@ impl Shading {
         covers: &dyn Fn(usize, usize) -> bool,
         f: &mut PaintPixel<'_>,
     ) -> Result<()> {
+        let (x0, y0, x1, y1) = bounds;
+        // An empty row has no first pixel to start from.
+        let rows = if x0 < x1 { y0..y1 } else { 0..0 };
         match &self.kind {
             Kind::Mesh(mesh) => mesh.paint(matrix, bounds, &mut |x, y, values| {
                 if covers(x, y) {
@@ -469,13 +474,17 @@ impl Shading {
                     return Ok(());
                 };
                 corners(&inverse, size)?;
-                for_each(bounds, |x, y| {
-                    let (u, v) = inverse.center(x, y)?;
-                    let (u, v) = (Fixed::from_raw(u), Fixed::from_raw(v));
-                    if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
-                        return Ok(());
-                    }
-                    f(x, y, &[u, v])
+                let points = Points::new(&inverse);
+                rows.clone().try_for_each(|y| {
+                    let mut row = points.row(x0, y)?;
+                    (x0..x1).try_for_each(|x| {
+                        let (u, v) = row.next()?;
+                        let (u, v) = (Fixed::from_raw(u), Fixed::from_raw(v));
+                        if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
+                            return Ok(());
+                        }
+                        f(x, y, &[u, v])
+                    })
                 })
             }
             Kind::Gradient {
@@ -491,35 +500,38 @@ impl Shading {
                 let corners = corners(&inverse, size)?;
                 let shift = geometry.prepare(&corners)?;
                 let segments = matches!(self.colors, Colors::Segments(_));
-                for_each(bounds, |x, y| {
-                    if !covers(x, y) {
-                        return Ok(());
-                    }
-                    let point = inverse.center(x, y)?;
-                    let Some(s) = geometry.position(point, *extend, shift)? else {
-                        return Ok(());
-                    };
-                    let t = if segments {
-                        Fixed::from_raw(s as i64)
-                    } else {
-                        let span = i128::from(domain[1].raw()) - i128::from(domain[0].raw());
-                        Fixed::from_wide(
-                            i128::from(domain[0].raw()) + round_shift(span * i128::from(s), 32),
-                        )?
-                    };
-                    f(x, y, &[t])
+                let points = Points::new(&inverse);
+                let mut axis = geometry.axis(&points, &corners);
+                rows.clone().try_for_each(|y| {
+                    let mut row = points.row(x0, y)?;
+                    axis.iter_mut().for_each(Axis::restart);
+                    (x0..x1).try_for_each(|x| {
+                        let point = row.next()?;
+                        let covered = covers(x, y);
+                        let place = match &mut axis {
+                            // Each pixel leads to the next one.
+                            Some(axis) => Some(axis.place(point)?),
+                            None if covered => geometry.place(point, *extend, shift)?,
+                            None => None,
+                        };
+                        let position = place.and_then(|place| place.position(*extend));
+                        let Some(s) = position.filter(|_| covered) else {
+                            return Ok(());
+                        };
+                        let t = if segments {
+                            Fixed::from_raw(s as i64)
+                        } else {
+                            let span = i128::from(domain[1].raw()) - i128::from(domain[0].raw());
+                            Fixed::from_wide(
+                                i128::from(domain[0].raw()) + round_shift(span * i128::from(s), 32),
+                            )?
+                        };
+                        f(x, y, &[t])
+                    })
                 })
             }
         }
     }
-}
-
-/// Calls `f(x, y)` with the pixels of the bounds, row by row.
-fn for_each(
-    (x0, y0, x1, y1): (usize, usize, usize, usize),
-    mut f: impl FnMut(usize, usize) -> Result<()>,
-) -> Result<()> {
-    (y0..y1).try_for_each(|y| (x0..x1).try_for_each(|x| f(x, y)))
 }
 
 /// The points of the corners of a canvas of `size`; the inverse is affine,
@@ -597,10 +609,23 @@ enum Geometry {
 
 /// Where a point is on the axis of a gradient: its position from 0 to 1
 /// in Q32, or before the start or after the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
     Before,
     At(u64),
     After,
+}
+
+impl Place {
+    /// The position in Q32 from 0 to 1, after `Extend`; none if the place is
+    /// not painted.
+    fn position(self, extend: [bool; 2]) -> Option<u64> {
+        match self {
+            Place::Before => extend[0].then_some(0),
+            Place::After => extend[1].then_some(ONE as u64),
+            Place::At(s) => Some(s),
+        }
+    }
 }
 
 impl Geometry {
@@ -684,20 +709,15 @@ impl Geometry {
         Ok((u64::BITS - largest.leading_zeros()).saturating_sub(30))
     }
 
-    /// The position of a point, in Q32 from 0 to 1, after `Extend`; none
-    /// if the point is not painted.
-    fn position(&self, point: UserPoint, extend: [bool; 2], shift: u32) -> Result<Option<u64>> {
-        let Some(place) = self.place(point, extend, shift)? else {
-            return Ok(None);
-        };
-        Ok(match place {
-            Place::Before if extend[0] => Some(0),
-            Place::After if extend[1] => Some(ONE as u64),
-            Place::At(s) => Some(s),
-            Place::Before | Place::After => None,
-        })
+    /// The positions along the rows of an axial shading.
+    fn axis(&self, points: &Points, corners: &[UserPoint; 4]) -> Option<Axis> {
+        match *self {
+            Geometry::Axial { origin, delta, .. } => Axis::new(points, corners, origin, delta),
+            _ => None,
+        }
     }
 
+    /// Where a point is; none if no circle that is painted goes through it.
     fn place(&self, point: UserPoint, extend: [bool; 2], shift: u32) -> Result<Option<Place>> {
         let (x, y) = self.relative(point)?;
         Ok(Some(match *self {
@@ -1004,21 +1024,12 @@ impl Inverse {
 
     /// The point of the center of pixel `(x, y)`.
     pub(super) fn center(&self, x: usize, y: usize) -> Result<UserPoint> {
-        let raw_center = |pixel| (pixel as i128) * ONE as i128 + ((ONE / 2) as i128);
-        self.point(raw_center(x), raw_center(y))
+        let [x, y] = [x, y].map(raw_center);
+        self.point(x, y)
     }
 
     /// The point of a device point in Q32.
     pub(super) fn point(&self, x: i128, y: i128) -> Result<UserPoint> {
-        let [a, b, c, d, e, f] = self.coefficients;
-        let dx = x - e;
-        let dy = y - f;
-        let determinant = |a: i128, b: i128| -> Result<i128> {
-            a.checked_mul(dx)
-                .zip(b.checked_mul(dy))
-                .and_then(|(x, y)| x.checked_sub(y))
-                .ok_or_else(Error::overflow)
-        };
         let coordinate = |v: i128| -> Result<i64> {
             let raw = ratio(v.unsigned_abs(), self.det.unsigned_abs())
                 .and_then(|value| i128::try_from(value).ok())
@@ -1026,36 +1037,56 @@ impl Inverse {
             let raw = if (v < 0) != (self.det < 0) { -raw } else { raw };
             i64::try_from(raw).map_err(|_| Error::overflow())
         };
-        Ok((
-            coordinate(determinant(d, c)?)?,
-            coordinate(determinant(-b, -a)?)?,
-        ))
+        let [u, v] = self.numerators(x, y);
+        Ok((coordinate(u?)?, coordinate(v?)?))
+    }
+
+    /// The coordinates of the point of a device point in Q32, over the
+    /// determinant.
+    fn numerators(&self, x: i128, y: i128) -> [Result<i128>; 2] {
+        let [a, b, c, d, e, f] = self.coefficients;
+        [(d, c), (-b, -a)].map(|(by_x, by_y)| {
+            by_x.checked_mul(x - e)
+                .zip(by_y.checked_mul(y - f))
+                .and_then(|(x, y)| x.checked_sub(y))
+                .ok_or_else(Error::overflow)
+        })
     }
 }
 
-/// A quotient in Q32.32, nearest with ties to even. When shifting the
-/// numerator would overflow, expand the remainder one bit at a time.
+/// The center of a pixel along an axis, in Q32.
+fn raw_center(pixel: usize) -> i128 {
+    pixel as i128 * ONE as i128 + (ONE / 2) as i128
+}
+
+/// A quotient in Q32.32, nearest with ties to even.
 pub(super) fn ratio(numerator: u128, denominator: u128) -> Option<u128> {
-    let (quotient, remainder) = if numerator <= u128::MAX >> 32 {
-        let scaled = numerator << 32;
-        (scaled / denominator, scaled % denominator)
-    } else {
-        let mut quotient = (numerator / denominator).checked_mul(ONE)?;
-        let mut remainder = numerator % denominator;
-        for bit in (0..32).rev() {
-            if remainder >= denominator - remainder {
-                remainder -= denominator - remainder;
-                quotient |= 1 << bit;
-            } else {
-                remainder *= 2;
-            }
-        }
-        (quotient, remainder)
-    };
+    let (quotient, remainder) = divide(numerator, denominator)?;
     let half = remainder.cmp(&(denominator - remainder));
     quotient.checked_add(u128::from(
         half.is_gt() || (half.is_eq() && quotient % 2 == 1),
     ))
+}
+
+/// The quotient in Q32.32, rounded down, and the remainder. When shifting
+/// the numerator would overflow, expand the remainder one bit at a time.
+fn divide(numerator: u128, denominator: u128) -> Option<(u128, u128)> {
+    if numerator <= u128::MAX >> 32 {
+        let scaled = numerator << 32;
+        let quotient = scaled / denominator;
+        return Some((quotient, scaled - quotient * denominator));
+    }
+    let mut quotient = (numerator / denominator).checked_mul(ONE)?;
+    let mut remainder = numerator % denominator;
+    for bit in (0..32).rev() {
+        if remainder >= denominator - remainder {
+            remainder -= denominator - remainder;
+            quotient |= 1 << bit;
+        } else {
+            remainder *= 2;
+        }
+    }
+    Some((quotient, remainder))
 }
 
 #[cfg(test)]
