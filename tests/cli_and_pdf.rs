@@ -21,11 +21,11 @@ mod separate;
 
 #[path = "common/icc_profile.rs"]
 mod icc_profile;
-#[path = "common/pdfcrypt.rs"]
-mod pdfcrypt;
 #[allow(dead_code)]
 #[path = "../src/json.rs"]
 mod json;
+#[path = "common/pdfcrypt.rs"]
+mod pdfcrypt;
 
 #[test]
 fn adr0119_i1_i3_binary_count_and_jpx() {

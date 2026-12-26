@@ -1,6 +1,6 @@
 //! Encrypted PDFs read with passwords (docs/adr/0063).
 
-use crate::pdfcrypt::{Encryption, Obj, sample_objects, write};
+use crate::pdfcrypt::{self, Encryption, Obj, sample_objects, write};
 use shem::pdf::Document;
 use shem::raster::Canvas;
 use shem::render::render_page;
