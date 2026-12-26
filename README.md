@@ -118,6 +118,9 @@ An encrypted PDF opens with `--password <password>`, either the user or the owne
 In builds from the current source, if a PDF's cross-reference table is missing or points to the wrong places, shem rebuilds it by scanning the file. It then prints `warning: rebuilt the cross-reference table` on standard error. The rebuilt PDF renders to the same images as the intact one.
 `shem --help`, `shem` (with no arguments), or `shem help [<SUBCOMMAND>...]` describes every command, option, and exit status. Use `shem help [<SUBCOMMAND>...] --ai` for structured JSON help.
 
+To reserve space for PDF pages in a viewer, run `shem page-info --dpi 150 --box trim input.pdf`.
+It writes the total page count and each page's rendered pixel dimensions as JSON without rendering images.
+
 To see where two renderings differ, compare their images:
 
 ```sh

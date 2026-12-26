@@ -119,6 +119,9 @@ shem render --dpi 150 input.pdf out
 現在のソースでは、PDF の相互参照の表が欠けているか誤った位置を指している場合、shem はファイルを走査して表を作りなおす。そのとき標準エラーに `warning: rebuilt the cross-reference table` を書く。作りなおした PDF は、壊れていない PDF と同じ画像に描かれる。
 すべてのコマンドとオプション、終了コードは `shem --help`、引数なしの `shem`、または `shem help [<SUBCOMMAND>...]` で読める。AI 向けの構造化 JSON ヘルプは `shem help [<SUBCOMMAND>...] --ai` で出力できる。
 
+PDF ビューアーでページの枠を先に置くには、`shem page-info --dpi 150 --box trim input.pdf` を使う。
+画像を描かずに、総ページ数と、各ページを描くときのピクセル寸法を JSON で出力する。
+
 二つの描画の違う場所を見るには、画像を比べる。
 
 ```sh

@@ -13,6 +13,7 @@ use crate::render::{PageError, Session};
 
 mod cover_preview;
 mod help;
+mod page_info;
 mod rip;
 mod separate;
 mod stage;
@@ -24,6 +25,7 @@ const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages 
        shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
        shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
        shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--output-icc <FILE>] [--depth 8|16] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
+       shem page-info [--dpi <N>] [--box media|crop|bleed|trim|art] [--password <password>] <input.pdf>
        shem help [<SUBCOMMAND>...] [--human | --ai]";
 
 const HELP: &str =
@@ -37,6 +39,7 @@ commands:
   rip            Prepare plates and job output for RIP
   rip-check      Verify RIP plan against plates and job
   separate       Write each plate of the pages as a grayscale PNG
+  page-info      Print the pixel dimensions of every page as JSON
   help           Show human-readable or AI-structured help
 
 usage:
@@ -54,6 +57,8 @@ usage:
   shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art]
                 [--output-icc <FILE>] [--depth 8|16] [--password <password>]
                 [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
+  shem page-info [--dpi <N>] [--box media|crop|bleed|trim|art]
+                 [--password <password>] <input.pdf>
   shem help [<SUBCOMMAND>...] [--human | --ai]
   shem --version
   shem --help
@@ -681,6 +686,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 code
             }
         },
+        Some("page-info") => page_info::run(&args[1..], out, err),
         Some("text") => crate::text::run(&args[1..], out, err),
         Some("cover-preview") => cover_preview::run(&args[1..], out, err),
         Some("rip") => rip::run(&args[1..], out, err),

@@ -11,13 +11,23 @@ pub(crate) struct PageLayout {
 }
 
 impl PageLayout {
-    pub(crate) fn new(page: &Page, dpi: u32) -> Result<Self> {
-        let (width, height) = super::page_size_with_unit(&page.rendering_box, dpi, page.user_unit)?;
-        let (width, height) = if matches!(page.rotate, 90 | 270) {
+    pub(crate) fn dimensions(
+        rendering_box: &[Fixed; 4],
+        rotate: u16,
+        user_unit: Fixed,
+        dpi: u32,
+    ) -> Result<(usize, usize)> {
+        let (width, height) = super::page_size_with_unit(rendering_box, dpi, user_unit)?;
+        Ok(if matches!(rotate, 90 | 270) {
             (height, width)
         } else {
             (width, height)
-        };
+        })
+    }
+
+    pub(crate) fn new(page: &Page, dpi: u32) -> Result<Self> {
+        let (width, height) =
+            Self::dimensions(&page.rendering_box, page.rotate, page.user_unit, dpi)?;
         let ctm = super::page_matrix(page.rendering_box, dpi, page.user_unit, page.rotate)?;
         Ok(Self { width, height, ctm })
     }
