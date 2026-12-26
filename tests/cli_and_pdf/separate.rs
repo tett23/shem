@@ -487,6 +487,7 @@ fn adr0137_a2_help_lists_separate() {
         names(&root, "subcommands", "name"),
         [
             "render",
+            "page-info",
             "diff",
             "text",
             "cover-preview",

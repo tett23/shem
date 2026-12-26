@@ -23,6 +23,7 @@ v0.1 の範囲（[ADR 0001](adr/0001-scope-golem-contract-and-determinism.md)〜
 ```
 shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <パスワード>] [--profile [text|json]] [--profile-detail] <入力の PDF> <出力のディレクトリ>
 shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--output-icc <FILE>] [--depth 8|16] [--password <パスワード>] [--profile [text|json]] [--profile-detail] <入力の PDF> <出力のディレクトリ>
+shem page-info [--dpi <N>] [--box media|crop|bleed|trim|art] [--password <パスワード>] <入力の PDF>
 shem help [<SUBCOMMAND>...] [--human | --ai]
 shem --version
 shem --help
@@ -50,6 +51,14 @@ shem --help
 - 標準出力には何も書かない。エラーは標準エラーに `shem: <入力のパス>: <場所>: <内容>` の一行で書く。
 - 警告は標準エラーに `shem: <入力のパス>: warning: <内容>` の一行で書く。同じ内容の警告は、一つの文書で一度だけ書く。文書を読む時点の警告（[相互参照の表の再構築](#相互参照の表の再構築)）は読んだ直後に書き、読めない ICC のプロファイルの警告（[ICC のプロファイル](#icc-のプロファイル)）と、ページの警告（[静的コンテンツの代替表示](#静的コンテンツの代替表示)と[埋め込まないフォントの代替](#埋め込まないフォントの代替)）は、すべてのページの検査と描画を終えた後に書く。プロファイルの警告はオブジェクトの番号の順に先に書き、ページの警告はその後に、ページの番号の順に、同じページの中では起きた順に書く。警告の行と順は `--jobs` によらない（[ADR 0062](adr/0062-reconstruct-broken-cross-reference-tables.md)）。
 - 終了コードは、成功が 0、入力が範囲の外か壊れているか出力に失敗したときが 1、使い方の誤りが 64 とする。
+
+### PDF のページ寸法
+
+`shem page-info` は、PDF の総ページ数と、指定の箱と dpi で描く場合の各ページのピクセル寸法を標準出力に返す。ページツリーから箱、回転、`UserUnit` を解決し、`render` と同じ寸法計算を使う。内容ストリームのデコードと描画前検査は行わず、画像は生成しない。[ADR 0144](adr/0144-report-page-pixel-dimensions-without-rendering.md)
+
+出力は末尾に改行がある UTF-8 の JSON オブジェクトである。`schemaVersion` は 1、`pdfSha256` は元の PDF バイト列の小文字 64 桁の SHA-256 とする。`dpi` と `box` は実際に使った値、`pageCount` はページ数である。`pages` は全ページを順に含み、各要素の `page` は 1 始まり、`width` と `height` は PNG の IHDR と一致する正の整数である。
+
+`--dpi`、`--box`、`--password` は `render` と同じ値と既定値を使う。ファイルやページの幾何を読めなければ終了コード 1 とし、JSON を出力しない。幾何のエラーにはページ番号を含める。使い方の誤りには終了コード 64 を返す。入力を開いたときの警告は標準エラーへ書く。
 
 ### 静的コンテンツの代替表示
 

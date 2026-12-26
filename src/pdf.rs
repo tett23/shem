@@ -156,6 +156,13 @@ pub struct Page {
     pub contents: Vec<u8>,
 }
 
+/// The attributes needed to size a page without reading its content.
+pub(crate) struct PageGeometryAttributes {
+    pub(crate) rendering_box: [Fixed; 4],
+    pub(crate) rotate: u16,
+    pub(crate) user_unit: Fixed,
+}
+
 /// An annotation that a page draws over its content.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Annotation {
@@ -706,6 +713,23 @@ impl Document {
         self.pages_with_box_mapped(jobs, page_box, |page, _| page)
     }
 
+    /// The geometry of every page, without resolving resources or decoding contents.
+    pub(crate) fn page_geometries_with_box(
+        &self,
+        page_box: PageBox,
+    ) -> Result<Vec<PageGeometryAttributes>> {
+        let leaves = self.page_leaves()?;
+        leaves
+            .iter()
+            .enumerate()
+            .map(|(index, (_, dict, inherited))| {
+                self.page_geometry(dict, inherited, page_box)
+                    .map(|(geometry, _, _)| geometry)
+                    .map_err(|error| error.at_page(index + 1))
+            })
+            .collect()
+    }
+
     pub(crate) fn pages_with_box_sources(
         &self,
         jobs: std::num::NonZeroUsize,
@@ -720,18 +744,7 @@ impl Document {
         page_box: PageBox,
         value: impl Fn(Page, PageBox) -> T + Sync,
     ) -> Result<Vec<T>> {
-        let catalog = self.catalog()?;
-        let root = catalog
-            .get(b"Pages".as_slice())
-            .ok_or_else(|| Error::new("the catalog has no Pages"))?;
-        let mut leaves = Vec::new();
-        self.walk(
-            root,
-            1,
-            Inherited::default(),
-            &mut BTreeSet::new(),
-            &mut leaves,
-        )?;
+        let leaves = self.page_leaves()?;
         let pages: Vec<_> = leaves.iter().map(|_| std::sync::Mutex::new(None)).collect();
         crate::parallel::run(leaves.len(), jobs, |index| {
             let (object, dict, inherited) = &leaves[index];
@@ -746,6 +759,22 @@ impl Document {
             .into_iter()
             .filter_map(|p| p.into_inner().unwrap_or_else(|p| p.into_inner()))
             .collect())
+    }
+
+    fn page_leaves(&self) -> Result<Vec<(u32, Dict, Inherited)>> {
+        let catalog = self.catalog()?;
+        let root = catalog
+            .get(b"Pages".as_slice())
+            .ok_or_else(|| Error::new("the catalog has no Pages"))?;
+        let mut leaves = Vec::new();
+        self.walk(
+            root,
+            1,
+            Inherited::default(),
+            &mut BTreeSet::new(),
+            &mut leaves,
+        )?;
+        Ok(leaves)
     }
 
     /// Collects the pages under `node`, a node at level `depth` of the tree.
@@ -800,26 +829,12 @@ impl Document {
         inherited: &Inherited,
         page_box: PageBox,
     ) -> Result<(Page, PageBox)> {
-        let rotate = match self.inherited_value(&inherited.rotate)? {
-            None => 0,
-            Some(Object::Int(angle)) if angle % 90 == 0 => angle.rem_euclid(360) as u16,
-            Some(_) => return Err(Error::new("Rotate is not an integer multiple of 90")),
-        };
-        let user_unit = match self.get(dict, "UserUnit")? {
-            None => Fixed::ONE,
-            Some(unit) => unit
-                .as_number()
-                .ok_or_else(|| Error::new("UserUnit is not a number"))??,
-        };
-        if user_unit <= Fixed::ZERO {
-            return Err(Error::new("UserUnit is not positive"));
-        }
-        let media_box = self
-            .inherited_value(&inherited.media_box)?
-            .ok_or_else(|| Error::new("page without a MediaBox"))
-            .and_then(|o| self.rectangle(&o))?;
-        let (rendering_box, box_source) =
-            self.rendering_box(dict, inherited, page_box, media_box)?;
+        let (geometry, media_box, box_source) = self.page_geometry(dict, inherited, page_box)?;
+        let PageGeometryAttributes {
+            rendering_box,
+            rotate,
+            user_unit,
+        } = geometry;
         let resources = match inherited
             .resources
             .as_ref()
@@ -848,6 +863,43 @@ impl Document {
                 annotations: self.annotations(dict),
                 contents,
             },
+            box_source,
+        ))
+    }
+
+    fn page_geometry(
+        &self,
+        dict: &Dict,
+        inherited: &Inherited,
+        page_box: PageBox,
+    ) -> Result<(PageGeometryAttributes, [Fixed; 4], PageBox)> {
+        let rotate = match self.inherited_value(&inherited.rotate)? {
+            None => 0,
+            Some(Object::Int(angle)) if angle % 90 == 0 => angle.rem_euclid(360) as u16,
+            Some(_) => return Err(Error::new("Rotate is not an integer multiple of 90")),
+        };
+        let user_unit = match self.get(dict, "UserUnit")? {
+            None => Fixed::ONE,
+            Some(unit) => unit
+                .as_number()
+                .ok_or_else(|| Error::new("UserUnit is not a number"))??,
+        };
+        if user_unit <= Fixed::ZERO {
+            return Err(Error::new("UserUnit is not positive"));
+        }
+        let media_box = self
+            .inherited_value(&inherited.media_box)?
+            .ok_or_else(|| Error::new("page without a MediaBox"))
+            .and_then(|o| self.rectangle(&o))?;
+        let (rendering_box, box_source) =
+            self.rendering_box(dict, inherited, page_box, media_box)?;
+        Ok((
+            PageGeometryAttributes {
+                rendering_box,
+                rotate,
+                user_unit,
+            },
+            media_box,
             box_source,
         ))
     }

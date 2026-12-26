@@ -53,6 +53,10 @@ const SUBCOMMANDS: &[HelpAiSubcommand] = &[
         about: Some("Render each page of a PDF to PNG or PPM images"),
     },
     HelpAiSubcommand {
+        name: "page-info",
+        about: Some("Print the pixel dimensions of every PDF page as JSON"),
+    },
+    HelpAiSubcommand {
         name: "diff",
         about: Some("Compare images written by shem and write a diff image"),
     },
@@ -209,6 +213,7 @@ pub(super) fn run(
     let doc = match subcommand {
         None => root_document(),
         Some("render") => render_document(),
+        Some("page-info") => page_info_document(),
         Some("diff") => diff_document(),
         Some("text") => text_document(),
         Some("cover-preview") => cover_preview_document(),
@@ -450,6 +455,60 @@ fn render_document() -> HelpAiDocument {
         ],
         subcommands: vec![],
         examples: vec!["shem render --dpi 150 input.pdf out/"],
+    }
+}
+
+fn page_info_document() -> HelpAiDocument {
+    HelpAiDocument {
+        schema_version: "1",
+        command: "page-info",
+        path: vec!["shem", "page-info"],
+        about: Some(
+            "Print schema-versioned JSON containing the PDF SHA-256, page count, and the pixel width and height of every page. No page image is rendered or written. Page numbers start at 1.",
+        ),
+        usage: "shem page-info [--dpi <N>] [--box media|crop|bleed|trim|art] [--password <password>] <input.pdf>",
+        args: vec![HelpAiArg {
+            name: "input.pdf",
+            value_name: Some("INPUT.pdf"),
+            required: true,
+            multiple: false,
+            help: Some("Input PDF file"),
+            possible_values: &[],
+        }],
+        options: vec![
+            HelpAiOption {
+                long: Some("dpi"),
+                short: None,
+                value_name: Some("N"),
+                required: false,
+                takes_value: true,
+                help: Some("Resolution from 1 to 1200 (default 150)"),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("box"),
+                short: None,
+                value_name: Some("BOX"),
+                required: false,
+                takes_value: true,
+                help: Some("PDF page box (default media)"),
+                possible_values: &["media", "crop", "bleed", "trim", "art"],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("password"),
+                short: None,
+                value_name: Some("PASSWORD"),
+                required: false,
+                takes_value: true,
+                help: Some("PDF user or owner password"),
+                possible_values: &[],
+                env: Some("SHEM_PASSWORD"),
+            },
+        ],
+        subcommands: vec![],
+        examples: vec!["shem page-info --dpi 150 --box trim input.pdf"],
     }
 }
 

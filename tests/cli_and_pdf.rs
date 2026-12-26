@@ -10,6 +10,8 @@ mod diff_cli;
 mod encryption;
 #[path = "cli_and_pdf/fuzz_regressions.rs"]
 mod fuzz_regressions;
+#[path = "cli_and_pdf/page_info.rs"]
+mod page_info;
 #[path = "cli_and_pdf/pdf_filter_chains.rs"]
 mod pdf_filter_chains;
 #[path = "cli_and_pdf/profile.rs"]
