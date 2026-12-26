@@ -13,9 +13,11 @@ use crate::function::{self, Function, interpolate};
 use crate::pdf::{Dict, Document, Object};
 use std::sync::Arc;
 
+mod bounds;
 mod cie;
 mod icc;
 
+pub use bounds::RgbBounds;
 pub use cie::{Cie, DisplaySpace, srgb_encode};
 pub(crate) use cie::{DisplayTransform, display_p3_profile_data, srgb_decode};
 pub(crate) use icc::D50;
@@ -711,4 +713,4 @@ mod tests;
 mod adr0065_tests;
 
 #[cfg(test)]
-mod adr0066_tests;
+pub(crate) mod adr0066_tests;

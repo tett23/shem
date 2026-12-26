@@ -14,7 +14,7 @@ fn n(s: &str) -> Fixed {
 // --- Profiles
 
 /// A tag of type `kind` with its body after the reserved bytes.
-fn tag(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn tag(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut out = kind.to_vec();
     out.extend([0; 4]);
     out.extend(body);
@@ -26,26 +26,26 @@ fn s15(v: i32) -> [u8; 4] {
 }
 
 /// An `XYZType` of values in units of 2^−16.
-fn xyz(v: [i32; 3]) -> Vec<u8> {
+pub(crate) fn xyz(v: [i32; 3]) -> Vec<u8> {
     tag(b"XYZ ", &v.iter().flat_map(|&x| s15(x)).collect::<Vec<_>>())
 }
 
 /// A `curveType` of a table.
-fn curv(entries: &[u16]) -> Vec<u8> {
+pub(crate) fn curv(entries: &[u16]) -> Vec<u8> {
     let mut body = (entries.len() as u32).to_be_bytes().to_vec();
     body.extend(entries.iter().flat_map(|e| e.to_be_bytes()));
     tag(b"curv", &body)
 }
 
 /// A `curveType` of a power `gamma / 256`.
-fn curv_gamma(gamma: u16) -> Vec<u8> {
+pub(crate) fn curv_gamma(gamma: u16) -> Vec<u8> {
     let mut body = 1u32.to_be_bytes().to_vec();
     body.extend(gamma.to_be_bytes());
     tag(b"curv", &body)
 }
 
 /// A `parametricCurveType` of a kind and its parameters in units of 2^−16.
-fn para(kind: u16, params: &[i32]) -> Vec<u8> {
+pub(crate) fn para(kind: u16, params: &[i32]) -> Vec<u8> {
     let mut body = kind.to_be_bytes().to_vec();
     body.extend([0; 2]);
     body.extend(params.iter().flat_map(|&p| s15(p)));
@@ -60,7 +60,7 @@ fn padded(mut v: Vec<u8>) -> Vec<u8> {
 
 /// A `lut16Type` of `inputs` channels to three, with identity tables of two
 /// entries and a CLUT of `grid` points on each side.
-fn lut16(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
+pub(crate) fn lut16(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
     assert_eq!(clut.len(), usize::from(grid).pow(u32::from(inputs)) * 3);
     let mut body = vec![inputs, 3, grid, 0];
     // The identity matrix.
@@ -78,7 +78,7 @@ fn lut16(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
 
 /// A `lutAtoBType` of `inputs` channels to three: identity A and B curves
 /// around a CLUT of `grid` points on each side, of 16-bit values.
-fn lut_atob(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
+pub(crate) fn lut_atob(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
     assert_eq!(clut.len(), usize::from(grid).pow(u32::from(inputs)) * 3);
     let identity = curv(&[]);
     let curves =
@@ -106,7 +106,7 @@ fn lut_atob(inputs: u8, grid: u8, clut: &[u16]) -> Vec<u8> {
 
 /// A profile of a class, a color space, a PCS and a major version, with
 /// its tags.
-fn profile(
+pub(crate) fn profile(
     class: &[u8; 4],
     space: &[u8; 4],
     pcs: &[u8; 4],
@@ -142,7 +142,7 @@ fn profile(
 }
 
 /// The D50 white in units of 2^−16.
-const D50: [i32; 3] = [0xf6d6, 0x10000, 0xd32d];
+pub(crate) const D50: [i32; 3] = [0xf6d6, 0x10000, 0xd32d];
 
 /// The colorants of sRGB adapted to D50, in units of 2^−16.
 const SRGB_COLORANTS: [[i32; 3]; 3] = [
@@ -165,7 +165,7 @@ fn srgb_decode(v: Fixed) -> Fixed {
 }
 
 /// An RGB profile of the sRGB colorants and a curve for every channel.
-fn rgb_profile(version: u8, curve: Vec<u8>) -> Vec<u8> {
+pub(crate) fn rgb_profile(version: u8, curve: Vec<u8>) -> Vec<u8> {
     profile(
         b"mntr",
         b"RGB ",
@@ -184,7 +184,7 @@ fn rgb_profile(version: u8, curve: Vec<u8>) -> Vec<u8> {
 }
 
 /// The sRGB profile of version 2: a table of 1024 entries.
-fn srgb_v2() -> Vec<u8> {
+pub(crate) fn srgb_v2() -> Vec<u8> {
     let table: Vec<u16> = (0..1024)
         .map(|i| {
             let v = Fixed::from_int(i).unwrap().checked_div(n("1023")).unwrap();
@@ -196,12 +196,12 @@ fn srgb_v2() -> Vec<u8> {
 }
 
 /// The sRGB profile of version 4: a parametric curve of type 3.
-fn srgb_v4() -> Vec<u8> {
+pub(crate) fn srgb_v4() -> Vec<u8> {
     rgb_profile(4, para(3, &[0x26666, 0xf2a7, 0x0d59, 0x13d0, 0x0a5b]))
 }
 
 /// A gray profile of a curve.
-fn gray_profile(curve: Vec<u8>) -> Vec<u8> {
+pub(crate) fn gray_profile(curve: Vec<u8>) -> Vec<u8> {
     profile(
         b"mntr",
         b"GRAY",
@@ -305,7 +305,7 @@ fn fill(profile: &[u8], dict: &str, components: &str) -> [u8; 3] {
 }
 
 /// The space `[/ICCBased 5 0 R]` of a document of the profile.
-fn space_of(profile: &[u8], dict: &str) -> (crate::pdf::Document, ColorSpace) {
+pub(crate) fn space_of(profile: &[u8], dict: &str) -> (crate::pdf::Document, ColorSpace) {
     let doc = crate::pdf::Document::parse(&icc_pdf(profile, dict, "", "", &[])).unwrap();
     let space = ColorSpace::load(
         &doc,

@@ -6,6 +6,7 @@
 
 use crate::error::{Error, Result};
 
+pub mod bounds;
 pub mod math;
 
 /// A Q32.32 fixed-point number.

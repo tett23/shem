@@ -14,7 +14,7 @@ fn document(bodies: &[Vec<u8>]) -> Document {
     Document::parse(&build_pdf_bytes(&objects, "")).unwrap()
 }
 
-fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+pub(super) fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
     let mut body = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
     body.extend(data);
     body.extend(b"\nendstream");
@@ -22,7 +22,7 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// The function of object 2.
-fn load(bodies: &[Vec<u8>]) -> Result<Arc<Function>> {
+pub(super) fn load(bodies: &[Vec<u8>]) -> Result<Arc<Function>> {
     let doc = document(bodies);
     Function::load(
         &doc,
@@ -35,7 +35,7 @@ fn load(bodies: &[Vec<u8>]) -> Result<Arc<Function>> {
 
 /// A type 4 function of `inputs` inputs in [-1000 1000] and `outputs`
 /// outputs in [-1000 1000].
-fn calculator(inputs: usize, outputs: usize, program: &str) -> Result<Arc<Function>> {
+pub(super) fn calculator(inputs: usize, outputs: usize, program: &str) -> Result<Arc<Function>> {
     let domain = "-1000 1000 ".repeat(inputs);
     let range = "-1000 1000 ".repeat(outputs);
     load(&[stream(
