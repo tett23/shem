@@ -1,6 +1,6 @@
 # ADR 0143: グラデーションの色と位置の計算を、出力を変えずに速くする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
