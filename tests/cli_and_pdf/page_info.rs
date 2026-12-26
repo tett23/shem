@@ -1,11 +1,8 @@
 //! Geometry-only page information (docs/adr/0144).
 
-#[path = "../common/pdfcrypt.rs"]
-mod pdfcrypt;
-
 use crate::cli::{pdf_of_objects, scratch, shem};
 use crate::json::{self, Value};
-use pdfcrypt::{Encryption, sample_objects, write};
+use crate::pdfcrypt::{Encryption, sample_objects, write};
 use std::process::Command;
 
 fn info(out: &str) -> Value {

@@ -21,6 +21,8 @@ mod separate;
 
 #[path = "common/icc_profile.rs"]
 mod icc_profile;
+#[path = "common/pdfcrypt.rs"]
+mod pdfcrypt;
 #[allow(dead_code)]
 #[path = "../src/json.rs"]
 mod json;
