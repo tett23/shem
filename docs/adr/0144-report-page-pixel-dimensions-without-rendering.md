@@ -1,6 +1,6 @@
 # ADR 0144: 描画せずに PDF 全ページのピクセル寸法を返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
