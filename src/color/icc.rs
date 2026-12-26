@@ -13,7 +13,7 @@ use super::Rendering;
 use super::cie::{Matrix3, apply, lab_xyz, ratio, to_srgb};
 use crate::content::RenderingIntent;
 use crate::error::Result;
-use crate::fixed::{Fixed, div_round, math, round_shift};
+use crate::fixed::{Fixed, div_round, div_round_i64, math, round_shift};
 use std::sync::OnceLock;
 
 /// The largest profile, in bytes (docs/adr/0066).
@@ -94,7 +94,7 @@ fn byte_unit(k: usize) -> Fixed {
 
 /// A 16-bit value of `[0, 65535]` as `[0, 1]`.
 fn unit16(v: u16) -> i128 {
-    div_round(i128::from(v) << 32, 65535)
+    i128::from(div_round_i64(i64::from(v) << 32, 65535))
 }
 
 fn clamp_unit(x: Fixed) -> Fixed {
@@ -141,9 +141,10 @@ impl Shape {
                 let last = t.len() - 1;
                 let pos = i128::from(x.raw()) * last as i128;
                 let i = ((pos >> 32) as usize).min(last - 1);
-                let f = pos - ((i as i128) << 32);
-                let v = i128::from(t[i]) * ((1i128 << 32) - f) + i128::from(t[i + 1]) * f;
-                Fixed::from_wide(div_round(v, 65535))?
+                let f = (pos - ((i as i128) << 32)) as i64;
+                // Within 2^48, for a fraction up to 1.
+                let v = i64::from(t[i]) * ((1i64 << 32) - f) + i64::from(t[i + 1]) * f;
+                Fixed::from_raw(div_round_i64(v, 65535))
             }
             Shape::Parametric(kind, [g, a, b, c, d, e, f]) => {
                 let t = a.checked_mul(x)?.checked_add(*b)?;
@@ -953,6 +954,13 @@ mod tests {
     }
 
     #[test]
+    fn a_16_bit_value_is_its_nearest_fraction() {
+        for v in 0..=u16::MAX {
+            assert_eq!(unit16(v), div_round(i128::from(v) << 32, 65535));
+        }
+    }
+
+    #[test]
     fn a_curve_at_8_bit_samples_is_the_curve() {
         let curve = Curve::new(Shape::Power(ratio(22, 10))).unwrap();
         for k in 0..256 {
@@ -975,4 +983,5 @@ mod tests {
     }
 }
 
+mod bounds;
 pub(super) mod proof;

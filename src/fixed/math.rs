@@ -35,6 +35,13 @@ fn mul(a: i128, b: i128) -> i128 {
     (a * b) >> BITS
 }
 
+/// `t / n` of a term of a series, which is within 2^62, and its small
+/// divisor: the same quotient as in `i128`, whose division is much slower.
+fn quotient(t: i128, n: i128) -> i128 {
+    debug_assert!(t.abs() <= ONE && i64::try_from(n).is_ok());
+    i128::from(t as i64 / n as i64)
+}
+
 /// The natural logarithm of a positive Q32.32 value, in Q2.62
 /// (with an integer part up to 22 in magnitude).
 fn ln_inner(raw: i64) -> i128 {
@@ -48,7 +55,7 @@ fn ln_inner(raw: i64) -> i128 {
     let s2 = mul(s, s);
     let series = std::iter::successors(Some(s), |&t| (t != 0).then(|| mul(t, s2)))
         .zip((1i128..).step_by(2))
-        .map(|(t, n)| t / n)
+        .map(|(t, n)| quotient(t, n))
         .sum::<i128>();
     k * LN2 + 2 * series
 }
@@ -66,7 +73,7 @@ fn exp_inner(t: i128) -> Result<Fixed> {
         return Ok(Fixed::ZERO);
     }
     let series = std::iter::successors(Some((ONE, 1i128)), |&(term, n)| {
-        let next = mul(term, r) / n;
+        let next = quotient(mul(term, r), n);
         (next != 0).then_some((next, n + 1))
     })
     .map(|(term, _)| term)

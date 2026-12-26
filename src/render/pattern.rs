@@ -482,6 +482,7 @@ impl Renderer<'_> {
                 (self.width, self.height),
                 bounds,
                 rendering,
+                &|x, y| mask.as_ref().is_some_and(|mask| mask.get(x, y) > 0),
                 &mut |x, y, rgb| {
                     let Some(mask) = &mask else { return };
                     let a = mask.get(x, y);
