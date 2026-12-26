@@ -181,7 +181,7 @@ fn adr0143_i6_a_pixel_out_of_the_clip_still_shows_its_error() {
     let (triangle, corner) = ("0 0 m 10 0 l 10 10 l h", "5 0 5 5 re");
     let error = render_pdf(&page(triangle), 72).err().unwrap();
     let reference = render_pdf(&page("0 0 10 10 re"), 72).err().unwrap();
-    assert_eq!(error.to_string(), reference.to_string());
+    assert_eq!(error.message(), reference.message());
     assert!(render_pdf(&page(corner), 72).is_ok());
 }
 
