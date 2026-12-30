@@ -643,7 +643,7 @@ fn cover_preview_document() -> HelpAiDocument {
         command: "cover-preview",
         path: vec!["shem", "cover-preview"],
         about: Some("Render a cover finishing preview image"),
-        usage: "shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png",
+        usage: "shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--die on|off] [--die-background RRGGBB] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png",
         args: vec![
             HelpAiArg {
                 name: "input.pdf",
@@ -714,6 +714,28 @@ fn cover_preview_document() -> HelpAiDocument {
                 env: None,
             },
             HelpAiOption {
+                long: Some("die"),
+                short: None,
+                value_name: Some("STATE"),
+                required: false,
+                takes_value: true,
+                help: Some(
+                    "Paint the outside of the die outline and the windows with the background color, only with --box trim (default on)",
+                ),
+                possible_values: &["on", "off"],
+                env: None,
+            },
+            HelpAiOption {
+                long: Some("die-background"),
+                short: None,
+                value_name: Some("RRGGBB"),
+                required: false,
+                takes_value: true,
+                help: Some("Color of what the die removes, in hexadecimal (default FFFFFF)"),
+                possible_values: &[],
+                env: None,
+            },
+            HelpAiOption {
                 long: Some("profile"),
                 short: None,
                 value_name: Some("FORMAT"),
@@ -751,6 +773,7 @@ fn cover_preview_document() -> HelpAiDocument {
         subcommands: vec![],
         examples: vec![
             "shem cover-preview --finishing finishing.json --guides cover.pdf preview.png",
+            "shem cover-preview --finishing finishing.json --pp --die-background D0D0D0 cover.pdf cover.png",
         ],
     }
 }

@@ -21,7 +21,7 @@ mod stage;
 const USAGE: &str = "usage: shem render [--dpi <N>] [--format png|ppm] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--on-unsupported mark] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
        shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
        shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
-       shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
+       shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--die on|off] [--die-background RRGGBB] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
        shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]
        shem rip-check INPUT.pdf --plates FILE --job FILE --plan FILE --output DIR
        shem separate [--dpi <N>] [--pages <range>] [--jobs <N>] [--box media|crop|bleed|trim|art] [--output-icc <FILE>] [--depth 8|16] [--password <password>] [--profile [text|json]] [--profile-detail] <input.pdf> <output directory>
@@ -50,6 +50,7 @@ usage:
   shem diff [--format png|ppm] [--jobs <N>] <before> <after> <output>
   shem text INPUT.pdf [--pages FIRST-LAST] [--format text|json] [--literal TEXT]
   shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp]
+                     [--die on|off] [--die-background RRGGBB]
                      [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png
   shem rip INPUT.pdf --plates FILE --job FILE --output DIR
            [--profile [text|json]] [--profile-detail]

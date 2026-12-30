@@ -176,6 +176,8 @@ shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.p
 
 The optional `--pp` flag simulates the declared gloss or matte lamination in the preview PNG. Use `--guides` to show the trim, spine, and flap boundaries separately. Press and plate outputs are produced through the existing RIP commands.
 
+If `finishing.json` gives a die (round corners, a cut outline or windows), the trimmed preview shows the cover after cutting. `--die-background D0D0D0` sets the color of the parts that are cut off, white by default, and `--die off` keeps the whole rectangle. With `--guides`, the outline and the windows are drawn, also on `--box bleed`.
+
 ### Inspect RIP inputs
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.

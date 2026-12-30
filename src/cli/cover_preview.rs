@@ -1,4 +1,4 @@
-//! The Golem cover finishing preview command (docs/adr/0112).
+//! The Golem cover finishing preview command (docs/adr/0112, 0146).
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -10,11 +10,13 @@ use crate::pdf::{Document, PageBox};
 use crate::png::encode_png;
 use crate::render::Session;
 
+mod die;
 mod finishing;
 mod overlay;
 
 const HELP: &str = "usage: shem cover-preview --finishing <finishing.json> [--box trim|bleed]
-                          [--dpi <N>] [--guides] [--pp] [--profile [text|json]]
+                          [--dpi <N>] [--guides] [--pp] [--die on|off]
+                          [--die-background <RRGGBB>] [--profile [text|json]]
                           [--profile-detail] <input.pdf> <output.png>
 
   --finishing PATH  PDF と照合する加工指示
@@ -22,6 +24,8 @@ const HELP: &str = "usage: shem cover-preview --finishing <finishing.json> [--bo
   --dpi N           描画解像度（既定 150）
   --guides          断裁とパネルの境界を表示
   --pp              finishing.json の外面の PP を概算表示
+  --die on|off      型の輪郭の外と窓を背景色で塗る（既定 on、--box trim のときだけ）
+  --die-background RRGGBB  型で抜いた所の色（既定 FFFFFF）
   --profile [text|json]  フェーズ別時間と確保統計を標準エラーに出力する（既定 SHEM_PROFILE、省略時は text）
   --profile-detail       --profile 有効時に Canvas::fill 等も細粒度計測する（既定 SHEM_PROFILE_DETAIL）
   -h, --help         このヘルプを表示する
@@ -35,6 +39,8 @@ struct Args<'a> {
     dpi: u32,
     guides: bool,
     pp: bool,
+    die: bool,
+    die_background: [u8; 3],
     profile: Option<crate::profile::ProfileFormat>,
     profile_detail: bool,
 }
@@ -45,6 +51,7 @@ fn parse(
     profile_detail_env: Option<String>,
 ) -> Result<Args<'_>, String> {
     let (mut finishing, mut box_value, mut dpi) = (None, None, None);
+    let (mut die, mut die_background) = (None, None);
     let (mut guides, mut pp) = (false, false);
     let mut profile = None;
     let mut profile_detail = false;
@@ -65,6 +72,8 @@ fn parse(
             "--finishing" => &mut finishing,
             "--box" => &mut box_value,
             "--dpi" => &mut dpi,
+            "--die" => &mut die,
+            "--die-background" => &mut die_background,
             "--guides" if !std::mem::replace(&mut guides, true) => continue,
             "--pp" if !std::mem::replace(&mut pp, true) => continue,
             "--profile-detail" if !std::mem::replace(&mut profile_detail, true) => continue,
@@ -100,6 +109,13 @@ fn parse(
         .ok()
         .filter(|value| (1..=1200).contains(value))
         .ok_or("--dpi must be an integer from 1 to 1200")?;
+    let die = match die.unwrap_or("on") {
+        "on" => true,
+        "off" => false,
+        _ => return Err("--die must be on or off".into()),
+    };
+    let die_background = rgb(die_background.unwrap_or("FFFFFF"))
+        .ok_or("--die-background must be six hexadecimal digits")?;
     let profile = crate::profile::resolve_profile_option(profile, profile_env.as_deref())?;
     let profile_detail = crate::profile::resolve_profile_detail_option(
         profile.is_some(),
@@ -114,9 +130,20 @@ fn parse(
         dpi,
         guides,
         pp,
+        die,
+        die_background,
         profile,
         profile_detail,
     })
+}
+
+/// The color of `RRGGBB`.
+fn rgb(text: &str) -> Option<[u8; 3]> {
+    let digits = text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let [_, r, g, b] = digits
+        .then(|| u32::from_str_radix(text, 16).ok())??
+        .to_be_bytes();
+    Some([r, g, b])
 }
 
 pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -203,8 +230,30 @@ fn preview(args: &Args<'_>) -> Result<bool, String> {
     let mut canvas = {
         let _cov = crate::profile::PhaseGuard::enter(crate::profile::Phase::CoverPreview);
         let (mut canvas, geometry) = session.render_geometry_v1(0).map_err(input_error)?;
-        overlay::apply(&mut canvas, &geometry, &manifest, args.guides, args.pp)
-            .map_err(input_error)?;
+        if args.pp {
+            overlay::pp(&mut canvas, &geometry, &manifest).map_err(input_error)?;
+        }
+        // The die cuts only the trimmed cover; with the bleed, the art goes
+        // on past the outline, and only the guides show the die.
+        let trimmed = args.page_box == PageBox::Trim;
+        let die = manifest
+            .die
+            .as_ref()
+            .filter(|_| args.die && (trimmed || args.guides));
+        let cut = die
+            .map(|die| die::Cut::new(die, manifest.trim_box, &geometry, &canvas))
+            .transpose()
+            .map_err(|error| format!("{}: {error}", args.finishing))?;
+        if let Some(cut) = cut.as_ref().filter(|_| trimmed) {
+            cut.remove(&mut canvas, args.die_background);
+        }
+        if args.guides {
+            let trim_line = !die.is_some_and(die::Die::has_outline);
+            overlay::guides(&mut canvas, &geometry, &manifest, trim_line).map_err(input_error)?;
+            if let Some(cut) = &cut {
+                cut.draw(&mut canvas, overlay::TRIM);
+            }
+        }
         canvas
     };
 
