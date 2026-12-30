@@ -2,6 +2,8 @@ use crate::fixed::Fixed;
 use crate::json::{self, Object, Value};
 use crate::pdf::{Document, Page};
 
+use super::die::Die;
+
 pub(super) type Rect = [Fixed; 4];
 
 #[derive(Clone, Copy)]
@@ -39,42 +41,39 @@ pub(super) struct Finishing {
     pub(super) panels: Vec<Panel>,
     pub(super) finish: Finish,
     pub(super) template: bool,
+    /// `None` in version 1, and for a cover of version 2 that is not cut to a die.
+    pub(super) die: Option<Die>,
 }
 
-type Parsed<T> = Result<T, String>;
+const VERSION_1_KEYS: [&str; 11] = [
+    "version",
+    "pdfSha256",
+    "page",
+    "kind",
+    "trimBox",
+    "bleedBox",
+    "panels",
+    "paper",
+    "spine",
+    "finish",
+    "template",
+];
+
+pub(super) type Parsed<T> = Result<T, String>;
 
 impl Finishing {
     pub(super) fn parse(bytes: &[u8]) -> Parsed<Self> {
         let value = json::parse(bytes).ok_or("$: invalid JSON")?;
         let root = object(&value, "$")?;
         let parse_field = |name| field(root, "$", name);
-        let version = parse_field("version")?.integer::<u64>();
-        if version != Some(1) {
-            return Err("version: expected integer 1".into());
-        }
-        check_keys(
-            root,
-            "$",
-            &[
-                "version",
-                "pdfSha256",
-                "page",
-                "kind",
-                "trimBox",
-                "bleedBox",
-                "panels",
-                "paper",
-                "spine",
-                "finish",
-                "template",
-            ],
-        )?;
-        let pdf_sha256 = parse_field("pdfSha256")?
-            .text()
-            .filter(|text| text.len() == 64)
-            .and_then(json::hex_bytes)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or("pdfSha256: expected 64 lowercase hexadecimal digits")?;
+        let version_2 = match parse_field("version")?.integer::<u64>() {
+            Some(1) => false,
+            Some(2) => true,
+            _ => return Err("version: expected integer 1 or 2".into()),
+        };
+        let added: &[&str] = if version_2 { &["binding", "die"] } else { &[] };
+        check_keys(root, "$", &[&VERSION_1_KEYS, added].concat())?;
+        let pdf_sha256 = sha256(parse_field("pdfSha256")?, "pdfSha256")?;
         if parse_field("page")?.integer::<u64>() != Some(1) {
             return Err("page: expected page 1 of a one-page PDF".into());
         }
@@ -89,11 +88,14 @@ impl Finishing {
             return Err("trimBox: must lie within bleedBox".into());
         }
         let panels = panels(parse_field("panels")?, trim_box, kind)?;
+        if version_2 {
+            check_binding(parse_field("binding")?, &panels)?;
+        }
         let papers = object(parse_field("paper")?, "paper")?;
         check_keys(papers, "paper", &["body", "output"])?;
         paper(field(papers, "paper", "body")?, "paper.body")?;
         paper(field(papers, "paper", "output")?, "paper.output")?;
-        spine(parse_field("spine")?)?;
+        spine(parse_field("spine")?, version_2)?;
         let finish = match parse_field("finish")?.text() {
             Some("none") => Finish::None,
             Some("pp-gloss") => Finish::Gloss,
@@ -103,6 +105,10 @@ impl Finishing {
         let template = parse_field("template")?
             .boolean()
             .ok_or("template: expected a boolean")?;
+        let die = match version_2.then(|| parse_field("die")).transpose()? {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(Die::parse(value, trim_box, kind == Kind::Jacket)?),
+        };
         Ok(Self {
             pdf_sha256,
             trim_box,
@@ -110,6 +116,7 @@ impl Finishing {
             panels,
             finish,
             template,
+            die,
         })
     }
 
@@ -225,6 +232,21 @@ fn panels(value: &Value, trim: Rect, kind: Kind) -> Parsed<Vec<Panel>> {
     Ok(panels)
 }
 
+/// Checks the binding against the panels, which are in the order of their
+/// left edges: the back is on the left of a left-bound cover.
+fn check_binding(value: &Value, panels: &[Panel]) -> Parsed<()> {
+    let left = match value.text() {
+        Some("left") => true,
+        Some("right") => false,
+        _ => return Err("binding: expected left or right".into()),
+    };
+    if left == matches!(panels[0].kind, PanelKind::Back | PanelKind::BackFlap) {
+        Ok(())
+    } else {
+        Err("binding: does not match the order of the panels".into())
+    }
+}
+
 fn paper(value: &Value, path: &str) -> Parsed<()> {
     let data = object(value, path)?;
     check_keys(data, path, &["name", "weight", "thicknessMm"])?;
@@ -262,7 +284,7 @@ fn paper(value: &Value, path: &str) -> Parsed<()> {
     Ok(())
 }
 
-fn spine(value: &Value) -> Parsed<()> {
+fn spine(value: &Value, version_2: bool) -> Parsed<()> {
     let data = object(value, "spine")?;
     positive(field(data, "spine", "widthMm")?, "spine.widthMm")?;
     match field(data, "spine", "mode")?.text() {
@@ -276,12 +298,37 @@ fn spine(value: &Value) -> Parsed<()> {
             positive_integer(field(data, "spine", "bodyPages")?, "spine.bodyPages")?;
             number(field(data, "spine", "adjustmentMm")?, "spine.adjustmentMm")?;
         }
+        Some("production") if version_2 => {
+            check_keys(
+                data,
+                "spine",
+                &[
+                    "mode",
+                    "widthMm",
+                    "productionPdfSha256",
+                    "blockThicknessMm",
+                    "adjustmentMm",
+                ],
+            )?;
+            sha256(
+                field(data, "spine", "productionPdfSha256")?,
+                "spine.productionPdfSha256",
+            )?;
+            positive(
+                field(data, "spine", "blockThicknessMm")?,
+                "spine.blockThicknessMm",
+            )?;
+            number(field(data, "spine", "adjustmentMm")?, "spine.adjustmentMm")?;
+        }
+        _ if version_2 => {
+            return Err("spine.mode: expected explicit, automatic or production".into());
+        }
         _ => return Err("spine.mode: expected explicit or automatic".into()),
     }
     Ok(())
 }
 
-fn object<'a>(value: &'a Value, path: &str) -> Parsed<&'a Object> {
+pub(super) fn object<'a>(value: &'a Value, path: &str) -> Parsed<&'a Object> {
     value
         .object()
         .ok_or_else(|| format!("{path}: expected an object"))
@@ -295,13 +342,13 @@ fn member(path: &str, key: &str) -> String {
     }
 }
 
-fn field<'a>(value: &'a Object, path: &str, key: &str) -> Parsed<&'a Value> {
+pub(super) fn field<'a>(value: &'a Object, path: &str, key: &str) -> Parsed<&'a Value> {
     value
         .get(key)
         .ok_or_else(|| format!("{}: missing member", member(path, key)))
 }
 
-fn check_keys(value: &Object, path: &str, keys: &[&str]) -> Parsed<()> {
+pub(super) fn check_keys(value: &Object, path: &str, keys: &[&str]) -> Parsed<()> {
     match value.keys().find(|key| !keys.contains(&key.as_str())) {
         Some(key) => Err(format!("{}: unknown member", member(path, key))),
         None => Ok(()),
@@ -316,15 +363,26 @@ fn positive_integer(value: &Value, path: &str) -> Parsed<()> {
     }
 }
 
-fn positive(value: &Value, path: &str) -> Parsed<()> {
-    if number(value, path)? > Fixed::ZERO {
-        Ok(())
+/// A digest of 64 lowercase hexadecimal digits.
+pub(super) fn sha256(value: &Value, path: &str) -> Parsed<[u8; 32]> {
+    value
+        .text()
+        .filter(|text| text.len() == 64)
+        .and_then(json::hex_bytes)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| format!("{path}: expected 64 lowercase hexadecimal digits"))
+}
+
+pub(super) fn positive(value: &Value, path: &str) -> Parsed<Fixed> {
+    let number = number(value, path)?;
+    if number > Fixed::ZERO {
+        Ok(number)
     } else {
         Err(format!("{path}: expected a positive number"))
     }
 }
 
-fn number(value: &Value, path: &str) -> Parsed<Fixed> {
+pub(super) fn number(value: &Value, path: &str) -> Parsed<Fixed> {
     let Value::Number(value) = value else {
         return Err(format!("{path}: expected a number"));
     };

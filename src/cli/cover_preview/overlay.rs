@@ -9,66 +9,77 @@ use crate::render::PageGeometry;
 use super::finishing::{Finish, Finishing};
 
 const FOLD: [u8; 3] = [0, 85, 200];
-const TRIM: [u8; 3] = [215, 0, 85];
+pub(super) const TRIM: [u8; 3] = [215, 0, 85];
 
-pub(super) fn apply(
-    canvas: &mut Canvas,
+/// The horizontal and the vertical range of the trim box in pixels.
+fn trim_pixels(
     geometry: &PageGeometry,
     finishing: &Finishing,
-    guides: bool,
-    pp: bool,
-) -> Result<()> {
-    if !guides && (!pp || matches!(finishing.finish, Finish::None)) {
-        return Ok(());
-    }
+) -> Result<((Fixed, Fixed), (Fixed, Fixed))> {
     let [left, bottom, right, top] = finishing.trim_box;
     let (x0, y0) = geometry.pdf_to_pixel(left, bottom)?;
     let (x1, y1) = geometry.pdf_to_pixel(right, top)?;
-    let (left_px, right_px) = (x0.min(x1), x0.max(x1));
-    let (top_px, bottom_px) = (y0.min(y1), y0.max(y1));
+    Ok(((x0.min(x1), x0.max(x1)), (y0.min(y1), y0.max(y1))))
+}
+
+/// Applies the look of the PP within the trim box.
+pub(super) fn pp(
+    canvas: &mut Canvas,
+    geometry: &PageGeometry,
+    finishing: &Finishing,
+) -> Result<()> {
+    if matches!(finishing.finish, Finish::None) {
+        return Ok(());
+    }
+    let ((left_px, right_px), (top_px, bottom_px)) = trim_pixels(geometry, finishing)?;
     let width = canvas.width;
-    let height = canvas.height;
-    if pp && !matches!(finishing.finish, Finish::None) {
-        let lut = pp_transfer(finishing.finish)?;
-        let columns = center_range(left_px, right_px, width)?;
-        for y in center_range(top_px, bottom_px, height)? {
-            for channel in
-                &mut canvas.pixels[(y * width + columns.start) * 3..(y * width + columns.end) * 3]
-            {
-                *channel = lut[usize::from(*channel)];
-            }
+    let lut = pp_transfer(finishing.finish)?;
+    let columns = center_range(left_px, right_px, width)?;
+    for y in center_range(top_px, bottom_px, canvas.height)? {
+        for channel in
+            &mut canvas.pixels[(y * width + columns.start) * 3..(y * width + columns.end) * 3]
+        {
+            *channel = lut[usize::from(*channel)];
         }
     }
+    Ok(())
+}
 
-    if guides {
-        // Coverage includes a fractional outer pixel, unlike the PP mask
-        // which samples just pixel centers. Place the trim stroke inward.
-        let columns = coverage(left_px, right_px, width);
-        let rows = coverage(top_px, bottom_px, height);
-        for panel in &finishing.panels[1..] {
-            let (x, y) = geometry.pdf_to_pixel(panel.bounds[0], bottom)?;
-            if matches!(geometry.rotate, 90 | 270) {
-                if let Ok(row) = usize::try_from(y.floor())
-                    && rows.contains(&row)
-                {
-                    horizontal(canvas, row, columns.clone(), FOLD);
-                }
-            } else if let Ok(column) = usize::try_from(x.floor())
-                && columns.contains(&column)
+/// Draws the folds between the panels, and the trim box if `trim`.
+pub(super) fn guides(
+    canvas: &mut Canvas,
+    geometry: &PageGeometry,
+    finishing: &Finishing,
+    trim: bool,
+) -> Result<()> {
+    let ((left_px, right_px), (top_px, bottom_px)) = trim_pixels(geometry, finishing)?;
+    // Coverage includes a fractional outer pixel, unlike the PP mask
+    // which samples just pixel centers. Place the trim stroke inward.
+    let columns = coverage(left_px, right_px, canvas.width);
+    let rows = coverage(top_px, bottom_px, canvas.height);
+    for panel in &finishing.panels[1..] {
+        let (x, y) = geometry.pdf_to_pixel(panel.bounds[0], finishing.trim_box[1])?;
+        if matches!(geometry.rotate, 90 | 270) {
+            if let Ok(row) = usize::try_from(y.floor())
+                && rows.contains(&row)
             {
-                vertical(canvas, column, rows.clone(), FOLD);
+                horizontal(canvas, row, columns.clone(), FOLD);
             }
+        } else if let Ok(column) = usize::try_from(x.floor())
+            && columns.contains(&column)
+        {
+            vertical(canvas, column, rows.clone(), FOLD);
         }
-        if !rows.is_empty() && !columns.is_empty() {
-            horizontal(canvas, rows.start, columns.clone(), TRIM);
-            if rows.len() > 1 {
-                horizontal(canvas, rows.end - 1, columns.clone(), TRIM);
-            }
-            let inner = (rows.start + 1)..rows.end.saturating_sub(1);
-            vertical(canvas, columns.start, inner.clone(), TRIM);
-            if columns.len() > 1 {
-                vertical(canvas, columns.end - 1, inner, TRIM);
-            }
+    }
+    if trim && !rows.is_empty() && !columns.is_empty() {
+        horizontal(canvas, rows.start, columns.clone(), TRIM);
+        if rows.len() > 1 {
+            horizontal(canvas, rows.end - 1, columns.clone(), TRIM);
+        }
+        let inner = (rows.start + 1)..rows.end.saturating_sub(1);
+        vertical(canvas, columns.start, inner.clone(), TRIM);
+        if columns.len() > 1 {
+            vertical(canvas, columns.end - 1, inner, TRIM);
         }
     }
     Ok(())

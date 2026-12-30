@@ -134,10 +134,10 @@ Unicode の文字列が分からないコードは数える。
 
 ## 表紙とブックカバーのプレビュー
 
-`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る。 [ADR 0112](adr/0112-preview-golem-cover-finishing.md)
+`shem cover-preview --finishing FILE [--box trim|bleed] [--dpi N] [--guides] [--pp] [--die on|off] [--die-background RRGGBB] [--profile [text|json]] [--profile-detail] INPUT.pdf OUTPUT.png` は、Golem の一ページ PDF と加工指示から表示用 PNG を作る（[ADR 0112](adr/0112-preview-golem-cover-finishing.md)、[ADR 0146](adr/0146-preview-die-cut-covers.md)）。
 `--box` の既定は `trim`、`--dpi` の既定は 150 とする。
 
-加工指示は明示して渡す。
+加工指示の JSON は明示して渡し、版 1 と版 2 を読む。
 版番号と PDF の SHA-256、ページ、PDF に明示された二つのページボックス、パネルの並びと包含、用紙・背の情報、加工種別を照合する。
 加工指示の異常は該当項目のパスを標準エラーに出し、終了値 1 を返す。
 使い方の誤りは終了値 64 を返す。
@@ -147,6 +147,56 @@ Unicode の文字列が分からないコードは数える。
 `--pp` は仕上がり矩形内の画素に、指定された外面の PP の見え方を概算する。
 両オプションを独立して切り替えられる。
 製版と確定校正には、それぞれ既存の出力経路を使う。
+
+### 加工指示の版 2
+
+版 2 は、版 1 のキーに `binding` と `die` を足したもので、どちらのキーも必須とする（[ADR 0146](adr/0146-preview-die-cut-covers.md)）。
+
+- `binding` は `left` か `right` で、パネルの並びと一致しなければエラーにする。
+- `spine.mode` に `production` を許す。このとき `widthMm` と `blockThicknessMm` は正の数、`adjustmentMm` は任意の符号の数、`productionPdfSha256` は 64 桁の小文字の十六進とする。背幅の足し算は確かめ直さず、本文の PDF とも照合しない。
+- `die` は、型で抜く形か `null` とする。`null` なら、版 1 と同じに描く。
+
+`die` は、次の六つのキーをすべて持つ。
+
+| キー | 値 |
+| --- | --- |
+| `outline` | 輪郭のパスか `null` |
+| `corners` | 角丸の `{radiusMm, at}` か `null`。`at` は、丸める角を `topLeft`、`topRight`、`bottomRight`、`bottomLeft` の順に重複なく並べる。角の名前は、回転を掛ける前の PDF の座標で読む |
+| `windows` | 窓のパスの配列 |
+| `plate` | `null` |
+| `pdf`、`pdfSha256` | 型の線の PDF の名前と SHA-256 か、ともに `null`。その PDF は開かない |
+
+パスは、PDF の既定のユーザー空間の座標で書いた一つの閉じた部分パスとする。
+`["M",x,y]` で始め、一つ以上の `["L",x,y]` か `["C",x1,y1,x2,y2,x,y]` を挟み、`["Z"]` で終える。
+
+次のどれかに当たれば、版 1 と同じ形のエラーにし、PNG を作らない。
+
+- `outline`、`corners`、`windows` のどれも無いか、`outline` と `corners` がともにある。
+- パスの線分か曲線の端点が、`trimBox` の外に 0.02 mm を超えて出る。制御点は外にあってもよい。
+- `radiusMm` が正の数でないか、一つの辺の両端で丸める角の半径の和が、その辺の長さを 0.0001 pt を超えて上回る。0.0001 pt は、`trimBox` の座標を pt の小数 4 桁に丸めたことによる辺の長さの誤差である。
+- `jacket` に `corners` がある。
+
+輪郭の自己交差、輪郭の外接矩形と `trimBox` の一致、窓と輪郭の位置は確かめない。
+
+### 型で抜いた表示
+
+`--box trim` では、描画、PP、型、ガイドの順に重ねる。
+型では、残る範囲の被覆を `k` として、画素の各成分を `composite(背景, 255 − k, 画素)` に置き換える。
+
+- `k` の初期値は、輪郭を非ゼロの規則で塗った被覆とする。輪郭は、`outline` があればそれ、`corners` があれば角を丸めた `trimBox` の矩形、どちらも無ければ `trimBox` の矩形とする。
+- 窓ごとに、`k` を `mul_alpha(k, 255 − 窓の被覆)` に置き換える。
+- 角の丸みは、係数 0.5522847498 の三次ベジエ曲線一つで描く。
+- 座標は 1/256 画素に丸め、面積が負のパスは点の順を逆にするので、パスの向きは結果に影響しない。
+
+`--die-background` は、抜いた所の色を六桁の十六進の RGB で指定し、既定は `FFFFFF` とする。
+`--box bleed` では、塗り足しが輪郭の外まで続くことを確かめられるように、絵柄を抜かない。
+
+`--guides` では、`outline` か `corners` があれば、`trimBox` の矩形の断裁線の代わりに輪郭を描き、窓があれば窓の縁も描く。
+線は幅 1 画素で、断裁線と同じく、残る側に描く。
+`--box bleed` でも同じ線を描く。
+
+`--die off` は、型の合成とガイドの両方を止める。
+版 1 の加工指示では、`--die` と `--die-background` は結果に影響しない。
 
 ## 差分の画像
 

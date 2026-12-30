@@ -3,6 +3,9 @@ use std::process::{Command, Output};
 
 use super::icc_profile;
 
+#[path = "cover_preview/die.rs"]
+mod die;
+
 fn scratch(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("shem-cover-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
@@ -43,11 +46,17 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn sample_pdf(trim: &str, bleed: &str) -> Vec<u8> {
-    let contents = "1 0 0 0 k 0 -2 18 16 re f";
+    page_pdf(
+        &format!("/MediaBox [0 -2 18 14] {trim} {bleed} /Rotate 90 /UserUnit 1.25"),
+        "1 0 0 0 k 0 -2 18 16 re f",
+    )
+}
+
+fn page_pdf(attributes: &str, contents: &str) -> Vec<u8> {
     let objects = [
         b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [5 0 R] >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 -2 18 14] {trim} {bleed} /Rotate 90 /UserUnit 1.25 /Contents 4 0 R >>").into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R {attributes} /Contents 4 0 R >>").into_bytes(),
         stream("", contents.as_bytes()),
         b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 6 0 R >>".to_vec(),
         stream("/N 4", &icc_profile::fixture_profile()),
@@ -123,7 +132,7 @@ fn adr0112_i1_source_and_panel_validation() {
     );
     invalid(
         &valid,
-        &manifest.replace("\"version\":1", "\"version\":2"),
+        &manifest.replace("\"version\":1", "\"version\":3"),
         "version",
     );
     invalid(
@@ -176,8 +185,8 @@ fn adr0112_i2_guides_follow_render_geometry() {
     assert_eq!(guided.pixel(10, 23), base.pixel(10, 23));
 }
 
-#[test]
-fn adr0112_i3_i4_pp_is_display_only() {
+/// The separations, the contract proof and the RIP TIFFs of a PDF file.
+fn products(pdf: &Path) -> impl PartialEq + std::fmt::Debug + use<> {
     use shem::color::{DisplaySpace, Simulation};
     use shem::pdf::{Document, PageBox};
     use shem::render::Session;
@@ -185,65 +194,68 @@ fn adr0112_i3_i4_pp_is_display_only() {
         Compression, Delivery, GrayDepth, Output as PlateOutput, PdfRipOptions, TiffJob,
     };
 
+    let bytes = std::fs::read(pdf).unwrap();
+    let document = Document::parse(&bytes).unwrap();
+    let session = Session::new(&document, 48).unwrap();
+    let mut profile = icc_profile::fixture_profile();
+    // The generic profile maps the PCS origin to no ink, which is white.
+    // Map it to pure K instead. The forward fixture maps this vertex to black.
+    let offset = u32::from_be_bytes(profile[148..152].try_into().unwrap()) as usize;
+    profile[offset + 70..offset + 72].copy_from_slice(&[255, 255]);
+    let (proof, _) = session.render_proof_page(0, Some(&profile)).unwrap();
+    let confirmed = proof
+        .image(&[true; 4], Simulation::default(), DisplaySpace::Srgb)
+        .unwrap()
+        .png()
+        .unwrap();
+    let names = [b"C", b"M", b"Y", b"K"];
+    let job = TiffJob {
+        dpi: 48,
+        plates: names
+            .iter()
+            .map(|name| (name.to_vec(), PlateOutput::Gray(GrayDepth::Eight)))
+            .collect(),
+        delivery: names
+            .iter()
+            .map(|name| {
+                (
+                    name.to_vec(),
+                    Delivery {
+                        embedded_screen_required: false,
+                        compression: Compression::None,
+                        accepted_bits: vec![8],
+                    },
+                )
+            })
+            .collect(),
+    };
+    let tiffs = job
+        .render_pdf(
+            &bytes,
+            None,
+            PdfRipOptions {
+                page_box: PageBox::Media,
+                profile: Some(&profile),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    (
+        session.render_separations(0, Some(&profile)).unwrap().0,
+        confirmed,
+        tiffs,
+    )
+}
+
+#[test]
+fn adr0112_i3_i4_pp_is_display_only() {
     let dir = scratch("pp");
     let pdf = dir.join("cover.pdf");
     let json = dir.join("finishing.json");
     let png = dir.join("preview.png");
     let bytes = sample_pdf("/TrimBox [3 2 13 10]", "/BleedBox [1 0 15 12]");
     std::fs::write(&pdf, &bytes).unwrap();
-    let product = || {
-        let document = Document::parse(&std::fs::read(&pdf).unwrap()).unwrap();
-        let session = Session::new(&document, 48).unwrap();
-        let mut profile = icc_profile::fixture_profile();
-        // The generic profile maps the PCS origin to no ink, which is white.
-        // Map it to pure K instead. The forward fixture maps this vertex to black.
-        let offset = u32::from_be_bytes(profile[148..152].try_into().unwrap()) as usize;
-        profile[offset + 70..offset + 72].copy_from_slice(&[255, 255]);
-        let (proof, _) = session.render_proof_page(0, Some(&profile)).unwrap();
-        let confirmed = proof
-            .image(&[true; 4], Simulation::default(), DisplaySpace::Srgb)
-            .unwrap()
-            .png()
-            .unwrap();
-        let names = [b"C", b"M", b"Y", b"K"];
-        let job = TiffJob {
-            dpi: 48,
-            plates: names
-                .iter()
-                .map(|name| (name.to_vec(), PlateOutput::Gray(GrayDepth::Eight)))
-                .collect(),
-            delivery: names
-                .iter()
-                .map(|name| {
-                    (
-                        name.to_vec(),
-                        Delivery {
-                            embedded_screen_required: false,
-                            compression: Compression::None,
-                            accepted_bits: vec![8],
-                        },
-                    )
-                })
-                .collect(),
-        };
-        let tiffs = job
-            .render_pdf(
-                &bytes,
-                None,
-                PdfRipOptions {
-                    page_box: PageBox::Media,
-                    profile: Some(&profile),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        (
-            session.render_separations(0, Some(&profile)).unwrap().0,
-            confirmed,
-            tiffs,
-        )
-    };
-    let before = product();
+    let before = products(&pdf);
     let regular_dir = dir.join("render");
     let render = || {
         good(run(&[
@@ -285,7 +297,7 @@ fn adr0112_i3_i4_pp_is_display_only() {
         &["--box", "bleed", "--dpi", "72", "--guides", "--pp"],
     ));
     assert_eq!(normal_before, render());
-    assert_eq!(before, product());
+    assert_eq!(before, products(&pdf));
 }
 
 #[test]

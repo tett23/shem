@@ -182,6 +182,10 @@ shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.p
 `--guides` は断裁線、背、袖の境界を重ねます。
 分版と製版には既存の RIP コマンドを使います。
 
+`finishing.json` に型（角丸、変形の輪郭、窓）の指示があれば、仕上がりのプレビューは、型で抜いた後の表紙を示します。
+`--die-background D0D0D0` は抜いた所の色を指定し（既定は白）、`--die off` は矩形のまま表示します。
+`--guides` を付けると、`--box bleed` でも輪郭と窓の線を描きます。
+
 ### RIP の入力検査
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
