@@ -1553,9 +1553,13 @@ musl のメモリ割り当ては一つの錠で守られ、割り当てのたび
 同じリリースに、wasm のモジュール `shem.wasm` も置く。名前は版によらず同じで、`SHA256SUMS` にも入る（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
 同梱 CJK CMap のライセンス文書 `LICENSE-Adobe-CMaps.md` をネイティブ版のアーカイブに含め、同じリリースに単独でも置く。単独の文書も `SHA256SUMS` に含める（[ADR 0046](adr/0046-load-predefined-cjk-cmaps.md)）。
 Adobe Glyph List のライセンス文書 `LICENSE-Adobe-AGL.md` も同じように配布する（[ADR 0047](adr/0047-render-embedded-simple-truetype-fonts.md)）。
+三つのアーカイブは、`NOTICE` と、組み込んだフォント、Rust の標準ライブラリ、musl のライセンス文書を集めた `THIRD_PARTY_LICENSES/` も含む（[ADR 0148](adr/0148-ship-the-licenses-of-bundled-fonts-and-libraries.md)）。
+`shem.wasm` のためには、`LICENSE`、Adobe の二つの文書、`NOTICE`、`THIRD_PARTY_LICENSES/` を入れた `shem-licenses.tar.gz` を、同じリリースに置く。
+文書は `scripts/release-licenses.sh` が集める。フォントのディレクトリに `LICENSE` が無いとき、`Cargo.lock` に shem のほかのパッケージがあるとき、musl か標準ライブラリの文書が無いとき、`licenses/musl/VERSION` がツールチェーンの musl の版と違うときは、終了コード 1 で止まる。通常の CI でも動かす。
+公開の前に、三つのアーカイブと `shem-licenses.tar.gz` の文書が同じであることを確かめ、違えばリリースは失敗する。
 タグと `Cargo.toml` の版が合わないか、タグのコミットが main の祖先でなければ、リリースは失敗する（[ADR 0024](adr/0024-provenance-and-pinning-for-ci-and-releases.md)）。
 
-リリースの成果物（三つのアーカイブ、`shem.wasm`、単独の二つの Adobe ライセンス文書）には、リリースのワークフローで、出自の attestation を付ける。
+リリースの成果物（三つのアーカイブ、`shem.wasm`、`shem-licenses.tar.gz`、単独の二つの Adobe ライセンス文書）には、リリースのワークフローで、出自の attestation を付ける。
 `gh attestation verify <ファイル> -R tett23/shem` で確かめられる。
 `SHA256SUMS` は同じリリースに置くので、取得の破損を確かめるものであり、リリースの書き換えは防がない。
 リポジトリの immutable releases を有効にしているので、公開したリリースの資産とタグは変えられない。

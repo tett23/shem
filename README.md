@@ -70,6 +70,7 @@ Download the archive for your platform and `SHA256SUMS` from [Releases](https://
 | `shem-<tag>-aarch64-unknown-linux-musl.tar.gz` | Linux aarch64 (statically linked) |
 | `shem-<tag>-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon |
 | `shem.wasm` | WebAssembly, for browsers and Deno (the same name in every release) |
+| `shem-licenses.tar.gz` | The license documents, for use with `shem.wasm` |
 
 ```sh
 tag=v0.1.0-rc13
