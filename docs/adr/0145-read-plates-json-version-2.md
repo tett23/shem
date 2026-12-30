@@ -1,6 +1,6 @@
 # ADR 0145: `plates.json` の version 2 を読み、刷らない線の版を TIFF に書かない
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
