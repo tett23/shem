@@ -33,6 +33,10 @@ pub(super) struct Die {
 /// The factor of the control points of a quarter circle, 0.5522847498, in Q32.32.
 const QUARTER: Fixed = Fixed::from_raw(2_372_044_938);
 
+/// 0.0001 point in Q32.32, rounded up: the most by which the four decimals of
+/// trimBox can shorten a side.
+const SIDE_ERROR: i128 = 429_497;
+
 /// The names of the corners in the order `at` lists them.
 const CORNERS: [&str; 4] = ["topLeft", "topRight", "bottomRight", "bottomLeft"];
 
@@ -248,10 +252,10 @@ fn round_rectangle(value: &Value, trim: Rect) -> Parsed<Contour> {
     let fits = sides.into_iter().enumerate().all(|(index, (high, low))| {
         let ends = [index, (index + 1) % 4];
         let count = ends.iter().filter(|end| at.contains(end)).count() as i128;
-        // In units of 1/254 point. The radii and the side were rounded to
-        // Q32.32 by at most half a unit per number, which must not refuse
-        // radii that fill the side exactly.
-        count == 0 || (count * raw(radius) - 1) * 720 <= (raw(high) - raw(low) + 1) * 254
+        // In units of 1/254 point. Golem rounds each edge of trimBox to four
+        // decimals of a point, so the side is known to 0.0001 point, which
+        // must not refuse radii that fill the side exactly.
+        count == 0 || count * raw(radius) * 720 <= (raw(high) - raw(low) + SIDE_ERROR) * 254
     });
     if !fits {
         return Err("die.corners.radiusMm: the round corners do not fit in trimBox".into());

@@ -1,6 +1,6 @@
 # ADR 0112: Golem の表紙とブックカバーの断裁・PP 加工を確認する
 
-Status: accepted
+Status: superseded [{"part":"加工情報の読み取りのうち、版 1 だけを読むこと","by":["docs/adr/0146-preview-die-cut-covers.md"],"kind":"replace"}]
 
 ## 文脈
 

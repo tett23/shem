@@ -409,6 +409,9 @@ fn adr0146_i6_bad_dies_make_no_png() {
             &["topLeft", "topRight", "bottomRight", "bottomLeft"],
         ),
         round("25.4", &["topLeft"]),
+        // Within the rounding of trimBox to four decimals of a point.
+        round("25.40003", &["topLeft"]),
+        round("12.700015", &["topLeft", "bottomLeft"]),
         left("9.9717"),
         outline(r#"["M",10,10],["C",-500,400,900,400,90,10],["Z"]"#),
         with(&die("", &[SQUARE], &corners("2", &["topLeft"]))),
@@ -460,10 +463,10 @@ fn adr0146_i6_bad_dies_make_no_png() {
     let window = die("", &[SQUARE], "null");
     for (manifest, field) in [
         (
-            round("12.700000001", &["topLeft", "bottomLeft"]),
+            round("12.7001", &["topLeft", "bottomLeft"]),
             "die.corners.radiusMm",
         ),
-        (round("25.400000001", &["topLeft"]), "die.corners.radiusMm"),
+        (round("25.4001", &["topLeft"]), "die.corners.radiusMm"),
         (round("0", &["topLeft"]), "die.corners.radiusMm"),
         (round("2", &[]), "die.corners.at"),
         (round("2", &["topRight", "topLeft"]), "die.corners.at[1]"),
