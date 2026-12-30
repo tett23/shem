@@ -71,6 +71,7 @@ v0.1 の範囲を実装した。
 | `shem-<タグ>-aarch64-unknown-linux-musl.tar.gz` | Linux の aarch64（静的にリンク） |
 | `shem-<タグ>-aarch64-apple-darwin.tar.gz` | Apple Silicon の macOS |
 | `shem.wasm` | WebAssembly。ブラウザと Deno 用（どのリリースでも同じ名前） |
+| `shem-licenses.tar.gz` | ライセンス文書。`shem.wasm` と一緒に使う |
 
 ```sh
 tag=v0.1.0-rc13

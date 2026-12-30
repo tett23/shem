@@ -39,6 +39,20 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
       - run: cargo test --locked
+      # Collected once, for every archive and beside shem.wasm
+      # (docs/adr/0148)
+      - name: Collect the licenses
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          mkdir shem-licenses
+          sh scripts/release-licenses.sh shem-licenses/THIRD_PARTY_LICENSES
+          cp LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md NOTICE shem-licenses/
+          tar -czf shem-licenses.tar.gz shem-licenses
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: shem-licenses.tar.gz
+          if-no-files-found: error
 
   build:
     needs: verify
@@ -87,6 +101,10 @@ jobs:
             echo "::error::The binary links dynamically"
             exit 1
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: ${{ runner.temp }}
       - name: Package
         env:
           TAG: ${{ github.ref_name }}
@@ -94,10 +112,11 @@ jobs:
         run: |
           name="shem-$TAG-$TARGET"
           mkdir "$name"
-          cp "target/$TARGET/release/shem" LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md README.md "$name/"
+          tar -xzf "$RUNNER_TEMP/shem-licenses.tar.gz" -C "$name" --strip-components 1
+          cp "target/$TARGET/release/shem" README.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           listing=$(tar -tzf "$name.tar.gz")
-          for file in shem LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md README.md; do
+          for file in shem LICENSE LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md NOTICE README.md; do
             if ! printf '%s\n' "$listing" | grep -qxF "$name/$file"; then
               echo "::error::$name.tar.gz has no $file"
               exit 1
@@ -141,10 +160,15 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
+      - name: Check the licenses of the archives
+        run: sh scripts/ci/check-release-licenses.sh dist
       - name: Create checksums
         working-directory: dist
         run: sha256sum shem-*.tar.gz shem.wasm LICENSE-Adobe-CMaps.md LICENSE-Adobe-AGL.md > SHA256SUMS

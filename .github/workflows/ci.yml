@@ -138,6 +138,13 @@ jobs:
       - name: Test CI test skips budget
         if: env.RUNNER_LABEL == 'ubuntu-24.04'
         run: sh scripts/ci/test-ci-test-skips.sh
+      # The target gives the version of musl to compare (docs/adr/0148).
+      - name: Test the licenses of the releases
+        if: env.RUNNER_LABEL == 'ubuntu-24.04'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sh scripts/ci/test-release-licenses.sh
+          sh scripts/release-licenses.sh "$RUNNER_TEMP/THIRD_PARTY_LICENSES"
       # The Ubuntu 24.04 runner image ships mikefarah yq (docs/adr/0114).
       - name: Test the CI workflows
         if: env.RUNNER_LABEL == 'ubuntu-24.04'

@@ -1,5 +1,8 @@
 shem is licensed under the MIT License (see LICENSE).
 
+In a release, the documents that this file names under fonts/ are in
+THIRD_PARTY_LICENSES/, at the same paths.
+
 The JPEG decoder (src/jpeg.rs) computes its inverse DCT, chroma upsampling
 and colour conversion with the integer formulas of the Independent JPEG
 Group's libjpeg (jidctint.c, jdsample.c and jdcolor.c), written again in
@@ -25,3 +28,12 @@ Authors), Noto Sans Bengali 3.011 (Copyright 2025 The Noto Project Authors)
 and Noto Naskh Arabic 2.021 (Copyright 2022 The Noto Project Authors) fonts
 in fonts/noto are distributed under the SIL Open Font License 1.1 in
 fonts/noto/LICENSE.
+
+The binaries contain the Rust standard library. Its licenses, mostly MIT and
+Apache-2.0, and its copyright notices are in
+THIRD_PARTY_LICENSES/rust/COPYRIGHT-library.html of a release.
+
+The Linux binaries link musl 1.2.5 statically (Copyright 2005-2020 Rich
+Felker, et al.), which is distributed under the MIT License. Its copyright
+notices are in licenses/musl/COPYRIGHT, and in
+THIRD_PARTY_LICENSES/musl/COPYRIGHT of a release.
