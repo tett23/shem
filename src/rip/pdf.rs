@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use crate::error::{Error, Result};
@@ -5,7 +6,7 @@ use crate::pdf::{Document, Page, PageBox};
 use crate::render::{PageGeometry, Planar, Session, catalog_output_profile};
 use crate::rip_input::{digest, pdfx4};
 
-use super::{PageTiffs, PdfX4Screening, Plane, PlateFile, PlateRole, TiffJob, Tile};
+use super::{PageTiffs, PdfX4Screening, Plane, PlateFile, TiffJob, Tile};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RipMode {
@@ -111,10 +112,7 @@ impl TiffJob {
                     ))));
                 }
             }
-            plates
-                .plates
-                .values()
-                .any(|plate| plate.role != PlateRole::Spot)
+            plates.plates.values().any(|plate| plate.role.rejects_all())
         } else {
             if !input.spots.is_empty() {
                 return Err(ProductionFailure::Delivery(Error::new(
@@ -123,6 +121,18 @@ impl TiffJob {
             }
             false
         };
+        let unprinted = plates.as_ref().map_or_else(Vec::new, PlateFile::unprinted);
+        if let Some(plate) = unprinted.iter().find(|plate| {
+            self.plates.contains_key(&plate.name) || self.delivery.contains_key(&plate.name)
+        }) {
+            return Err(ProductionFailure::Delivery(Error::new(format!(
+                "the job has plate {} ({}), which is not printed",
+                String::from_utf8_lossy(&plate.name),
+                plate.role.name()
+            ))));
+        }
+        let unprinted_names: BTreeSet<_> =
+            unprinted.iter().map(|plate| plate.name.clone()).collect();
         let specified_output = (options.mode == RipMode::PdfX4)
             .then(|| catalog_output_profile(doc))
             .transpose()?;
@@ -142,9 +152,17 @@ impl TiffJob {
         let session = Session::from_pages(doc, pages, self.dpi);
         (0..session.page_count())
             .map(|page| {
-                let (planar, geometry, profile) =
-                    session.render_rip_page(page, output_profile, &input.spots, has_finishes)?;
+                let (mut planar, geometry, profile) = session.render_rip_page(
+                    page,
+                    output_profile,
+                    &input.spots,
+                    has_finishes,
+                    &unprinted_names,
+                )?;
                 observe(&planar, &geometry, profile)?;
+                planar
+                    .planes
+                    .retain(|plane| !unprinted_names.contains(&plane.name));
                 let width = u32::try_from(geometry.width).map_err(|_| Error::overflow())?;
                 let height = u32::try_from(geometry.height).map_err(|_| Error::overflow())?;
                 let tiles: Vec<_> = planar
@@ -170,6 +188,10 @@ impl TiffJob {
                     })
                     .collect();
                 self.encode_page(geometry.page, width, height, &planes, Some(&settings))
+                    .map(|tiffs| PageTiffs {
+                        unprinted: unprinted.clone(),
+                        ..tiffs
+                    })
                     .map_err(|error| ProductionFailure::Rip(error.at_page(geometry.page)))
             })
             .collect()

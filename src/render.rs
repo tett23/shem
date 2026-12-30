@@ -20,7 +20,7 @@ use crate::raster::{
 };
 use crate::transparency::BlendMode;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -3291,10 +3291,12 @@ impl<'a> Session<'a> {
         profile: Option<&[u8]>,
         spots: &BTreeMap<Vec<u8>, Arc<crate::color::Tint>>,
         has_finishes: bool,
+        unprinted: &BTreeSet<Vec<u8>>,
     ) -> Result<(Planar, PageGeometry, crate::rip_input::Digest)> {
         let production = separation::RipPolicy {
             spots,
             has_finishes,
+            unprinted,
         };
         self.render_proof_page_with(page, profile, Some(production))
             .map(|(proof, geometry)| {

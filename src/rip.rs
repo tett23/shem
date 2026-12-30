@@ -123,6 +123,15 @@ pub struct PlateTiff {
 pub struct PageTiffs {
     pub plates: Vec<PlateTiff>,
     pub ignored_embedded_halftone: bool,
+    /// The plates of the job without a TIFF, in byte order of their names.
+    pub unprinted: Vec<UnprintedPlate>,
+}
+
+/// A plate of lines, such as a die line, which carries no ink (docs/adr/0145).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnprintedPlate {
+    pub name: Vec<u8>,
+    pub role: PlateRole,
 }
 
 impl TiffJob {
@@ -207,6 +216,7 @@ impl TiffJob {
         Ok(PageTiffs {
             plates,
             ignored_embedded_halftone,
+            unprinted: Vec::new(),
         })
     }
 }

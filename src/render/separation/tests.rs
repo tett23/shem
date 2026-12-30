@@ -419,6 +419,7 @@ fn adr0105_i1_i2_a1_isolated_cmyk_values() {
                 Some(&fixture_proof_profile()),
                 &Default::default(),
                 false,
+                &Default::default(),
             )
             .unwrap();
         assert_eq!(page.planes.len(), 4);

@@ -305,6 +305,14 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 出力先がすでにある場合はエラーにする。
 成功は終了 0、入力や書き出しの失敗は 1、使い方の誤りは 64 とする。
 
+[刷らない線の版](#pdf-からの製版)の TIFF は書かない（[ADR 0145](adr/0145-read-plates-json-version-2.md)）。
+成功したときは、その版ごとに一行の警告を標準エラーに書き、終了 0 のままとする。
+並びは、版名のバイト列の順とする。
+
+```text
+shem: book.pdf: warning: plate Die (cut) is not printed; no TIFF was written
+```
+
 #### 製版で止める文字
 
 `rip` は、埋め込まれていないフォントの文字か、埋め込んだフォントの `.notdef` を示す PDF では止まり、TIFF を一つも公開しない（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
@@ -347,11 +355,35 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 一つでもエラーがあれば、文書の TIFF を返さない。
 [製版で止める文字](#製版で止める文字)は、どちらの検査モードでも同じ内容のエラーにする（[ADR 0139](adr/0139-stop-rip-on-fonts-that-are-not-embedded.md)、[ADR 0140](adr/0140-stop-rip-on-notdef-and-every-use-of-unembedded-fonts.md)）。
 
-特色のある PDF では、版 1 の `plates.json` を必須とする。
+特色のある PDF では、version 1 か 2 の `plates.json` を必須とする（[ADR 0145](adr/0145-read-plates-json-version-2.md)）。
 PDF の SHA-256、復号した特色名のバイト列の集合、各色材の DeviceCMYK 代替色を照合する。
 同名の Separation は同じ代替空間と濃度変換を持たなくてはならず、DeviceN では各特色の `Colorants` にその Separation が要る。
-版の用途は `plates.json` の指定を使い、高さ版では正の整数の `maxUm` を求める。
-加工版を含む案件の描画領域に Separation All の描画がかかる場合はエラーにする。
+版の項目は、version 1 では `name`、`role`、`cmyk`、`maxUm` の四つ、version 2 ではこれに `material` を加えた五つのキーをすべて持つ。
+余分なキー、欠けたキー、知らない用途と、ほかの version はエラーにする。
+`material` は箔の色名などを印刷所へ伝える文字列で、空でない文字列か `null` とする。
+製版は `material` の中身を解釈せず、TIFF はその値によらない。
+
+版の用途は `plates.json` の指定を使い、用途ごとに次のように扱う。
+
+| 用途 | 使える version | Separation All を止める | TIFF を書く | `maxUm` |
+| --- | --- | --- | --- | --- |
+| `spot` | 1、2 | いいえ | はい | `null` |
+| `white`、`varnish`、`op-varnish`、`high-uv`、`emboss`、`pseudo-emboss`、`foil` | 1、2 | はい | はい | `null` |
+| `height` | 1、2 | はい | はい | 正の整数 |
+| `deboss` | 2 | はい | はい | `null` |
+| `cut`、`crease`、`perforate` | 2 | はい | いいえ | `null` |
+
+Separation All を止める用途の版が一つでもあれば、描画領域に Separation All の描画がかかる場合にエラーにする。
+
+TIFF を書かない用途の版を、刷らない線の版と呼ぶ（[ADR 0145](adr/0145-read-plates-json-version-2.md)）。
+断裁、折り、ミシン目の線を伝える版で、インキも箔も載せない。
+PDF との照合では、ほかの版と同じに扱う。
+製版ジョブの `plates` と `delivery` には書かず、書いてあれば、ページを描く前に版名と用途を示すエラーにする。
+各ページの結果の `unprinted` に、版名と用途を版名のバイト列の順に並べる。
+
+刷らない線の版を色材に持つ塗り、線、文字、シェーディングがオーバープリントでなく、描画領域の画素にかかる場合は、版名とページを示すエラーにする。
+ほかの版に、線の形の白い抜けが残るからである。
+線を置くときは、オーバープリントにする。
 
 PDF/X-4 モードでは、製版前に `shem::rip_input::pdfx4::inspect` と同じ入力規則を検査する（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
 Catalog の XMP では、PDF/X-4 宣言（`pdfx4-declaration`）、文書の識別子、日付と題名を検査する。
@@ -484,6 +516,11 @@ Acrobat の観測を根拠にした規則はない。
 ジョブの JSON には `dpi`、`box`、版別の `plates` と `delivery` を指定する。
 出力プロファイルは PDF/X の出力インテントから選ぶ。
 `shem::rip::Job::parse` は同じ設定を Rust API で読み取る。
+
+[刷らない線の版](#pdf-からの製版)は、ジョブにも検査計画の `plates` にも書かない（[ADR 0145](adr/0145-read-plates-json-version-2.md)）。
+報告は、`production` の `unprintedPlates` に、版名と用途を `{"name":"Die","role":"cut"}` の形で、版名のバイト列の順に並べる。
+刷らない線の版が無いときは、このキーを書かない。
+出力ディレクトリにその版の TIFF があれば、余分な版として不一致にする。
 
 検査計画は版の順序、総インキ量の上限と、ID ごとの検査を固定する。
 各 ID は重複させず、ASCII 英数字、ハイフン、下線で書く。

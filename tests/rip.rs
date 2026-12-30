@@ -2,6 +2,8 @@
 
 #[path = "rip/delivery_evidence.rs"]
 mod delivery_evidence;
+#[path = "rip/plates_version_2.rs"]
+mod plates_version_2;
 #[path = "rip/rip_check.rs"]
 mod rip_check;
 #[path = "rip/rip_cli.rs"]

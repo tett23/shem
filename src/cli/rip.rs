@@ -109,12 +109,22 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
         .profile
         .map(|_| crate::profile::SessionGuard::start("rip", 1, args.profile_detail));
     let code = match produce(&args) {
-        Ok(ignored_halftone) => {
-            if ignored_halftone {
+        Ok(pages) => {
+            if pages.iter().any(|page| page.ignored_embedded_halftone) {
                 let _ = writeln!(
                     err,
                     "shem: {}: warning: embedded halftone ignored",
                     args.input
+                );
+            }
+            // Every page lists the same plates.
+            for plate in pages.first().map_or(&[][..], |page| &page.unprinted) {
+                let _ = writeln!(
+                    err,
+                    "shem: {}: warning: plate {} ({}) is not printed; no TIFF was written",
+                    args.input,
+                    String::from_utf8_lossy(&plate.name),
+                    plate.role.name()
                 );
             }
             0
@@ -132,7 +142,7 @@ pub(super) fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
     code
 }
 
-fn produce(args: &Args<'_>) -> Result<bool, String> {
+fn produce(args: &Args<'_>) -> Result<Vec<PageTiffs>, String> {
     let output = Path::new(args.output);
     absent(output).map_err(|e| format!("{}: {e}", args.output))?;
     let read = |path| fs::read(path).map_err(|e| format!("{path}: {e}"));
@@ -155,7 +165,7 @@ fn produce(args: &Args<'_>) -> Result<bool, String> {
         let _write = crate::profile::PhaseGuard::enter(crate::profile::Phase::WriteFile);
         publish(output, &pages).map_err(|e| format!("{}: {e}", args.output))?;
     }
-    Ok(pages.iter().any(|page| page.ignored_embedded_halftone))
+    Ok(pages)
 }
 
 /// The complete output directory is renamed into place on the same filesystem.
@@ -188,6 +198,7 @@ mod tests {
         let pages = [PageTiffs {
             plates: vec![repeated(), repeated()],
             ignored_embedded_halftone: false,
+            unprinted: Vec::new(),
         }];
         let error = publish(&output, &pages).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);

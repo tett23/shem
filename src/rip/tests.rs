@@ -374,6 +374,8 @@ mod pdf_production {
     use crate::color::fixture_proof_profile;
     use crate::render::tests::page_pdf;
 
+    mod version_2;
+
     const MAGENTA: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>";
 
     fn tiff_job(names: &[&[u8]]) -> TiffJob {
@@ -432,11 +434,15 @@ mod pdf_production {
     }
 
     fn platefile(pdf: &[u8], entries: &str) -> String {
+        versioned_platefile(1, pdf, entries)
+    }
+
+    fn versioned_platefile(version: u8, pdf: &[u8], entries: &str) -> String {
         let hash: String = crate::rip_input::digest(pdf)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        format!(r#"{{"version":1,"pdfSha256":"{hash}","plates":[{entries}]}}"#)
+        format!(r#"{{"version":{version},"pdfSha256":"{hash}","plates":[{entries}]}}"#)
     }
 
     fn output_pixels(tiff: &[u8]) -> &[u8] {
