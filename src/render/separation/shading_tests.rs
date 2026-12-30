@@ -556,6 +556,7 @@ fn adr0142_i7_production_stops_on_undeclared_spots_and_finishing_all() {
                 Some(&fixture_proof_profile()),
                 &Default::default(),
                 finishes,
+                &Default::default(),
             )
             .map(|_| ())
     };

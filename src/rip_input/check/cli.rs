@@ -728,6 +728,7 @@ fn execute(args: &Args<'_>, out: &mut dyn Write) -> Result<i32> {
         Some(ProductionFailure::Delivery(_)) | None if stopped.is_some() => Status::Unverified,
         _ => Status::Pass,
     });
+    report.unprinted = instructions.unprinted();
     report.findings.push(builtin(
         "input-binding".into(),
         Stage::Input,

@@ -10,7 +10,7 @@ use shem::rip_input::digest;
 
 #[allow(dead_code)]
 #[path = "../../src/json.rs"]
-mod json;
+pub(super) mod json;
 
 const PLAN: &[u8] = br#"{
   "version":1,"mode":"pdf","plates":["K","Spot","spot"],"tacPercent":300,

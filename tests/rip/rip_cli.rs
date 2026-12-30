@@ -13,7 +13,7 @@ const RIP_HELP: &str = "使い方: shem rip INPUT.pdf --plates FILE --job FILE -
 shem rip verifies the supported PDF/X-4 input rules before publishing TIFFs.
 ";
 
-fn shem(args: &[&str]) -> (i32, String, String) {
+pub(super) fn shem(args: &[&str]) -> (i32, String, String) {
     let process = Command::new(env!("CARGO_BIN_EXE_shem"))
         .args(args)
         .output()
@@ -84,9 +84,9 @@ fn adr0090_a1_help_rejects_missing_and_unknown_arguments() {
 }
 
 #[path = "../common/icc_profile.rs"]
-mod icc_profile;
+pub(super) mod icc_profile;
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     let directory =
         std::env::temp_dir().join(format!("shem-rip-cli-{}-{name}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
@@ -94,6 +94,19 @@ fn scratch(name: &str) -> std::path::PathBuf {
 }
 
 fn production_pdf(second_page: &[u8]) -> Vec<u8> {
+    book_pdf(
+        concat!(
+            "/ColorSpace << /Finish [/Separation /OP#20Varnish /DeviceCMYK ",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> ",
+            "/ExtGState << /HT1 << /HT << /HalftoneType 1 >> >> >>"
+        ),
+        b"1 0 0 0 k 1 0 1 1 re f /Finish cs 1 scn 2 0 2 1 re f",
+        second_page,
+    )
+}
+
+/// A PDF/X-4 book of two pages that share the resources.
+pub(super) fn book_pdf(resources: &str, first_page: &[u8], second_page: &[u8]) -> Vec<u8> {
     let stream = |dictionary: &str, data: &[u8]| {
         let mut stream =
             format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
@@ -104,17 +117,14 @@ fn production_pdf(second_page: &[u8]) -> Vec<u8> {
     let xmp = include_bytes!("../../src/rip_input/pdfx4/test-xmp.xml");
     let objects = [
         b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [7 0 R] /Metadata 9 0 R >>".to_vec(),
-        concat!(
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 4 1] /CropBox [1 0 4 1] ",
-            "/Resources << /ColorSpace << /Finish [/Separation /OP#20Varnish /DeviceCMYK ",
-            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> ",
-            "/ExtGState << /HT1 << /HT << /HalftoneType 1 >> >> >> >> >>"
+        format!(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 4 1] /CropBox [1 0 4 1] \
+             /Resources << {resources} >> >>"
         )
-        .as_bytes()
-        .to_vec(),
+        .into_bytes(),
         b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
-        stream("", b"1 0 0 0 k 1 0 1 1 re f /Finish cs 1 scn 2 0 2 1 re f"),
+        stream("", first_page),
         stream("", second_page),
         b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Fixture) /DestOutputProfile 8 0 R >>".to_vec(),
         stream("/N 4", &icc_profile::fixture_profile()),
@@ -170,7 +180,7 @@ fn inputs(directory: &std::path::Path, second_page: &[u8]) -> [String; 3] {
     paths.map(|path| path.to_str().unwrap().to_owned())
 }
 
-fn rip(input: &[String; 3], output: &std::path::Path) -> (i32, String, String) {
+pub(super) fn rip(input: &[String; 3], output: &std::path::Path) -> (i32, String, String) {
     shem(&[
         "rip",
         &input[0],
@@ -183,7 +193,7 @@ fn rip(input: &[String; 3], output: &std::path::Path) -> (i32, String, String) {
     ])
 }
 
-fn strip(tiff: &[u8]) -> &[u8] {
+pub(super) fn strip(tiff: &[u8]) -> &[u8] {
     assert_eq!(&tiff[..4], b"II*\0");
     let n = u16::from_le_bytes(tiff[8..10].try_into().unwrap()) as usize;
     let value = |key| {

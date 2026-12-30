@@ -626,6 +626,7 @@ pub struct Report<'a> {
     delivery: Option<Json>,
     conformance: Option<super::pdfx4::InputReport>,
     rip_capability: Option<Status>,
+    unprinted: Vec<crate::rip::UnprintedPlate>,
 }
 
 /// Resolve planned checks against independent observations. Absence of an
@@ -681,6 +682,7 @@ pub fn assemble<'a>(
         delivery: None,
         conformance: None,
         rip_capability: None,
+        unprinted: Vec::new(),
     })
 }
 
@@ -801,7 +803,22 @@ impl Report<'_> {
                 json::quote(&mut out, status_name(finding.status));
                 out.push('}');
             }
-            out.push_str("]}");
+            out.push(']');
+            if !self.unprinted.is_empty() {
+                out.push_str(",\"unprintedPlates\":[");
+                for (index, plate) in self.unprinted.iter().enumerate() {
+                    if index != 0 {
+                        out.push(',');
+                    }
+                    out.push_str("{\"name\":");
+                    json::quote(&mut out, &String::from_utf8_lossy(&plate.name));
+                    out.push_str(",\"role\":");
+                    json::quote(&mut out, plate.role.name());
+                    out.push('}');
+                }
+                out.push(']');
+            }
+            out.push('}');
         }
         out.push_str("}\n");
         out

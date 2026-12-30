@@ -6,6 +6,8 @@ use crate::error::{Error, Result};
 use crate::json::{self, Value};
 use crate::rip_input::Digest;
 
+use super::UnprintedPlate;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlateRole {
     Spot,
@@ -17,22 +19,79 @@ pub enum PlateRole {
     PseudoEmboss,
     Foil,
     Height,
+    Deboss,
+    Cut,
+    Crease,
+    Perforate,
 }
 
+/// How production treats a role (docs/adr/0145).
+struct RoleRule {
+    name: &'static str,
+    role: PlateRole,
+    /// The first version of plates.json with the role.
+    since: u8,
+    /// Whether the plate stops a painting of Separation `All`.
+    rejects_all: bool,
+    /// Whether the plate has a TIFF.
+    printed: bool,
+}
+
+const fn rule(
+    name: &'static str,
+    role: PlateRole,
+    since: u8,
+    rejects_all: bool,
+    printed: bool,
+) -> RoleRule {
+    RoleRule {
+        name,
+        role,
+        since,
+        rejects_all,
+        printed,
+    }
+}
+
+const ROLES: [RoleRule; 13] = [
+    rule("spot", PlateRole::Spot, 1, false, true),
+    rule("white", PlateRole::White, 1, true, true),
+    rule("varnish", PlateRole::Varnish, 1, true, true),
+    rule("op-varnish", PlateRole::OpVarnish, 1, true, true),
+    rule("high-uv", PlateRole::HighUv, 1, true, true),
+    rule("emboss", PlateRole::Emboss, 1, true, true),
+    rule("pseudo-emboss", PlateRole::PseudoEmboss, 1, true, true),
+    rule("foil", PlateRole::Foil, 1, true, true),
+    rule("height", PlateRole::Height, 1, true, true),
+    rule("deboss", PlateRole::Deboss, 2, true, true),
+    rule("cut", PlateRole::Cut, 2, true, false),
+    rule("crease", PlateRole::Crease, 2, true, false),
+    rule("perforate", PlateRole::Perforate, 2, true, false),
+];
+
 impl PlateRole {
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "spot" => Ok(Self::Spot),
-            "white" => Ok(Self::White),
-            "varnish" => Ok(Self::Varnish),
-            "op-varnish" => Ok(Self::OpVarnish),
-            "high-uv" => Ok(Self::HighUv),
-            "emboss" => Ok(Self::Emboss),
-            "pseudo-emboss" => Ok(Self::PseudoEmboss),
-            "foil" => Ok(Self::Foil),
-            "height" => Ok(Self::Height),
-            _ => Err(bad("unknown role")),
-        }
+    fn parse(value: &str, version: u8) -> Result<Self> {
+        ROLES
+            .iter()
+            .find(|rule| rule.name == value && rule.since <= version)
+            .map(|rule| rule.role)
+            .ok_or_else(|| bad("unknown role"))
+    }
+
+    fn rule(self) -> &'static RoleRule {
+        ROLES
+            .iter()
+            .find(|rule| rule.role == self)
+            .expect("the table has every role")
+    }
+
+    /// The name of the role in plates.json.
+    pub fn name(self) -> &'static str {
+        self.rule().name
+    }
+
+    pub(super) fn rejects_all(self) -> bool {
+        self.rule().rejects_all
     }
 }
 
@@ -41,9 +100,13 @@ pub struct PlateInstruction {
     pub role: PlateRole,
     pub cmyk: [u16; 4],
     pub max_um: Option<u64>,
+    /// What the printer is told of the material, such as a foil. Production
+    /// does not interpret it. Version 1 has none.
+    pub material: Option<String>,
 }
 
-/// The plate instructions and the bound PDF digest from plates.json v1.
+/// The plate instructions and the bound PDF digest from plates.json version 1
+/// or 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlateFile {
     pub pdf_sha256: Digest,
@@ -55,9 +118,10 @@ impl PlateFile {
         let value = json::parse(bytes).ok_or_else(|| bad("expected JSON"))?;
         let object = json::fields(&value, &["version", "pdfSha256", "plates"])
             .ok_or_else(|| bad("expected version, pdfSha256 and plates"))?;
-        if object["version"].integer::<u8>() != Some(1) {
-            return Err(bad("version must be 1"));
-        }
+        let version = object["version"]
+            .integer::<u8>()
+            .filter(|version| matches!(version, 1 | 2))
+            .ok_or_else(|| bad("version must be 1 or 2"))?;
         let pdf_sha256 = object["pdfSha256"]
             .text()
             .and_then(json::hex_bytes)
@@ -68,18 +132,35 @@ impl PlateFile {
             .ok_or_else(|| bad("plates must be an array"))?;
         let mut plates = BTreeMap::new();
         for entry in entries {
-            let (name, instruction) = plate(entry)?;
+            let (name, instruction) = plate(entry, version)?;
             if plates.insert(name, instruction).is_some() {
                 return Err(bad("duplicate plate name"));
             }
         }
         Ok(Self { pdf_sha256, plates })
     }
+
+    /// The plates that have no TIFF, in byte order of their names.
+    pub(crate) fn unprinted(&self) -> Vec<UnprintedPlate> {
+        self.plates
+            .iter()
+            .filter(|(_, plate)| !plate.role.rule().printed)
+            .map(|(name, plate)| UnprintedPlate {
+                name: name.clone(),
+                role: plate.role,
+            })
+            .collect()
+    }
 }
 
-fn plate(value: &Value) -> Result<(Vec<u8>, PlateInstruction)> {
-    let object = json::fields(value, &["name", "role", "cmyk", "maxUm"])
-        .ok_or_else(|| bad("expected name, role, cmyk and maxUm"))?;
+fn plate(value: &Value, version: u8) -> Result<(Vec<u8>, PlateInstruction)> {
+    let object = if version == 1 {
+        json::fields(value, &["name", "role", "cmyk", "maxUm"])
+            .ok_or_else(|| bad("expected name, role, cmyk and maxUm"))?
+    } else {
+        json::fields(value, &["name", "role", "cmyk", "maxUm", "material"])
+            .ok_or_else(|| bad("expected name, role, cmyk, maxUm and material"))?
+    };
     let name = object["name"]
         .text()
         .ok_or_else(|| bad("name must be a string"))?
@@ -104,6 +185,7 @@ fn plate(value: &Value) -> Result<(Vec<u8>, PlateInstruction)> {
         object["role"]
             .text()
             .ok_or_else(|| bad("role must be a string"))?,
+        version,
     )?;
     let cmyk = object["cmyk"]
         .array()
@@ -135,7 +217,25 @@ fn plate(value: &Value) -> Result<(Vec<u8>, PlateInstruction)> {
             "maxUm must be positive for height and null for other roles",
         ));
     }
-    Ok((name.to_vec(), PlateInstruction { role, cmyk, max_um }))
+    let material = match object.get("material") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .text()
+                .filter(|material| !material.is_empty())
+                .ok_or_else(|| bad("material must be a nonempty string or null"))?
+                .to_owned(),
+        ),
+    };
+    Ok((
+        name.to_vec(),
+        PlateInstruction {
+            role,
+            cmyk,
+            max_um,
+            material,
+        },
+    ))
 }
 
 fn bad(what: &str) -> Error {

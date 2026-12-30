@@ -10,7 +10,7 @@ use crate::pdf::{Dict, Document, Object, Stream};
 use crate::picture::{self, ContoneImage};
 use crate::raster::{FillRule, Path, visit_coverage, visit_rows};
 use crate::transparency as alpha;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A plane of 16-bit ink samples in top-to-bottom row order.
@@ -118,6 +118,8 @@ pub(super) struct Overprint {
 pub(super) struct RipPolicy<'a> {
     pub(super) spots: &'a BTreeMap<Vec<u8>, Arc<Tint>>,
     pub(super) has_finishes: bool,
+    /// The plates that may not knock out the others (docs/adr/0145).
+    pub(super) unprinted: &'a BTreeSet<Vec<u8>>,
 }
 
 pub(super) struct Separation {
@@ -129,6 +131,7 @@ pub(super) struct Separation {
     profile: ProofProfile,
     production: Option<BTreeMap<Vec<u8>, Arc<Tint>>>,
     reject_all: bool,
+    unprinted: BTreeSet<Vec<u8>>,
     process_layers: Vec<ProcessLayer>,
     used_process_group: bool,
     pub(super) stroke: bool,
@@ -155,6 +158,7 @@ impl Separation {
             profile,
             production: None,
             reject_all: false,
+            unprinted: BTreeSet::new(),
             process_layers: Vec::new(),
             used_process_group: false,
             stroke: false,
@@ -178,6 +182,7 @@ impl Separation {
         }
         self.production = Some(policy.spots.clone());
         self.reject_all = policy.has_finishes;
+        self.unprinted = policy.unprinted.clone();
         Ok(())
     }
 
@@ -315,6 +320,28 @@ impl Separation {
             }
         }
         Ok(())
+    }
+
+    /// The error of an operation on these plates, or on all of them for
+    /// `None`, if it may not touch the output of the job.
+    fn forbidden<'a>(
+        &self,
+        plates: Option<impl Iterator<Item = &'a Plate>>,
+        overprint: bool,
+    ) -> Option<Error> {
+        let Some(mut plates) = plates else {
+            return self.reject_all.then(all_on_finishes);
+        };
+        if overprint {
+            return None;
+        }
+        plates.find_map(|plate| match plate {
+            Plate::Spot(name) if self.unprinted.contains(name) => Some(Error::new(format!(
+                "plate {} is not printed and knocks out the other plates; it must overprint",
+                String::from_utf8_lossy(name)
+            ))),
+            _ => None,
+        })
     }
 
     fn targets(&mut self, ink: &Ink, overprint: bool, nonzero: bool) -> Vec<(&mut [u16], u16)> {
@@ -646,7 +673,13 @@ impl Renderer<'_> {
             });
         }
         let all = matches!(colorants, Colorants::All);
-        let forbidden_all = output.reject_all && all;
+        let mut forbidden = output.forbidden(
+            match &colorants {
+                Colorants::All => None,
+                Colorants::Channels { plates, .. } => Some(plates.iter().map(|(plate, _)| plate)),
+            },
+            self.state.overprint.fill,
+        );
         // A shading selects every component of its space, even under OPM 1
         // (ISO 32000-1 8.6.7). The plates of no component are erased unless
         // the operation overprints.
@@ -658,8 +691,8 @@ impl Renderer<'_> {
             if a == 0 {
                 return Ok(());
             }
-            if forbidden_all {
-                return Err(all_on_finishes());
+            if let Some(error) = forbidden.take() {
+                return Err(error);
             }
             for (samples, i) in &mut targets {
                 blend(
@@ -844,8 +877,14 @@ impl Renderer<'_> {
             );
             return Ok(());
         }
-        let forbidden_all = output.reject_all && matches!(ink, Ink::All(_));
-        let mut covered_all = false;
+        let forbidden = output.forbidden(
+            match ink {
+                Ink::All(_) => None,
+                Ink::Channels { values, .. } => Some(values.iter().map(|(plate, _)| plate)),
+            },
+            op,
+        );
+        let mut covered = false;
         let mut targets = output.targets(ink, op, self.state.overprint.nonzero);
         visit_coverage(path, rule, width, height, &mut self.scratch, |x, y, a| {
             let clip_alpha = match clip {
@@ -856,8 +895,8 @@ impl Renderer<'_> {
                 return;
             }
             let a = i128::from(a) * i128::from(clip_alpha) * i128::from(opacity);
-            if forbidden_all && a != 0 {
-                covered_all = true;
+            if forbidden.is_some() && a != 0 {
+                covered = true;
                 return;
             }
             let total = 255 * 255 * 65535;
@@ -866,10 +905,7 @@ impl Renderer<'_> {
                 blend(&mut samples[i], *target, a, total);
             }
         });
-        if covered_all {
-            return Err(all_on_finishes());
-        }
-        Ok(())
+        forbidden.filter(|_| covered).map_or(Ok(()), Err)
     }
 }
 
