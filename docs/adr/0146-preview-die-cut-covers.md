@@ -1,6 +1,6 @@
 # ADR 0146: 型で抜いた後の表紙を `cover-preview` で確かめる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
