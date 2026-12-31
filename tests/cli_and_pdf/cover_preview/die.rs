@@ -94,7 +94,7 @@ fn composite(background: [u8; 3], kept: u8, pixel: [u8; 3]) -> [u8; 3] {
     std::array::from_fn(|i| shem::raster::composite(background[i], 255 - kept, pixel[i]))
 }
 
-/// A finishing.json of version 1 as version 2, which Golem does not write yet.
+/// A finishing.json of version 1 as version 2.
 fn version_2(manifest: &str, binding: &str, die: &str) -> String {
     let version = "\"version\":1";
     assert!(manifest.contains(version));
@@ -708,4 +708,43 @@ fn adr0146_a3_production_spine() {
         });
         assert_eq!(one, two, "{options:?}");
     }
+}
+
+#[test]
+fn adr0146_a4_read_the_version_2_of_golem() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golem-version-2/cover");
+    let dir = scratch("die-golem");
+    let png = dir.join("preview.png");
+    for name in ["window", "round"] {
+        let folder = root.join(name);
+        let image = |options: &[&str]| {
+            let mut all = vec!["--dpi", "72"];
+            all.extend(options);
+            good(preview(
+                &folder.join("cover.pdf"),
+                &folder.join("finishing.json"),
+                &png,
+                &all,
+            ));
+            shem::image::decode(&std::fs::read(&png).unwrap()).unwrap()
+        };
+        let cut = image(&[]);
+        let whole = image(&["--die", "off"]);
+        assert_eq!((cut.width, cut.height), (whole.width, whole.height));
+        // The middle of the window of the front, and the corner of the
+        // trim that the die rounds, are cut away; the back is not.
+        let pixel = |image: &Canvas, x: usize, y: usize| {
+            let at = (y * image.width + x) * 3;
+            image.pixels[at..at + 3].to_vec()
+        };
+        for (x, y, kept) in [(439, 227, false), (1, 1, false), (100, 200, true)] {
+            assert_eq!(
+                pixel(&cut, x, y) == pixel(&whole, x, y),
+                kept,
+                "{name}: {x}, {y}"
+            );
+        }
+        image(&["--box", "bleed", "--guides"]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

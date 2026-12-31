@@ -26,7 +26,6 @@ v0.1 は、今の Golem の Writer が書く PDF の部分集合に合ってい�
 - **CI の 300 秒予算（予算超過中、対策実施待ち）**：文書だけの変更のビルドを省き、キャッシュとバイナリを再利用する実装は入っているが、最新の計測（2026-12-15）でも第 95 百分位は 1,976 秒と予算を超過している（[Issue #68](https://github.com/tett23/shem/issues/68)、[解消策の調査](research/2026-12-17-ci-budget-resolution.md)、[ADR 0056](adr/0056-budget-ci-latency.md)、[ADR 0059](adr/0059-measure-the-ci-budget-after-its-implementation.md)）。
   [ADR 0113](adr/0113-share-macos-runner-for-required-ci.md)（未実装）で macOS ランナーの共用を進め、並列数、直列段、テスト実行時間の削減を進める。
 - Golem の Writer が新しい演算子や資源を書くようになったら、先に shem を直してリリースする。
-- **型で抜いた表紙の共同 fixture**：`shem cover-preview` は、手で書いた版 2 の `finishing.json` で確かめている。Golem が版 2 を書くようになったら、その出力を共同の fixture にして読み書きの一致を確かめる（[ADR 0146](adr/0146-preview-die-cut-covers.md) の A4、未実装）。
 - 画像の復号（JPEG、Flate の標本、`SMask`）と、図版の描画（SVG の図版の Form、取り込んだ PDF の図版の Form）は入れた（[ADR 0027](adr/0027-images-and-figures.md)）。階層 JPEG（8 ビット 1、3、4 成分の SOF0〜3、SOF5〜7、SOF9〜11、SOF13〜15）も入れた（[ADR 0106](adr/0106-decode-hierarchical-jpeg.md)、[ADR 0115](adr/0115-decode-multicomponent-hierarchical-jpeg.md)、[ADR 0129](adr/0129-decode-remaining-hierarchical-jpeg-frames.md)）。
 - v1 に向けた範囲の拡大を、少しずつ入れる。
 

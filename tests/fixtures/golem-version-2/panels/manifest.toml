@@ -1,0 +1,12 @@
+chapters = ["chapters/01.gm"]
+
+[source]
+paragraph-separator = "blank-line"
+
+[metadata]
+id = "die-panels"
+title = "型"
+language = "ja"
+date = 2026-12-31
+
+[targets.pdf]

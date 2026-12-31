@@ -1,0 +1,34 @@
+[page]
+size = { panels = ["60mm", "60mm"], height = "90mm" }
+layout = "single"
+writing-mode = "horizontal"
+bleed = "3mm"
+
+[page.grid]
+font-size = "10pt"
+characters = 10
+lines = 5
+line-pitch = "15pt"
+position = { top = "10mm", left = "10mm" }
+
+[fonts.body]
+latin = "fonts/latin.otf"
+ja = "fonts/ja.otf"
+
+[color]
+intent = "icc/cmyk-lab.icc"
+
+[page.die]
+outline = "tab"
+windows = ["moon"]
+
+[paths.tab]
+path = "M 0 0 L 120 0 L 120 80 C 120 85.5 115.5 90 110 90 L 0 90 Z"
+
+[paths.moon]
+path = "M 85 30 L 105 30 L 105 50 L 85 50 Z"
+
+[[plate]]
+name = "Die Cut"
+role = "cut"
+cmyk = [0, 65535, 0, 0]

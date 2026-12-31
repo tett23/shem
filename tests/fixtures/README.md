@@ -215,6 +215,30 @@ follow simple formulas.
 | `conformance.sha256` | the SHA-256 and the path in openjpeg-data of the 73 conformance files that `scripts/fetch-jpx-conformance.sh` fetches (docs/adr/0082) |
 | `conformance/` | where the conformance files are fetched; not committed (`.gitignore`), because their terms grant no right for uses other than the JPEG 2000 standard. The fetched `COPYRIGHT` states the terms |
 
+## golem-version-2/
+
+What Golem writes in version 2 of `plates.json` (its root ADR 0839) and of
+`finishing.json` (its root ADRs 0842 and 0843), for the tests that shem reads
+it (docs/adr/0145 A3, docs/adr/0146 A4).
+
+| File | Contents |
+|---|---|
+| `foils/` | a book of two pages with two foils, one of them with a `material`, and a debossing, its `plates.json`, and a job for `shem rip` |
+| `panels/` | a sheet of two panels cut to a die with a window, whose lines are on the plate of the role `cut` |
+| `artwork/` | the PDF that the covers place |
+| `cover/window/`, `cover/round/` | covers with a round window, cut to an outline of curves and to round corners |
+| `make.sh` | makes the outputs again from the sources in the same directories |
+| `SHA256SUMS` | the SHA-256 of all of them, which the tests check |
+| `OFL.txt` | the license of the fonts of Golem's tests that the PDFs embed, Source Sans Pro and a subset of Source Han Sans |
+
+They were made by `make.sh` with Golem at commit `@COMMIT@`.
+The output intent is `separation/cmyk-lab.icc`. Running `make.sh` twice gives
+the same bytes:
+
+```sh
+sh tests/fixtures/golem-version-2/make.sh <golem source tree> <golem executable> tests/fixtures/golem-version-2
+```
+
 ## fuzz/ and fuzz-pending/
 
 Inputs that the fuzzing found (docs/adr/0081), each in the directory of its

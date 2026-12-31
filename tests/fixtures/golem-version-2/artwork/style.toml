@@ -1,0 +1,37 @@
+[page]
+size = { width = "211mm", height = "156mm" }
+layout = "single"
+writing-mode = "horizontal"
+
+[page.grid]
+font-size = "20pt"
+characters = 10
+lines = 3
+line-pitch = "30pt"
+position = { top = "20mm", left = "120mm" }
+
+[fonts.body]
+latin = "fonts/latin.otf"
+ja = "fonts/ja.otf"
+
+[color]
+intent = "icc/cmyk-lab.icc"
+
+[color.swatches.red]
+cmyk = [0, 80, 60, 0]
+
+[color.swatches.blue]
+cmyk = [80, 30, 0, 0]
+
+[gradients.sky]
+kind = "linear"
+from = ["0mm", "0mm"]
+to = ["211mm", "0mm"]
+stops = [{ at = 0, color = "red" }, { at = 1, color = "blue" }]
+
+[paths.ground]
+path = "M 0 0 L 211 0 L 211 156 L 0 156 Z"
+fill = "gradient:sky"
+
+[masters.body]
+paths = ["ground"]
