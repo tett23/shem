@@ -231,7 +231,7 @@ it (docs/adr/0145 A3, docs/adr/0146 A4).
 | `SHA256SUMS` | the SHA-256 of all of them, which the tests check |
 | `OFL.txt` | the license of the fonts of Golem's tests that the PDFs embed, Source Sans Pro and a subset of Source Han Sans |
 
-They were made by `make.sh` with Golem at commit `@COMMIT@`.
+They were made by `make.sh` with Golem at commit `8d6c9339adfced2d4d6bddfe0eaf298629fb031a`.
 The output intent is `separation/cmyk-lab.icc`. Running `make.sh` twice gives
 the same bytes:
 
