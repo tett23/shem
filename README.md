@@ -73,7 +73,7 @@ Download the archive for your platform and `SHA256SUMS` from [Releases](https://
 | `shem-licenses.tar.gz` | The license documents, for use with `shem.wasm` |
 
 ```sh
-tag=v0.1.0-rc13
+tag=v0.1.0-rc14
 target=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/shem-$tag-$target.tar.gz"
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/SHA256SUMS"

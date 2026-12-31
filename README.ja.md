@@ -74,7 +74,7 @@ v0.1 の範囲を実装した。
 | `shem-licenses.tar.gz` | ライセンス文書。`shem.wasm` と一緒に使う |
 
 ```sh
-tag=v0.1.0-rc13
+tag=v0.1.0-rc14
 target=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/shem-$tag-$target.tar.gz"
 curl -fsSLO "https://github.com/tett23/shem/releases/download/$tag/SHA256SUMS"
