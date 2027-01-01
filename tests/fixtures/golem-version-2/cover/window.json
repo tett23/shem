@@ -1,0 +1,16 @@
+{
+  "kind": "cover",
+  "binding": "left",
+  "widthMm": 100,
+  "heightMm": 150,
+  "bodyPaper": {"name": "上質紙", "weight": {"grammageGsm": 81.4}},
+  "outputPaper": {"name": "コート紙", "weight": {"grammageGsm": 157}},
+  "spine": {"widthMm": 5},
+  "bleedMm": 3,
+  "finish": "none",
+  "artwork": "artwork.pdf",
+  "die": {
+    "outline": "M 0 10 C 0 4.5 4.5 0 10 0 L 205 0 L 205 130 C 205 141 196 150 185 150 L 0 150 Z",
+    "windows": ["M 155 60 C 166 60 175 69 175 80 C 175 91 166 100 155 100 C 144 100 135 91 135 80 C 135 69 144 60 155 60 Z"]
+  }
+}

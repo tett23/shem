@@ -1,0 +1,9 @@
+chapters = ["chapters/01.gm"]
+
+[metadata]
+id = "foils"
+title = "箔とデボス"
+language = "ja"
+date = 2026-12-31
+
+[targets.pdf]

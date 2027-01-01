@@ -1,0 +1,50 @@
+[page]
+size = "A6"
+binding = "left"
+writing-mode = "horizontal"
+bleed = "3mm"
+
+[page.grid]
+font-size = "10pt"
+characters = 20
+lines = 20
+line-pitch = "15pt"
+position = { top = "18mm", gutter = "15mm" }
+
+[fonts.body]
+latin = "fonts/latin.otf"
+ja = "fonts/ja.otf"
+
+[color]
+intent = "icc/cmyk-lab.icc"
+
+[[plate]]
+name = "Foil Gold"
+role = "foil"
+cmyk = [0, 19660, 52428, 0]
+material = "ツヤ消し金 No.8"
+
+[[plate]]
+name = "Foil Silver"
+role = "foil"
+cmyk = [0, 0, 0, 19660]
+
+[[plate]]
+name = "Title Deboss"
+role = "deboss"
+cmyk = [0, 0, 0, 13107]
+
+[color.swatches.gold]
+plates = { "Foil Gold" = 65535 }
+overprint-fill = true
+overprint-stroke = true
+
+[color.swatches.silver]
+plates = { "Foil Silver" = 65535 }
+overprint-fill = true
+overprint-stroke = true
+
+[color.swatches.sunk]
+plates = { "Title Deboss" = 65535 }
+overprint-fill = true
+overprint-stroke = true

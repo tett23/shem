@@ -7,7 +7,7 @@ use super::rip_check::json;
 use super::rip_cli::{book_pdf, rip, scratch, shem, strip};
 
 /// A book with a foil, a debossing and a die-cutting plate. The die line
-/// overprints. Golem does not write version 2 yet, so the JSON is by hand.
+/// overprints. The PDF and the JSON are by hand.
 fn inputs(directory: &Path) -> [String; 3] {
     let space = |name: &str| {
         format!(
@@ -139,5 +139,65 @@ fn adr0145_a2_rip_check_lists_unprinted_plates() {
     let (code, out) = check();
     assert_eq!(code, 1);
     assert!(out.contains("tiff-extra-1-446965"), "{out}");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+/// The version 2 books that Golem wrote (tests/fixtures/golem-version-2).
+fn golem_book(project: &str, pdf: &str) -> [String; 3] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golem-version-2")
+        .join(project);
+    [pdf, "plates.json", "job.json"].map(|name| root.join(name).to_str().unwrap().to_owned())
+}
+
+#[test]
+fn adr0145_a3_read_the_version_2_of_golem() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golem-version-2");
+    for row in fs::read_to_string(root.join("SHA256SUMS")).unwrap().lines() {
+        let (sha, name) = row.split_once("  ").unwrap();
+        let digest: String = shem::rip_input::digest(&fs::read(root.join(name)).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, sha, "{name}");
+    }
+
+    let directory = scratch("version-2-golem");
+    let files = |output: &Path| {
+        let mut files: Vec<_> = fs::read_dir(output.join("1"))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+    let process = ["43.tiff", "4b.tiff", "4d.tiff", "59.tiff"];
+
+    // Two foils, one with a material, and a debossing.
+    let foils = golem_book("foils", "foils.pdf");
+    let output = directory.join("foils");
+    assert_eq!(rip(&foils, &output), (0, String::new(), String::new()));
+    let special = [
+        "466f696c20476f6c64.tiff",
+        "466f696c2053696c766572.tiff",
+        "5469746c65204465626f7373.tiff",
+    ];
+    let mut expected = [&process[..], &special[..]].concat();
+    expected.sort_unstable();
+    assert_eq!(files(&output), expected);
+    for name in special {
+        let tiff = fs::read(output.join("1").join(name)).unwrap();
+        assert!(strip(&tiff).iter().any(|sample| *sample != 0), "{name}");
+    }
+
+    // The line of the die is on a plate that is not printed.
+    let panels = golem_book("panels", "die-panels.pdf");
+    let output = directory.join("panels");
+    let warning = format!(
+        "shem: {}: warning: plate Die Cut (cut) is not printed; no TIFF was written\n",
+        panels[0]
+    );
+    assert_eq!(rip(&panels, &output), (0, String::new(), warning));
+    assert_eq!(files(&output), process);
     fs::remove_dir_all(directory).unwrap();
 }
