@@ -6,7 +6,7 @@ use crate::fixed::Fixed;
 use crate::raster::{Canvas, Scratch};
 
 /// A xorshift generator for the random inputs.
-fn generator(seed: u64) -> impl FnMut() -> u64 {
+pub(super) fn generator(seed: u64) -> impl FnMut() -> u64 {
     let mut state = seed;
     move || {
         state ^= state >> 12;

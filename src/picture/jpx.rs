@@ -101,9 +101,9 @@ pub(super) fn load(doc: &Document, stream: &Stream, rendering: Rendering) -> Res
                 .collect()
         });
     let premultiplied = embedded == 2;
-    // The colors of the samples of another space, computed once each.
+    // The colors of the samples of another space.
     let mut colors = match &space {
-        Space::Other(other) => Some(Colors::new(other, rendering)),
+        Space::Other(other) => Some(Colors::new(other, rendering, width * height)),
         _ => None,
     };
     let mut rgb = vec![0u8; width * height * 3];
