@@ -470,6 +470,14 @@ pub(crate) struct Colors<'s> {
     rendering: Rendering,
     ranges: Vec<[Fixed; 2]>,
     table: HashMap<[u8; crate::content::MAX_COMPONENTS], [u8; 3]>,
+    /// Trial: the last color of each slot, by the packed components.
+    slots: Vec<(u64, [u8; 3])>,
+    shift: u32,
+}
+
+/// Trial: a number of the environment, read once.
+fn trial(name: &str) -> usize {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 impl<'s> Colors<'s> {
@@ -489,28 +497,45 @@ impl<'s> Colors<'s> {
             rendering,
             ranges,
             table: HashMap::new(),
+            slots: match trial("SHEM_BITS") {
+                0 => Vec::new(),
+                bits => vec![(0, [0; 3]); 1 << bits],
+            },
+            shift: 64 - trial("SHEM_BITS") as u32,
         }
     }
 
     /// The color of 8-bit components, each mapped to its range.
     pub(crate) fn get(&mut self, comps: &[u8]) -> Result<[u8; 3]> {
+        if !self.slots.is_empty() && comps.len() < 8 {
+            let key = comps.iter().fold(1u64, |k, &c| k << 8 | u64::from(c));
+            let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize;
+            if self.slots[slot].0 == key {
+                return Ok(self.slots[slot].1);
+            }
+            let color = self.convert(comps)?;
+            self.slots[slot] = (key, color);
+            return Ok(color);
+        }
         let mut key = [0u8; crate::content::MAX_COMPONENTS];
         key[..comps.len()].copy_from_slice(comps);
         if let Some(&color) = self.table.get(&key) {
             return Ok(color);
         }
+        let color = self.convert(comps)?;
+        if self.table.len() < MAX_COLORS {
+            self.table.insert(key, color);
+        }
+        Ok(color)
+    }
+
+    fn convert(&self, comps: &[u8]) -> Result<[u8; 3]> {
         let last = Fixed::from_int(255)?;
         let mut values = [Fixed::ZERO; crate::content::MAX_COMPONENTS];
         for ((&c, &[lo, hi]), out) in comps.iter().zip(&self.ranges).zip(&mut values) {
             *out = interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)?;
         }
-        let color = self
-            .space
-            .rgb_with(&values[..comps.len()], self.rendering)?;
-        if self.table.len() < MAX_COLORS {
-            self.table.insert(key, color);
-        }
-        Ok(color)
+        self.space.rgb_with(&values[..comps.len()], self.rendering)
     }
 }
 
@@ -656,9 +681,27 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
                 }
             }
             Space::Other(other) => {
-                let mut colors = Colors::with_ranges(other, rendering, ranges);
-                for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
-                    out.copy_from_slice(&colors.get(comp)?);
+                let convert = |bytes: &[u8], rgb: &mut [u8]| -> Result<()> {
+                    let mut colors = Colors::with_ranges(other, rendering, ranges.clone());
+                    for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
+                        out.copy_from_slice(&colors.get(comp)?);
+                    }
+                    Ok(())
+                };
+                let threads = trial("SHEM_THREADS");
+                if threads > 1 && width * height >= 1 << 18 {
+                    let pixels = (width * height).div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let tasks: Vec<_> = bytes
+                            .chunks(pixels * n)
+                            .zip(rgb.chunks_mut(pixels * 3))
+                            .map(|(b, o)| scope.spawn(|| convert(b, o)))
+                            .collect();
+                        // the error of the first pixel that has one
+                        tasks.into_iter().try_for_each(|t| t.join().expect("a color task"))
+                    })?;
+                } else {
+                    convert(bytes, &mut rgb)?;
                 }
             }
         }
