@@ -8,6 +8,7 @@ mod adr0061;
 mod adr0070;
 mod adr0071;
 mod adr0134;
+mod adr0149;
 
 /// `floor(n × m / d)` by i128 when it fits, for the comparison.
 fn slow(n: i128, m: i128, d: i128) -> (i128, i128) {

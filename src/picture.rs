@@ -459,22 +459,88 @@ fn opacity_at_centers(mask: &Mask, width: usize, height: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The most colors of samples that the decoding of an image keeps
-/// (docs/adr/0066).
+/// The most colors that the table of an image of more than
+/// [`DIRECT_COMPONENTS`] components keeps (docs/adr/0066).
 const MAX_COLORS: usize = 1 << 16;
 
-/// The colors of the samples of a space other than the device spaces,
-/// computed once each up to [`MAX_COLORS`] of them (docs/adr/0066).
+/// The most slots of a direct-mapped table (docs/adr/0149).
+const MAX_SLOTS: usize = 1 << 20;
+
+/// The most components whose bytes fit in the `u64` key of a direct-mapped
+/// table with its leading 1 (docs/adr/0149).
+const DIRECT_COMPONENTS: usize = 7;
+
+/// The converted colors of an image, never iterated (docs/adr/0149).
+enum ColorTable {
+    /// Up to 7 components: the last color of each slot, by the packed
+    /// components (0 for an empty slot).
+    Direct {
+        slots: Vec<(u64, [u8; 3])>,
+        shift: u32,
+    },
+    /// 8 components or more: up to [`MAX_COLORS`] colors.
+    Keyed(HashMap<[u8; crate::content::MAX_COMPONENTS], [u8; 3]>),
+}
+
+impl ColorTable {
+    /// The table of an image of `pixels` pixels: as many slots, rounded up
+    /// to a power of two within 2 to [`MAX_SLOTS`].
+    fn new(components: usize, pixels: usize) -> ColorTable {
+        if components > DIRECT_COMPONENTS {
+            return ColorTable::Keyed(HashMap::new());
+        }
+        let count = pixels.clamp(2, MAX_SLOTS).next_power_of_two();
+        ColorTable::Direct {
+            slots: vec![(0, [0; 3]); count],
+            shift: u64::BITS - count.trailing_zeros(),
+        }
+    }
+
+    /// The color of `comps`: that of the table, or that of `convert`, which
+    /// the table then keeps. An error leaves the table as it was.
+    fn color(
+        &mut self,
+        comps: &[u8],
+        convert: impl FnOnce() -> Result<[u8; 3]>,
+    ) -> Result<[u8; 3]> {
+        match self {
+            ColorTable::Direct { slots, shift } => {
+                let key = comps.iter().fold(1, |key, &c| key << 8 | u64::from(c));
+                let slot = &mut slots[(key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> *shift) as usize];
+                if slot.0 != key {
+                    *slot = (key, convert()?);
+                }
+                Ok(slot.1)
+            }
+            ColorTable::Keyed(table) => {
+                let mut key = [0u8; crate::content::MAX_COMPONENTS];
+                key[..comps.len()].copy_from_slice(comps);
+                if let Some(&color) = table.get(&key) {
+                    return Ok(color);
+                }
+                let color = convert()?;
+                if table.len() < MAX_COLORS {
+                    table.insert(key, color);
+                }
+                Ok(color)
+            }
+        }
+    }
+}
+
+/// The colors of the samples of a space other than the device spaces, kept
+/// in a [`ColorTable`] (docs/adr/0066, docs/adr/0149).
 pub(crate) struct Colors<'s> {
     space: &'s ColorSpace,
     rendering: Rendering,
     ranges: Vec<[Fixed; 2]>,
-    table: HashMap<[u8; crate::content::MAX_COMPONENTS], [u8; 3]>,
+    table: ColorTable,
 }
 
 impl<'s> Colors<'s> {
-    pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering) -> Colors<'s> {
-        Colors::with_ranges(space, rendering, space.ranges())
+    /// The colors of an image of `pixels` pixels.
+    pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering, pixels: usize) -> Colors<'s> {
+        Colors::with_ranges(space, rendering, space.ranges(), pixels)
     }
 
     /// The colors of 8-bit components mapped to `ranges`, those of the
@@ -483,34 +549,27 @@ impl<'s> Colors<'s> {
         space: &'s ColorSpace,
         rendering: Rendering,
         ranges: Vec<[Fixed; 2]>,
+        pixels: usize,
     ) -> Colors<'s> {
         Colors {
             space,
             rendering,
             ranges,
-            table: HashMap::new(),
+            table: ColorTable::new(space.components(), pixels),
         }
     }
 
     /// The color of 8-bit components, each mapped to its range.
     pub(crate) fn get(&mut self, comps: &[u8]) -> Result<[u8; 3]> {
-        let mut key = [0u8; crate::content::MAX_COMPONENTS];
-        key[..comps.len()].copy_from_slice(comps);
-        if let Some(&color) = self.table.get(&key) {
-            return Ok(color);
-        }
-        let last = Fixed::from_int(255)?;
-        let mut values = [Fixed::ZERO; crate::content::MAX_COMPONENTS];
-        for ((&c, &[lo, hi]), out) in comps.iter().zip(&self.ranges).zip(&mut values) {
-            *out = interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)?;
-        }
-        let color = self
-            .space
-            .rgb_with(&values[..comps.len()], self.rendering)?;
-        if self.table.len() < MAX_COLORS {
-            self.table.insert(key, color);
-        }
-        Ok(color)
+        let (space, rendering, ranges) = (self.space, self.rendering, &self.ranges);
+        self.table.color(comps, || {
+            let last = Fixed::from_int(255)?;
+            let mut values = [Fixed::ZERO; crate::content::MAX_COMPONENTS];
+            for ((&c, &[lo, hi]), out) in comps.iter().zip(ranges).zip(&mut values) {
+                *out = interpolate(Fixed::from_int(i64::from(c))?, Fixed::ZERO, last, lo, hi)?;
+            }
+            space.rgb_with(&values[..comps.len()], rendering)
+        })
     }
 }
 
@@ -656,7 +715,7 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
                 }
             }
             Space::Other(other) => {
-                let mut colors = Colors::with_ranges(other, rendering, ranges);
+                let mut colors = Colors::with_ranges(other, rendering, ranges, width * height);
                 for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
                     out.copy_from_slice(&colors.get(comp)?);
                 }
@@ -665,7 +724,12 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
     } else {
         let mut comps = [0u8; crate::content::MAX_COMPONENTS];
         let mut colors = match &space {
-            Space::Other(other) => Some(Colors::with_ranges(other, rendering, ranges)),
+            Space::Other(other) => Some(Colors::with_ranges(
+                other,
+                rendering,
+                ranges,
+                width * height,
+            )),
             _ => None,
         };
         let mut convert_pixel = |out: &mut [u8],
