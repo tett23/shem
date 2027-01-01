@@ -1,6 +1,6 @@
 # ADR 0066: ICC のプロファイルによる色の変換とレンダリングインテント
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0149-look-image-colors-up-in-a-direct-mapped-table.md"],"part":"変換（画像の表）"}]
 
 ## 文脈
 

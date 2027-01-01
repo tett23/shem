@@ -1,6 +1,6 @@
 # ADR 0149: 描画の画像の色変換で、変換済みの色を直接引ける表に覚える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
