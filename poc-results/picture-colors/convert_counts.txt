@@ -1,0 +1,48 @@
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=
+   1 colors: slots=0 pixels=12680895 converted=8732439
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=16
+   1 colors: slots=65536 pixels=12680895 converted=2658921
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=18
+   1 colors: slots=262144 pixels=12680895 converted=945973
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=20
+   1 colors: slots=1048576 pixels=12680895 converted=351686
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=22
+   1 colors: slots=4194304 pixels=12680895 converted=317770
+== urn-uuid-07180000-0000-4000-8000-000000000001.pdf bits=24
+   1 colors: slots=16777216 pixels=12680895 converted=314762
+== monet-catalog.pdf bits=
+   1 colors: slots=0 pixels=11039452 converted=6467262
+   1 colors: slots=0 pixels=12680895 converted=8732439
+   2 colors: slots=0 pixels=13524992 converted=8624882
+   1 colors: slots=0 pixels=2610000 converted=1526453
+   1 colors: slots=0 pixels=8661000 converted=3953843
+== monet-catalog.pdf bits=16
+   1 colors: slots=65536 pixels=11039452 converted=5554193
+   1 colors: slots=65536 pixels=12680895 converted=2658921
+   2 colors: slots=65536 pixels=13524992 converted=7741920
+   1 colors: slots=65536 pixels=2610000 converted=698722
+   1 colors: slots=65536 pixels=8661000 converted=2544899
+== monet-catalog.pdf bits=18
+   1 colors: slots=262144 pixels=11039452 converted=2460570
+   1 colors: slots=262144 pixels=12680895 converted=945973
+   2 colors: slots=262144 pixels=13524992 converted=3724672
+   1 colors: slots=262144 pixels=2610000 converted=386859
+   1 colors: slots=262144 pixels=8661000 converted=1163237
+== monet-catalog.pdf bits=20
+   1 colors: slots=1048576 pixels=11039452 converted=774503
+   1 colors: slots=1048576 pixels=12680895 converted=351686
+   2 colors: slots=1048576 pixels=13524992 converted=1160876
+   1 colors: slots=1048576 pixels=2610000 converted=277062
+   1 colors: slots=1048576 pixels=8661000 converted=551027
+== monet-catalog.pdf bits=22
+   1 colors: slots=4194304 pixels=11039452 converted=584685
+   1 colors: slots=4194304 pixels=12680895 converted=317770
+   2 colors: slots=4194304 pixels=13524992 converted=803125
+   1 colors: slots=4194304 pixels=2610000 converted=267342
+   1 colors: slots=4194304 pixels=8661000 converted=476610
+== monet-catalog.pdf bits=24
+   1 colors: slots=16777216 pixels=11039452 converted=541884
+   1 colors: slots=16777216 pixels=12680895 converted=314762
+   2 colors: slots=16777216 pixels=13524992 converted=672832
+   1 colors: slots=16777216 pixels=8661000 converted=456562
+   1 colors: slots=4194304 pixels=2610000 converted=267342

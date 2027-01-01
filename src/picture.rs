@@ -473,6 +473,22 @@ pub(crate) struct Colors<'s> {
     /// Trial: the last color of each slot, by the packed components.
     slots: Vec<(u64, [u8; 3])>,
     shift: u32,
+    /// Trial: the pixels looked up and the colors converted.
+    gets: usize,
+    converts: usize,
+}
+
+impl Drop for Colors<'_> {
+    fn drop(&mut self) {
+        if trial("SHEM_COUNT") == 1 {
+            eprintln!(
+                "colors: slots={} pixels={} converted={}",
+                self.slots.len(),
+                self.gets,
+                self.converts
+            );
+        }
+    }
 }
 
 /// Trial: a number of the environment, read once.
@@ -514,17 +530,21 @@ impl<'s> Colors<'s> {
                 bits => vec![(0, [0; 3]); 1 << bits],
             },
             shift: 64 - bits,
+            gets: 0,
+            converts: 0,
         }
     }
 
     /// The color of 8-bit components, each mapped to its range.
     pub(crate) fn get(&mut self, comps: &[u8]) -> Result<[u8; 3]> {
+        self.gets += 1;
         if !self.slots.is_empty() && comps.len() < 8 {
             let key = comps.iter().fold(1u64, |k, &c| k << 8 | u64::from(c));
             let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize;
             if self.slots[slot].0 == key {
                 return Ok(self.slots[slot].1);
             }
+            self.converts += 1;
             let color = self.convert(comps)?;
             self.slots[slot] = (key, color);
             return Ok(color);
@@ -534,6 +554,7 @@ impl<'s> Colors<'s> {
         if let Some(&color) = self.table.get(&key) {
             return Ok(color);
         }
+        self.converts += 1;
         let color = self.convert(comps)?;
         if self.table.len() < MAX_COLORS {
             self.table.insert(key, color);
