@@ -477,12 +477,15 @@ pub(crate) struct Colors<'s> {
 
 /// Trial: a number of the environment, read once.
 fn trial(name: &str) -> usize {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 impl<'s> Colors<'s> {
-    pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering) -> Colors<'s> {
-        Colors::with_ranges(space, rendering, space.ranges())
+    pub(crate) fn new(space: &'s ColorSpace, rendering: Rendering, pixels: usize) -> Colors<'s> {
+        Colors::with_ranges(space, rendering, space.ranges(), pixels)
     }
 
     /// The colors of 8-bit components mapped to `ranges`, those of the
@@ -491,17 +494,26 @@ impl<'s> Colors<'s> {
         space: &'s ColorSpace,
         rendering: Rendering,
         ranges: Vec<[Fixed; 2]>,
+        pixels: usize,
     ) -> Colors<'s> {
+        // Trial: with SHEM_FIT, at most a slot for each pixel, rounded up
+        // to a power of two (at least 2).
+        let bits = match trial("SHEM_BITS") as u32 {
+            bits if trial("SHEM_FIT") == 1 => {
+                bits.min(pixels.next_power_of_two().trailing_zeros().max(1))
+            }
+            bits => bits,
+        };
         Colors {
             space,
             rendering,
             ranges,
             table: HashMap::new(),
-            slots: match trial("SHEM_BITS") {
+            slots: match bits {
                 0 => Vec::new(),
                 bits => vec![(0, [0; 3]); 1 << bits],
             },
-            shift: 64 - trial("SHEM_BITS") as u32,
+            shift: 64 - bits,
         }
     }
 
@@ -682,7 +694,8 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
             }
             Space::Other(other) => {
                 let convert = |bytes: &[u8], rgb: &mut [u8]| -> Result<()> {
-                    let mut colors = Colors::with_ranges(other, rendering, ranges.clone());
+                    let mut colors =
+                        Colors::with_ranges(other, rendering, ranges.clone(), rgb.len() / 3);
                     for (comp, out) in bytes.chunks_exact(n).zip(rgb.as_chunks_mut::<3>().0) {
                         out.copy_from_slice(&colors.get(comp)?);
                     }
@@ -698,7 +711,9 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
                             .map(|(b, o)| scope.spawn(|| convert(b, o)))
                             .collect();
                         // the error of the first pixel that has one
-                        tasks.into_iter().try_for_each(|t| t.join().expect("a color task"))
+                        tasks
+                            .into_iter()
+                            .try_for_each(|t| t.join().expect("a color task"))
                     })?;
                 } else {
                     convert(bytes, &mut rgb)?;
@@ -708,7 +723,12 @@ pub fn load_with(doc: &Document, stream: &Stream, rendering: Rendering) -> Resul
     } else {
         let mut comps = [0u8; crate::content::MAX_COMPONENTS];
         let mut colors = match &space {
-            Space::Other(other) => Some(Colors::with_ranges(other, rendering, ranges)),
+            Space::Other(other) => Some(Colors::with_ranges(
+                other,
+                rendering,
+                ranges,
+                width * height,
+            )),
             _ => None,
         };
         let mut convert_pixel = |out: &mut [u8],
