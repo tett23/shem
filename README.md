@@ -219,6 +219,8 @@ The command also stops, and publishes no TIFFs, if the PDF breaks one of these P
 
 `shem rip-check` reports the same rules under `inputConformance` for PDF/X-4 plans. See [ADR 0150](docs/adr/0150-stop-rip-on-four-more-pdf-x4-violations.md) for the exact conditions.
 
+On these plates, every pixel at the edge of a shape is either painted or not, and a line thinner than a pixel stays one pixel wide without gaps. `shem render` and `shem separate` lighten the pixels at the edges instead, so their edges and thin lines differ from the plates.
+
 ### Write separation plates
 
 In builds from the current source, `shem separate` writes each process and spot plate of the selected pages as a grayscale PNG. It needs no `plates.json` or job file.
