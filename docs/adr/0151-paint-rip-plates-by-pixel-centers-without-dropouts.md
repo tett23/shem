@@ -1,6 +1,6 @@
 # ADR 0151: `shem rip` の版は、画素の中心で塗り、細い部分が消えないように補う
 
-Status: superseded-pending [{"part":"文字の輪郭のうち面積 0 の部分の塗りと切り抜き","by":["docs/adr/0153-leave-glyph-contours-without-area-out-of-rip-fills.md"],"kind":"replace"}]
+Status: superseded [{"part":"文字の輪郭のうち面積 0 の部分の塗りと切り抜き","by":["docs/adr/0153-leave-glyph-contours-without-area-out-of-rip-fills.md"],"kind":"replace"}]
 
 ## 文脈
 
