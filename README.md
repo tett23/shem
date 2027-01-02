@@ -248,7 +248,10 @@ The library uses system fonts only when given the directories (`Session::with_sy
 ### In the browser
 
 `shem.wasm` renders pages to RGBA in a browser (a Web Worker) or in Deno.
-It has no imports: `WebAssembly.instantiate(module, {})` loads it.
+It imports one function, `shem.stop`, which takes nothing and returns an integer.
+While it makes a soft proof, the module calls `shem.stop` many times a second; a number other than 0 stops the work.
+The call that was running then returns 0 with the message `stopped by the host`, and the document and the last separated page stay usable.
+A host that never stops the work passes `{ shem: { stop: () => 0 } }`, as in the example below.
 Its functions take and return 32-bit integers: pointers into its memory, lengths and numbers.
 
 The [Canvas adapter](wasm/proof.ts) takes the Wasm exports, an HTML Canvas, the open document number, the zero-based page, and optional CMYK ICC profile bytes.
@@ -268,7 +271,7 @@ Use `view.preview(settings)` for an approximate WebGL2 view during an interactio
 | `shem_error_ptr`, `shem_error_len` | none | the UTF-8 message of the last error |
 
 ```js
-const { exports: shem } = await WebAssembly.instantiate(module, {});
+const { exports: shem } = await WebAssembly.instantiate(module, { shem: { stop: () => 0 } });
 const ptr = shem.shem_alloc(pdf.length);
 new Uint8Array(shem.memory.buffer, ptr, pdf.length).set(pdf);
 const doc = shem.shem_open(ptr, pdf.length, 144);

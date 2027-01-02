@@ -19,6 +19,7 @@ impl Renderer<'_> {
     pub(super) fn run_ops(&mut self, ops: &[Op<'_>]) -> Result<()> {
         let outer = (self.glyph_serial, std::mem::take(&mut self.glyph_plans));
         let result = ops.iter().enumerate().try_for_each(|(k, op)| {
+            crate::stop::check()?;
             if matches!(op.operator, Operator::BeginText) {
                 self.prepare_text(&ops[k + 1..])
                     .map_err(|e| e.at_offset(op.offset))?;

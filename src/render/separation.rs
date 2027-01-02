@@ -757,6 +757,9 @@ impl Renderer<'_> {
                     height,
                     &mut renderer.scratch,
                     |y, x0, alphas| {
+                        if crate::stop::requested() {
+                            return;
+                        }
                         let (range, clips) = match clip {
                             None => (x0..x0 + alphas.len(), None),
                             Some(c) => match c.span(y, x0, x0 + alphas.len()) {
@@ -794,6 +797,9 @@ impl Renderer<'_> {
                 height,
                 &mut renderer.scratch,
                 |y, x0, alphas| {
+                    if crate::stop::requested() {
+                        return;
+                    }
                     let (range, clips) = match clip {
                         None => (x0..x0 + alphas.len(), None),
                         Some(c) => match c.span(y, x0, x0 + alphas.len()) {

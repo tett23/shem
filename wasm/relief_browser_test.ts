@@ -205,7 +205,7 @@ function once(canvas: HTMLCanvasElement, name: string): Promise<void> {
   });
 }
 
-/** Headless-browser smoke test. Load a built module with no imports.
+/** Headless-browser smoke test. Load a built module.
  * Supply the same PDF to this test and the RIP CLI to compare TIFFs.
  */
 export async function runReliefBrowserTest(
@@ -214,8 +214,9 @@ export async function runReliefBrowserTest(
 ) {
   adr0097_i1_a1_relief_normal();
   adr0097_i2_varnish();
-  const compiled = (await WebAssembly.instantiate(module, {}))
-    .exports as unknown as Exports;
+  const compiled =
+    (await WebAssembly.instantiate(module, { shem: { stop: () => 0 } }))
+      .exports as unknown as Exports;
   let separations = 0;
   const wasm: Exports = {
     ...compiled,

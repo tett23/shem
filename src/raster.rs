@@ -1071,6 +1071,9 @@ pub fn visit_coverage(
     mut visit: impl FnMut(usize, usize, u8),
 ) {
     visit_rows(path, rule, width, height, scratch, |y, x0, alphas| {
+        if crate::stop::requested() {
+            return;
+        }
         alphas
             .iter()
             .zip(x0..)
@@ -1868,6 +1871,9 @@ pub fn stroke_styled_into<C: Coord>(
     });
     let round_cap = round.filter(|_| style.cap == Cap::Round);
     path.subpaths().for_each(|s| {
+        if crate::stop::requested() {
+            return;
+        }
         let points = s.points;
         if points.iter().all(|&p| p == points[0]) {
             let on = style.dash.is_empty() || Dashes::start(style.dash, style.phase).on();

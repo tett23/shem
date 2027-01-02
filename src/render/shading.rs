@@ -476,6 +476,7 @@ impl Shading {
                 corners(&inverse, size)?;
                 let points = Points::new(&inverse);
                 rows.clone().try_for_each(|y| {
+                    crate::stop::check()?;
                     let mut row = points.row(x0, y)?;
                     (x0..x1).try_for_each(|x| {
                         let (u, v) = row.next()?;
@@ -503,6 +504,7 @@ impl Shading {
                 let points = Points::new(&inverse);
                 let mut axis = geometry.axis(&points, &corners);
                 rows.clone().try_for_each(|y| {
+                    crate::stop::check()?;
                     let mut row = points.row(x0, y)?;
                     axis.iter_mut().for_each(Axis::restart);
                     (x0..x1).try_for_each(|x| {

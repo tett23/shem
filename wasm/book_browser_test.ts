@@ -60,10 +60,11 @@ async function waitFor<T>(read: () => T | undefined): Promise<T> {
   throw new Error("The preview did not update.");
 }
 
-/** Run from a browser with the built, import-free shem Wasm module. */
+/** Run from a browser with the built shem Wasm module. */
 export async function runBookBrowserTest(module: WebAssembly.Module) {
-  const wasm = (await WebAssembly.instantiate(module, {}))
-    .exports as unknown as BookPdfExports;
+  const wasm =
+    (await WebAssembly.instantiate(module, { shem: { stop: () => 0 } }))
+      .exports as unknown as BookPdfExports;
   let rejectedContext: WebGL2RenderingContext | null = null;
   const unavailableProof = openBookPreviewPdf(
     wasm,

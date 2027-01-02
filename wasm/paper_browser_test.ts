@@ -36,8 +36,9 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
 export async function adr0110_i1_i2_paper_white_reuses_planes(
   module: WebAssembly.Module,
 ): Promise<void> {
-  const compiled = (await WebAssembly.instantiate(module, {}))
-    .exports as unknown as Exports;
+  const compiled =
+    (await WebAssembly.instantiate(module, { shem: { stop: () => 0 } }))
+      .exports as unknown as Exports;
   let separations = 0;
   const wasm: Exports = {
     ...compiled,

@@ -4,6 +4,7 @@ use super::Module;
 use crate::color::{DisplaySpace, Simulation};
 use crate::fixed::Fixed;
 use crate::render::{PageGeometry, ProofImage, ProofPage, Session};
+use crate::stop;
 use std::fmt::Write;
 
 pub(super) struct Prepared {
@@ -64,7 +65,9 @@ impl Module {
             return self.fail(format!("no such document: {doc}"));
         };
         let session = Session::from_pages(&opened.doc, &opened.pages, opened.dpi);
-        match session.render_proof_page(page as usize, profile) {
+        match stop::listen(self.stop, || {
+            session.render_proof_page(page as usize, profile)
+        }) {
             Ok((proof, geometry)) => {
                 let opened = self.docs.get_mut(&doc).expect("the opened document");
                 opened.proof = Some(Prepared::new(proof, geometry));
@@ -79,7 +82,7 @@ impl Module {
             return self.fail("there is no separated page to preview");
         };
         if prepared.approximate.is_none() {
-            match prepared.page.preview_data() {
+            match stop::listen(self.stop, || prepared.page.preview_data()) {
                 Ok(data) => prepared.approximate = Some(data),
                 Err(error) => return self.fail(error.to_string()),
             }
@@ -179,10 +182,10 @@ impl Module {
         let Some(generation) = opened.generation.checked_add(1) else {
             return self.fail("soft-proof generation limit reached");
         };
-        let image = match paper {
+        let image = stop::listen(self.stop, || match paper {
             Some(paper) => proof.page.image_with_paper_white(&visible, paper, space),
             None => proof.page.image(&visible, simulation, space),
-        };
+        });
         match image {
             Ok(image) => {
                 opened.generation = generation;
@@ -289,5 +292,95 @@ mod tests {
         assert_eq!(module.proof_encode(doc, first), 0);
         assert!(module.proof_bytes(doc, first, false).is_none());
         assert_eq!(module.proof_encode(doc, second), 1);
+    }
+
+    thread_local! {
+        /// The checks left before a stop is asked for.
+        static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+
+    fn after_the_checks_left() -> bool {
+        LEFT.set(LEFT.get().saturating_sub(1));
+        LEFT.get() == 0
+    }
+
+    fn separated(module: &Module, doc: u32) -> (String, Vec<Vec<u16>>) {
+        let planes = (0..).map_while(|i| module.proof_plane(doc, i).map(<[u16]>::to_vec));
+        (
+            module.proof_manifest(doc).unwrap().to_owned(),
+            planes.collect(),
+        )
+    }
+
+    /// A page of images, ICC profiles, paths and text, stopped at checks all
+    /// over its separation and then separated on the same document.
+    #[test]
+    fn adr0152_i2_i3_a_stopped_separation_leaves_the_document_and_the_last_page() {
+        let pdf = include_bytes!("../../tests/fixtures/golem/figures.pdf");
+        let profile = include_bytes!("../../tests/fixtures/separation/cmyk-lab.icc");
+        let open = || {
+            let mut module = Module::stopping(after_the_checks_left);
+            let input = module.alloc(pdf.len());
+            module.input_mut(input).unwrap().copy_from_slice(pdf);
+            let doc = module.open(input, pdf.len(), 36);
+            let condition = module.alloc(profile.len());
+            module
+                .input_mut(condition)
+                .unwrap()
+                .copy_from_slice(profile);
+            (module, doc, condition)
+        };
+        let prepare = |module: &mut Module, doc, page, condition, left| {
+            LEFT.set(left);
+            let done = module.proof_prepare(doc, page, condition, profile.len());
+            (done, usize::MAX - LEFT.get())
+        };
+        let (mut module, doc, condition) = open();
+        let (done, checks) = prepare(&mut module, doc, 0, condition, usize::MAX);
+        assert_eq!(done, 1, "{}", module.error());
+        let expected = separated(&module, doc);
+        assert!(checks > 100, "{checks}");
+
+        // Another page is held while the first one is stopped.
+        let (mut module, doc, condition) = open();
+        assert_eq!(
+            prepare(&mut module, doc, 1, condition, usize::MAX).0,
+            1,
+            "{}",
+            module.error()
+        );
+        let held = separated(&module, doc);
+        for left in (1..8).chain((8..checks).step_by(checks / 16)) {
+            // A new document: nothing is kept yet when it is stopped.
+            let (mut fresh, doc2, condition2) = open();
+            for (module, doc, condition) in [
+                (&mut module, doc, condition),
+                (&mut fresh, doc2, condition2),
+            ] {
+                assert_eq!(prepare(module, doc, 0, condition, left).0, 0, "{left}");
+                assert_eq!(module.error(), "stopped by the host");
+            }
+            assert_eq!(separated(&module, doc), held);
+            assert!(fresh.proof_manifest(doc2).is_none());
+            assert_eq!(prepare(&mut fresh, doc2, 0, condition2, usize::MAX).0, 1);
+            assert_eq!(separated(&fresh, doc2), expected, "{left}");
+        }
+        let (mut fresh, doc2, condition2) = open();
+        assert_eq!(prepare(&mut fresh, doc2, 0, condition2, checks).0, 0);
+        assert_eq!(fresh.error(), "stopped by the host", "at the last check");
+
+        assert_eq!(prepare(&mut module, doc, 0, condition, usize::MAX).0, 1);
+        assert_eq!(separated(&module, doc), expected);
+
+        // A stopped image leaves the confirmed one.
+        let visible = module.alloc(4);
+        module.input_mut(visible).unwrap().fill(1);
+        let first = module.proof_render(doc, visible, 4, 0, 0);
+        assert!(first > 0, "{}", module.error());
+        let confirmed = module.proof_bytes(doc, first, false).unwrap().to_vec();
+        LEFT.set(1);
+        assert_eq!(module.proof_render(doc, visible, 4, 3, 0), 0);
+        assert_eq!(module.error(), "stopped by the host");
+        assert_eq!(module.proof_bytes(doc, first, false), Some(&confirmed[..]));
     }
 }

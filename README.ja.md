@@ -259,7 +259,10 @@ macOS では `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/
 ### ブラウザで使う
 
 `shem.wasm` は、ブラウザ（Web Worker）か Deno の中で、ページを RGBA に描く。
-import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
+import は、引数がなく整数を返す関数 `shem.stop` の一つである。
+モジュールは、校正の計算の間、`shem.stop` を 1 秒に何度も呼び、0 でない数が返ると計算をやめる。
+そのとき、走っていた関数は 0 を返し、メッセージは `stopped by the host` になる。文書と、最後に分版したページは、そのまま使える。
+計算を止めないホストは、下の例のように `{ shem: { stop: () => 0 } }` を渡す。
 関数は 32 ビットの整数（メモリの中のポインタ、長さ、番号）を受け取って返す。
 
 [Canvas アダプター](wasm/proof.ts) に wasm のエクスポート、HTML Canvas、開いた文書の番号、0 始まりのページと、必要なら CMYK の ICC プロファイルをバイト列で渡す。
@@ -279,7 +282,7 @@ import はなく、`WebAssembly.instantiate(module, {})` で読み込める。
 | `shem_error_ptr`、`shem_error_len` | なし | 最後のエラーの UTF-8 の文 |
 
 ```js
-const { exports: shem } = await WebAssembly.instantiate(module, {});
+const { exports: shem } = await WebAssembly.instantiate(module, { shem: { stop: () => 0 } });
 const ptr = shem.shem_alloc(pdf.length);
 new Uint8Array(shem.memory.buffer, ptr, pdf.length).set(pdf);
 const doc = shem.shem_open(ptr, pdf.length, 144);
