@@ -1,6 +1,6 @@
 # ADR 0153: `shem rip` は、文字の輪郭のうち面積 0 の部分を塗らない
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
