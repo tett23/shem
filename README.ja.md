@@ -190,7 +190,7 @@ shem cover-preview --finishing finishing.json --box bleed --guides --pp jacket.p
 
 Rust の `shem::rip_input` は PDF を既存の描画経路で処理し、停止した工程と位置を返す。
 オフラインの GWG では、渡された配布 ZIP と PDF のハッシュを確認してから結果を分類する。
-PDF/X-4 の宣言と文書メタデータ、出力インテント、色材、グラフィックス状態、網点を含む対応範囲の入力規則も調べる。
+PDF/X-4 の宣言と文書メタデータ、出力インテント、色材、装置の色空間、注釈、レイヤー、グラフィックス状態、網点を含む対応範囲の入力規則も調べる。
 
 `rip::TiffJob::render_pdf` は、PDF を分版して網点や加工用の TIFF に変換し、文書全体の TIFF を返す。特色があれば、対応する Golem の `plates.json` を渡す。
 
@@ -220,6 +220,15 @@ shem rip book.pdf --plates plates.json --job job.json --output plates
 ```
 
 PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそろったときに、新しい出力ディレクトリにページ別の TIFF を公開する。埋め込まれていないフォントで空白を含む文字を示す PDF と、埋め込んだフォントの `.notdef`（フォントに無い文字のためのグリフ）を使う PDF では、エラーで止まり、TIFF を公開しない。空の四角（豆腐）を意図して印刷するには、□（U+25A1）などのフォントが持つ文字を使うか、四角をパスで描く。
+
+次のどれかの PDF/X-4 の規則に反する PDF でも、エラーで止まり、TIFF を公開しない。
+
+- 出力インテントと合わない装置の色空間で描いている。CMYK の出力インテントで DeviceRGB を使うものが代表である。色を CMYK に変換するか、ICC プロファイルを付ける。
+- 注釈が、裁ち落としまでのページの範囲に重なっている。見えないリンクも含む。印刷用のマークの注釈（`PrinterMark`）は、仕上がりの範囲に重なると止まる。注釈を消すか、範囲の外へ移す。
+- レイヤーの構成に、自動の切り替え（`AS`）があるか、`Name` が無い。レイヤーなしで PDF を書き出すか、構成を直す。
+- DeviceN の色空間に、同じ色材の名前が二つ以上ある。
+
+`shem rip-check` は、PDF/X-4 の計画で、同じ規則の判定を `inputConformance` に書く。正確な条件は [ADR 0150](docs/adr/0150-stop-rip-on-four-more-pdf-x4-violations.md) に記す。
 
 ### 版の書き出し
 

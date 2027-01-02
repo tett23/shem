@@ -349,6 +349,7 @@ Rust で同じ補正を行う入口は `ProofPage::image_with_paper_white` で�
 `shem rip INPUT.pdf --plates FILE --job FILE --output DIR [--profile [text|json]] [--profile-detail]` は、PDF と版指示、製版ジョブを読み込む（[ADR 0090](adr/0090-gpu-rip-preview.md)）。
 指定したジョブから描画範囲、dpi、版ごとの出力と発注条件を読み、PDF の CMYK 出力インテントを使う。
 製版前に PDF/X-4 の対応範囲の規則を検査する。適用される規則の違反または判定不能があれば TIFF を公開しない（[ADR 0101](adr/0101-align-pdf-x4-decisions-with-golem.md)）。
+印刷条件と合わない装置の色、紙面にかかる注釈、レイヤーの `AS`、DeviceN の重複した色材名でも止まる。条件と文面は[色、注釈とレイヤーの規則](#色注釈とレイヤーの規則)で定める。
 
 出力先は新しいディレクトリを指定する。
 すべてのページの TIFF を同じ親ディレクトリに作った一時ディレクトリへ書き、成功したときに一度のリネームで指定先に公開する。
@@ -561,7 +562,58 @@ Acrobat の観測を根拠にした規則はない。
 | 透明グループ | `transparency-group-color-space`、`transparency-blend-mode`（6.20） | 分版できないグループは RIP 未対応 | `2026-12-13-preflight-graphics/shem-op-icc-groups.pdf`、`shem-op-icc-groups-unisolated.pdf` |
 | ICC、OutputIntent | `output-intents`、`output-condition-identifier`、`output-profile-reference`、`output-profile-icc`（6.4.2.1）、`iccbased-profile-icc`、`iccbased-output-profile-identity`（6.4.3.3） | CMYK 出力変換の有無。明示したプロファイルが Catalog と異なれば RIP 未対応 | `2026-12-13-preflight-graphics/shem-catalog-present.pdf`、`shem-catalog-missing.pdf`、`shem-catalog-class.pdf` |
 | 特色と加工版 | `devicen.colorants`、`separation.definition`（6.4.3.4） | 版の用途、高さ、極性、TAC、網点、証跡を `plates.json`、`job.json` と検査計画で照合する | `2026-12-13-books.pdf`（同じ代替色の特色版）と、手で組んだ PDF |
+| 装置の色空間 | `device-color-space`（6.4.3.2） | 版に描ける色空間か | 手で組んだ PDF |
+| 注釈の矩形 | `annotation-rect`、`printer-mark-rect`（6.17） | なし | 手で組んだ PDF |
+| レイヤーの構成 | `optional-content.AS`、`optional-content.Name`（6.24） | なし | 手で組んだ PDF |
+| DeviceN の色材名 | `devicen.names`（6.1.1） | 版を選べるか | 手で組んだ PDF |
 | ExtGState、網点 | `extgstate.TR`、`extgstate.TR2`、`extgstate.HTP`、`halftone.name`、`halftone.type`（6.13） | 埋め込み網点を無視できるか、発注条件が埋め込み網点を求めるか | 手で組んだ PDF |
+
+#### 色、注釈とレイヤーの規則
+
+次の六つの規則は、違反の条件と内容を表のとおりとする（[ADR 0150](adr/0150-stop-rip-on-four-more-pdf-x4-violations.md)）。
+`rip` は、ほかの入力規則と同じく、`PDF/X-4 input violation: <規則 ID>: <内容>` のエラーで止まる。
+判定不能のときは、`violation` の代わりに `indeterminate` と書き、内容に読めなかった項目の名前を書く。
+
+| 規則 ID | 違反になる条件 | 内容 |
+| --- | --- | --- |
+| `device-color-space` | 印刷する要素を、印刷条件で使えない装置の色空間で描く | `DeviceRGB does not match the CMYK output condition` など |
+| `annotation-rect` | `TrapNet` と `PrinterMark` のほかの注釈の `Rect` が、紙面の枠と重なる | `a <Subtype> annotation overlaps the <枠の名前>` |
+| `printer-mark-rect` | `PrinterMark` の `Rect` が、TrimBox（無ければ ArtBox）と重なる | `a PrinterMark annotation overlaps the <枠の名前>` |
+| `optional-content.AS` | `OCProperties` の `D` か、`Configs` のどれかの構成に `AS` がある。空の配列も含む | `an optional content configuration has AS` |
+| `optional-content.Name` | 同じ構成に、`Name` の文字列が無い | `an optional content configuration has no Name` |
+| `devicen.names` | ファイルのどれかの DeviceN に、`None` を除いて同じ色材名が二つ以上ある。使われない DeviceN も調べる | `DeviceN names <名前> more than once` |
+
+印刷条件は、PDF/X の出力インテントの ICC プロファイルが表す色空間である。
+使える装置の色空間は、印刷条件ごとに次のとおりである。
+エラーの文面では、印刷条件を `CMYK`、`RGB`、`gray` と書く。
+
+| 印刷条件 | 使える装置の色空間 |
+| --- | --- |
+| CMYK | DeviceGray、DeviceCMYK |
+| RGB | DeviceRGB |
+| グレー | DeviceGray |
+
+`device-color-space` は、塗り、線、文字、画像マスク、画像、シェーディングを描くときの色空間を調べる。
+色空間を選んだだけで描かなければ、違反にしない。
+非表示のレイヤーの中も調べる。
+
+- 装置の色空間は、`DefaultGray`、`DefaultRGB`、`DefaultCMYK` で置き換えた後の色空間で判定する。Indexed と Pattern は、基底の色空間で判定する。
+- 色を指定せずに描いた要素は、初期値の DeviceGray で判定する。`DefaultGray` があれば置き換える。
+- Type3 を除くフォントの、描画モードが 3 か 7 の文字は調べない。Type3 の手続きの中は、描画モードによらず調べる。
+- Type3 の `d1` の手続きの中では、指定した色を描画で使わないので、文字を描いたときの色で判定する。ステンシルマスクでない画像は描かないので調べない。シェーディングは自分の色で描くので、その色空間で判定する。
+- `TrapNet` と `PrinterMark` のほかの注釈の外観と、ソフトマスクの画像とグループの内容は調べない。
+
+出力インテントから印刷条件が分からなければ、判定不能とする。
+
+`annotation-rect` の紙面の枠は BleedBox である。
+無ければ、TrimBox、ArtBox、CropBox、MediaBox の順に、最初にあるものを使う。
+`printer-mark-rect` では代わりの枠を使わず、TrimBox も ArtBox も無いページの `PrinterMark` は違反にしない。
+`Rect` と枠は、左下と右上の順に直してから比べ、面積のある重なりだけを違反にする。辺や角が接するだけなら違反にしない。
+注釈のフラグ、外観の有無と `OC` は、判定を変えない。
+`Annots`、注釈の `Subtype` か `Rect`、または枠を読めなければ、判定不能とする。
+
+レイヤーの規則では、null の `AS` を無いものとし、空の `Name` を認める。
+`D` が無いか、構成が辞書でなければ、判定不能とする。
 
 ジョブの JSON には `dpi`、`box`、版別の `plates` と `delivery` を指定する。
 出力プロファイルは PDF/X の出力インテントから選ぶ。

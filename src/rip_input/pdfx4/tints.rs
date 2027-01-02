@@ -1,4 +1,5 @@
-//! PDF object-level colorant checks for ISO 15930-7:2010 clause 6.4.3.4.
+//! PDF object-level colorant checks for ISO 15930-7:2010 clause 6.4.3.4, and
+//! the names of DeviceN of clause 6.1.1 (docs/adr/0150).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +10,12 @@ use super::{PdfRuleResult, Verdict, reserved};
 
 const COLORANTS: &str = "devicen.colorants";
 const SEPARATION: &str = "separation.definition";
+const NAMES: &str = "devicen.names";
+const RULES: [&str; 3] = [COLORANTS, SEPARATION, NAMES];
+
+fn clause(id: &str) -> &'static str {
+    if id == NAMES { "6.1.1" } else { "6.4.3.4" }
+}
 
 pub(super) fn inspect_tints(doc: &Document, pages: &[Page]) -> Vec<PdfRuleResult> {
     let page_numbers: BTreeMap<_, _> = pages
@@ -26,24 +33,17 @@ pub(super) fn inspect_tints(doc: &Document, pages: &[Page]) -> Vec<PdfRuleResult
         match doc.load(object) {
             Ok(value) => checker.object(&value),
             Err(error) => {
-                checker.record(
-                    COLORANTS,
-                    Verdict::Indeterminate,
-                    Some(error.message().into()),
-                );
-                checker.record(
-                    SEPARATION,
-                    Verdict::Indeterminate,
-                    Some(error.message().into()),
-                );
+                for id in RULES {
+                    checker.record(id, Verdict::Indeterminate, Some(error.message().into()));
+                }
             }
         }
     }
-    for id in [COLORANTS, SEPARATION] {
+    for id in RULES {
         if !checker.results.iter().any(|rule| rule.id == id) {
             checker.results.push(PdfRuleResult::normative(
                 id,
-                "6.4.3.4",
+                clause(id),
                 None,
                 None,
                 Verdict::NotApplicable,
@@ -65,7 +65,7 @@ impl Checker<'_> {
     fn record(&mut self, id: &'static str, verdict: Verdict, reason: Option<String>) {
         self.results.push(PdfRuleResult::normative(
             id,
-            "6.4.3.4",
+            clause(id),
             self.context.0,
             Some(self.context.1),
             verdict,
@@ -84,6 +84,7 @@ impl Checker<'_> {
                         [Object::Name(kind), names, _, _, rest @ ..]
                             if kind == b"DeviceN" && rest.len() <= 1 =>
                         {
+                            self.names(names);
                             match self.device_n(names, rest.first()) {
                                 Ok(None) => self.record(COLORANTS, Verdict::NotApplicable, None),
                                 Ok(Some(missing)) if missing.is_empty() => {
@@ -114,6 +115,38 @@ impl Checker<'_> {
                 Object::Stream(stream) => pending.extend(stream.dict.values().rev()),
                 _ => {}
             }
+        }
+    }
+
+    /// The names of a DeviceN differ from each other, except for None
+    /// (ISO 32000-1 8.6.6.5).
+    fn names(&mut self, names: &Object) {
+        let names = match self.doc.resolve(names) {
+            Ok(Object::Array(names)) => names,
+            _ => {
+                let reason = "cannot read the DeviceN names";
+                self.record(NAMES, Verdict::Indeterminate, Some(reason.into()));
+                return;
+            }
+        };
+        let (mut seen, mut repeated) = (BTreeSet::new(), BTreeSet::new());
+        for name in &names {
+            let Ok(Object::Name(name)) = self.doc.resolve(name) else {
+                let reason = "cannot read a DeviceN name";
+                self.record(NAMES, Verdict::Indeterminate, Some(reason.into()));
+                return;
+            };
+            if name != b"None" && !seen.insert(name.clone()) {
+                repeated.insert(name);
+            }
+        }
+        if repeated.is_empty() {
+            self.record(NAMES, Verdict::Satisfied, None);
+        }
+        for name in repeated {
+            let name = String::from_utf8_lossy(&name);
+            let reason = format!("DeviceN names {name} more than once");
+            self.record(NAMES, Verdict::Violation, Some(reason));
         }
     }
 

@@ -730,6 +730,19 @@ impl Document {
             .collect()
     }
 
+    /// The CropBox of every page, which a page can inherit.
+    pub(crate) fn crop_boxes(&self) -> Result<Vec<Result<Option<[Fixed; 4]>>>> {
+        let leaves = self.page_leaves()?;
+        Ok(leaves
+            .iter()
+            .map(|(_, _, inherited)| {
+                self.inherited_value(&inherited.crop_box)?
+                    .map(|value| self.rectangle(&value))
+                    .transpose()
+            })
+            .collect())
+    }
+
     pub(crate) fn pages_with_box_sources(
         &self,
         jobs: std::num::NonZeroUsize,

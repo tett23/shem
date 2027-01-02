@@ -182,7 +182,7 @@ If `finishing.json` gives a die (round corners, a cut outline or windows), the t
 ### Inspect RIP inputs
 
 The `shem::rip_input` Rust module runs the existing renderer on a PDF and reports where it stops. Its offline GWG check verifies the supplied archive and PDF digests before classifying the result.
-The module checks supported PDF/X-4 input rules, including the PDF/X-4 declaration and document metadata, output intents, colorants, graphics state, and halftones.
+The module checks supported PDF/X-4 input rules, including the PDF/X-4 declaration and document metadata, output intents, colorants, device color spaces, annotations, layers, graphics state, and halftones.
 
 For a production job, `rip::TiffJob::render_pdf` separates and screens a PDF and returns the complete set of TIFFs. Supply the matching Golem `plates.json` for spot plates.
 
@@ -209,6 +209,15 @@ shem rip book.pdf --plates plates.json --job job.json --output plates
 ```
 
 The command uses the PDF's CMYK output intent. It publishes the complete set of page directories and plate TIFFs to a new output directory. If the PDF shows text, even spaces, in a font that it does not embed, or uses the `.notdef` glyph of an embedded font (the glyph for characters that the font lacks), the command stops with an error and publishes no TIFFs. To print an empty box on purpose, use a character that the font has, such as □ (U+25A1), or draw the box as a path.
+
+The command also stops, and publishes no TIFFs, if the PDF breaks one of these PDF/X-4 rules:
+
+- It paints in a device color space that the output intent does not allow, such as DeviceRGB with a CMYK output intent. Convert the color to CMYK, or attach an ICC profile to it.
+- An annotation, even an invisible link, overlaps the page up to its bleed, or a printer's mark annotation overlaps the trimmed page. Remove the annotation, or move it outside.
+- A layer configuration switches layers automatically (`AS`), or has no `Name`. Export the PDF without layers, or fix the configuration.
+- A DeviceN color space names the same colorant more than once.
+
+`shem rip-check` reports the same rules under `inputConformance` for PDF/X-4 plans. See [ADR 0150](docs/adr/0150-stop-rip-on-four-more-pdf-x4-violations.md) for the exact conditions.
 
 ### Write separation plates
 

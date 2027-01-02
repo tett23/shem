@@ -7,7 +7,7 @@ use crate::crypto::md5;
 use crate::error::Error;
 use crate::pdf::{Dict, Document, Object, Page, Ref, pdf_doc_char};
 
-use super::{PdfRuleResult, Verdict};
+use super::{PdfRuleResult, Verdict, catalog_object};
 
 const INTENT_CLAUSE: &str = "6.4.2.1";
 const ICC_CLAUSE: &str = "6.4.3.3";
@@ -107,13 +107,7 @@ fn output_stream(intent: &Intent) -> Result<&Object, Failure> {
 }
 
 pub(super) fn inspect(doc: &Document, _pages: &[Page]) -> Vec<PdfRuleResult> {
-    let catalog = doc
-        .trailer()
-        .get(b"Root".as_slice())
-        .and_then(|root| match root {
-            Object::Ref(reference) => Some(reference.num),
-            _ => None,
-        });
+    let catalog = catalog_object(doc);
     let intent = match catalog_intent(doc) {
         Ok(intent) => intent,
         Err(error) => {
