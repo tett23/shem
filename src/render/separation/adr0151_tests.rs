@@ -8,10 +8,10 @@ use crate::pdf::Document;
 use crate::render::{Session, tests::page_pdf};
 use std::collections::BTreeSet;
 
-const FULL: u16 = u16::MAX;
+pub(super) const FULL: u16 = u16::MAX;
 
 /// A page of 20 × 20 pixels on the plates of a RIP job.
-fn plates(resources: &str, content: &str, extra: &[&str]) -> Planar {
+pub(super) fn plates(resources: &str, content: &str, extra: &[&str]) -> Planar {
     pages(resources, content, extra).0
 }
 
@@ -31,7 +31,7 @@ fn pages(resources: &str, content: &str, extra: &[&str]) -> (Planar, Planar) {
 
 /// The pixels of a plane that are not blank, as (row, column), with the
 /// rows counted from the top; their values are all `value`.
-fn painted(page: &Planar, plane: usize, value: u16) -> BTreeSet<(usize, usize)> {
+pub(super) fn painted(page: &Planar, plane: usize, value: u16) -> BTreeSet<(usize, usize)> {
     page.planes[plane]
         .samples
         .iter()
@@ -44,7 +44,7 @@ fn painted(page: &Planar, plane: usize, value: u16) -> BTreeSet<(usize, usize)> 
         .collect()
 }
 
-fn block(
+pub(super) fn block(
     rows: std::ops::Range<usize>,
     columns: std::ops::Range<usize>,
 ) -> BTreeSet<(usize, usize)> {
@@ -52,7 +52,7 @@ fn block(
         .collect()
 }
 
-fn stream(entries: &str, data: &str) -> String {
+pub(super) fn stream(entries: &str, data: &str) -> String {
     format!(
         "<< {entries} /Length {} >>\nstream\n{data}\nendstream",
         data.len()

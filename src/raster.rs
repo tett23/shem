@@ -993,6 +993,10 @@ pub struct Scratch {
 }
 
 impl Scratch {
+    pub(crate) fn scan(&self) -> Scan {
+        self.scan
+    }
+
     /// The buffers of a page whose paths are scanned by `scan`.
     pub(crate) fn scanning(scan: Scan) -> Scratch {
         Scratch {
