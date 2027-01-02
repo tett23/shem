@@ -259,14 +259,14 @@ fn adr0090_a1_cli_leaves_no_output_for_a_late_pdf_error() {
 }
 
 #[path = "../common/production_text.rs"]
-mod production_text;
+pub(super) mod production_text;
 
 fn text_pdf(pages: &[String]) -> Vec<u8> {
     production_text::pdf(&icc_profile::fixture_profile(), pages)
 }
 
 /// Writes the inputs of a job of the process plates for this PDF.
-fn text_inputs(directory: &std::path::Path, pdf: &[u8]) -> [String; 3] {
+pub(super) fn text_inputs(directory: &std::path::Path, pdf: &[u8]) -> [String; 3] {
     let paths = ["book.pdf", "plates.json", "job.json"].map(|name| directory.join(name));
     let digest: String = shem::rip_input::digest(pdf)
         .into_iter()
@@ -282,7 +282,7 @@ fn text_inputs(directory: &std::path::Path, pdf: &[u8]) -> [String; 3] {
     paths.map(|path| path.to_str().unwrap().to_owned())
 }
 
-fn text_job(names: &[&str]) -> String {
+pub(super) fn text_job(names: &[&str]) -> String {
     let each = |value: &str| {
         names
             .iter()

@@ -1,6 +1,6 @@
 //! Tracks PDF/X-4 graphics rules without executing the renderer.
 
-use crate::content::{self, Op, Operator, Text, TextItem};
+use crate::content::{self, GlyphKind, Op, Operator, Text, TextItem};
 use crate::error::{Error, Result};
 use crate::font::Font as PdfFont;
 use crate::pdf::{Dict, Document, Object, Page, Ref, Stream};
@@ -18,6 +18,7 @@ const OPM: &str = "icc-overprint-mode";
 const ICC_USE: &str = "icc-profile-use";
 const GROUP: &str = "transparency-group-color-space";
 const BLEND: &str = "transparency-blend-mode";
+const DEVICE: &str = "device-color-space";
 const MAX_DEPTH: usize = 32;
 const MAX_STREAMS: usize = 10_000;
 const MAX_BYTES: usize = 64 << 20;
@@ -26,6 +27,9 @@ const MAX_BYTES: usize = 64 << 20;
 struct Paint {
     space: Result<Space>,
     pattern: Option<Vec<u8>>,
+    /// Whether no operator has set the color. `device-color-space` takes the
+    /// initial color of the state instead of `space` then.
+    initial: bool,
 }
 
 impl Default for Paint {
@@ -33,6 +37,7 @@ impl Default for Paint {
         Self {
             space: Ok(Space::Device(Device::Gray)),
             pattern: None,
+            initial: true,
         }
     }
 }
@@ -48,6 +53,13 @@ enum Font {
 struct State {
     fill: Paint,
     stroke: Paint,
+    /// The color space of the initial color, DeviceGray, after DefaultGray
+    /// of the outermost content; `None` before that content is read.
+    gray: Option<Result<Space>>,
+    /// The state that gives the colors of a `d1` glyph or of an uncolored
+    /// tiling pattern, whose own colors are ignored, and the resources with
+    /// its pattern.
+    ink: Option<Arc<(State, Dict)>>,
     op: Option<bool>,
     op_stroke: Option<bool>,
     opm: Option<bool>,
@@ -60,6 +72,8 @@ impl Default for State {
         Self {
             fill: Paint::default(),
             stroke: Paint::default(),
+            gray: None,
+            ink: None,
             op: Some(false),
             op_stroke: Some(false),
             opm: Some(false),
@@ -67,6 +81,29 @@ impl Default for State {
             font: Font::Unknown,
         }
     }
+}
+
+impl State {
+    fn paint(&self, side: Side) -> (&Paint, Option<bool>) {
+        match side {
+            Side::Fill => (&self.fill, self.op),
+            Side::Stroke => (&self.stroke, self.op_stroke),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Fill,
+    Stroke,
+}
+
+/// The rules that a part of the traversal reports: `device-color-space`,
+/// and all the others.
+#[derive(Clone, Copy)]
+struct Scope {
+    device: bool,
+    others: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +126,11 @@ struct Inspection<'a> {
     remaining_streams: usize,
     remaining_bytes: usize,
     saw_opm: bool,
+    /// Whether the page paints an element, and whether
+    /// `device-color-space` has a finding on it.
+    painted: bool,
+    saw_device: bool,
+    scope: Scope,
 }
 
 pub(super) fn inspect(doc: &Document, pages: &[Page]) -> Vec<PdfRuleResult> {
@@ -105,6 +147,12 @@ pub(super) fn inspect(doc: &Document, pages: &[Page]) -> Vec<PdfRuleResult> {
         remaining_streams: MAX_STREAMS,
         remaining_bytes: MAX_BYTES,
         saw_opm: false,
+        painted: false,
+        saw_device: false,
+        scope: Scope {
+            device: true,
+            others: true,
+        },
     };
     for page in pages {
         check.inspect_page(page);
@@ -121,11 +169,14 @@ impl<'a> Inspection<'a> {
         verdict: Verdict,
         reason: impl Into<String>,
     ) {
-        let clause = if matches!(rule, OPM | ICC_USE) {
-            "6.4.3.3"
-        } else {
-            "6.20"
+        let (clause, reported) = match rule {
+            DEVICE => ("6.4.3.2", self.scope.device),
+            OPM | ICC_USE => ("6.4.3.3", self.scope.others),
+            _ => ("6.20", self.scope.others),
         };
+        if !reported {
+            return;
+        }
         let reason = reason.into();
         if !self
             .reported
@@ -141,8 +192,68 @@ impl<'a> Inspection<'a> {
             verdict,
             Some(reason),
         ));
-        if rule == OPM {
-            self.saw_opm = true;
+        match rule {
+            OPM => self.saw_opm = true,
+            DEVICE => self.saw_device = true,
+            _ => {}
+        }
+    }
+
+    /// Runs a check for these rules only, of those of the scope now.
+    fn within(&mut self, device: bool, others: bool, check: impl FnOnce(&mut Self)) {
+        let before = self.scope;
+        self.scope = Scope {
+            device: before.device && device,
+            others: before.others && others,
+        };
+        if self.scope.device || self.scope.others {
+            check(self);
+        }
+        self.scope = before;
+    }
+
+    fn observe(&mut self, profile: &Object, object: u32) {
+        if self.scope.others {
+            self.profiles.observe(profile, self.page, object);
+        }
+    }
+
+    /// Checks the color space of a painted element (docs/adr/0150).
+    fn device(&mut self, space: &Result<Space>, object: u32) {
+        if !self.scope.device {
+            return;
+        }
+        self.painted = true;
+        match space {
+            Ok(space) => {
+                if let (Some(device), Some(condition)) = (space.device(), self.model)
+                    && !device.matches(condition)
+                {
+                    let condition = match &condition {
+                        b"CMYK" => "CMYK",
+                        b"RGB " => "RGB",
+                        _ => "gray",
+                    };
+                    self.report(
+                        DEVICE,
+                        object,
+                        Verdict::Violation,
+                        format!(
+                            "{} does not match the {condition} output condition",
+                            device.name()
+                        ),
+                    );
+                }
+            }
+            Err(error) => self.report(
+                DEVICE,
+                object,
+                Verdict::Indeterminate,
+                format!(
+                    "cannot read the color space of an element: {}",
+                    error.message()
+                ),
+            ),
         }
     }
 
@@ -151,7 +262,8 @@ impl<'a> Inspection<'a> {
         self.report(OPM, object, Verdict::Indeterminate, reason.clone());
         self.report(GROUP, object, Verdict::Indeterminate, reason.clone());
         self.report(BLEND, object, Verdict::Indeterminate, reason.clone());
-        self.report(ICC_USE, object, Verdict::Indeterminate, reason);
+        self.report(ICC_USE, object, Verdict::Indeterminate, reason.clone());
+        self.report(DEVICE, object, Verdict::Indeterminate, reason);
     }
 
     fn inspect_page(&mut self, page: &'a Page) {
@@ -161,6 +273,8 @@ impl<'a> Inspection<'a> {
         self.remaining_streams = MAX_STREAMS;
         self.remaining_bytes = MAX_BYTES;
         self.saw_opm = false;
+        self.painted = false;
+        self.saw_device = false;
         match self.doc.page_dictionary(page) {
             Ok(dict) => {
                 self.group(&dict, &page.resources, page.object, Group::Page);
@@ -182,6 +296,28 @@ impl<'a> Inspection<'a> {
                 Verdict::NotApplicable,
                 "no applicable four-color ICCBased overprint on this page",
             );
+        }
+        if self.model.is_none() {
+            self.report(
+                DEVICE,
+                page.object,
+                Verdict::Indeterminate,
+                "cannot read the output condition of the Catalog PDF/X output intent",
+            );
+        } else if !self.saw_device {
+            let verdict = if self.painted {
+                Verdict::Satisfied
+            } else {
+                Verdict::NotApplicable
+            };
+            self.findings.push(PdfRuleResult::normative(
+                DEVICE,
+                "6.4.3.2",
+                Some(self.page),
+                Some(page.object),
+                verdict,
+                None,
+            ));
         }
     }
 
@@ -296,15 +432,10 @@ impl<'a> Inspection<'a> {
                 "explicit calibrated blending color space",
             ),
             Ok(Space::Device(device)) => match self.model {
-                Some(model)
-                    if model == device.model()
-                        || (model == *b"CMYK" && matches!(device, Device::Gray)) =>
-                {
-                    (
-                        Verdict::Satisfied,
-                        "explicit device blending color space matches the output condition",
-                    )
-                }
+                Some(model) if device.matches(model) => (
+                    Verdict::Satisfied,
+                    "explicit device blending color space matches the output condition",
+                ),
                 Some(_) => (
                     Verdict::Violation,
                     "explicit device blending color space does not match the output condition",
@@ -315,7 +446,7 @@ impl<'a> Inspection<'a> {
                 ),
             },
             Ok(Space::Icc { stream, .. }) => {
-                self.profiles.observe(&stream, self.page, object);
+                self.observe(&stream, object);
                 blending_profile(self.doc, &stream)
             }
             Ok(_) => (
@@ -330,15 +461,26 @@ impl<'a> Inspection<'a> {
         self.report(GROUP, object, verdict, reason);
     }
 
-    fn paint(
-        &mut self,
-        paint: &Paint,
-        enabled: Option<bool>,
-        state: &State,
-        resources: &Dict,
-        object: u32,
-        depth: usize,
-    ) {
+    fn paint(&mut self, side: Side, state: &State, resources: &Dict, object: u32, depth: usize) {
+        let Some(ink) = &state.ink else {
+            self.paint_in(side, state, resources, object, depth);
+            return;
+        };
+        self.within(false, true, |check| {
+            check.paint_in(side, state, resources, object, depth)
+        });
+        self.within(true, false, |check| {
+            check.paint_in(side, &ink.0, &ink.1, object, depth)
+        });
+    }
+
+    /// Checks an element that is painted in the color of this state.
+    fn paint_in(&mut self, side: Side, state: &State, resources: &Dict, object: u32, depth: usize) {
+        let (paint, enabled) = state.paint(side);
+        match &state.gray {
+            Some(gray) if paint.initial => self.device(gray, object),
+            _ => self.device(&paint.space, object),
+        }
         let space = match &paint.space {
             Ok(space) => space,
             Err(error) => {
@@ -348,7 +490,7 @@ impl<'a> Inspection<'a> {
             }
         };
         if let Some(profile) = space.profile() {
-            self.profiles.observe(profile, self.page, object);
+            self.observe(profile, object);
         }
         if space.four_icc()
             && enabled != Some(false)
@@ -365,13 +507,7 @@ impl<'a> Inspection<'a> {
                 self.incomplete(object, "pattern painting has no selected pattern");
                 return;
             };
-            let mut nested = state.clone();
-            nested.fill = base.as_deref().map_or_else(Paint::default, |base| Paint {
-                space: Ok(base.clone()),
-                pattern: None,
-            });
-            nested.stroke = nested.fill.clone();
-            self.pattern(resources, name, nested, object, depth);
+            self.pattern(resources, name, base.as_deref(), state, object, depth);
         }
     }
 
@@ -401,10 +537,13 @@ impl<'a> Inspection<'a> {
 
     fn image(&mut self, dict: &Dict, resources: &Dict, state: &State, object: u32, depth: usize) {
         match self.doc.get(dict, "ImageMask") {
-            Ok(Some(Object::Bool(true))) => {
-                self.paint(&state.fill, state.op, state, resources, object, depth)
+            Ok(Some(Object::Bool(true))) => self.paint(Side::Fill, state, resources, object, depth),
+            // Where the colors are ignored, only stencil masks are drawn.
+            Ok(None | Some(Object::Bool(false))) => {
+                self.within(state.ink.is_none(), true, |check| {
+                    check.observe_space(dict, resources, object)
+                })
             }
-            Ok(None | Some(Object::Bool(false))) => self.observe_space(dict, resources, object),
             _ => self.incomplete(
                 object,
                 "cannot determine whether the image is an image mask",
@@ -413,17 +552,17 @@ impl<'a> Inspection<'a> {
     }
 
     fn observe_space(&mut self, dict: &Dict, resources: &Dict, object: u32) {
-        match dict
-            .get(b"ColorSpace".as_slice())
-            .map(|value| space(self.doc, resources, value, true, 0))
-            .transpose()
-        {
-            Ok(Some(space)) => {
+        let Some(value) = dict.get(b"ColorSpace".as_slice()) else {
+            return;
+        };
+        let space = space(self.doc, resources, value, true, 0);
+        self.device(&space, object);
+        match space {
+            Ok(space) => {
                 if let Some(profile) = space.profile() {
-                    self.profiles.observe(profile, self.page, object);
+                    self.observe(profile, object);
                 }
             }
-            Ok(None) => {}
             Err(error) => self.report(ICC_USE, object, Verdict::Indeterminate, error.message()),
         }
     }
@@ -435,16 +574,16 @@ impl<'a> Inspection<'a> {
                 if let Some(dict) = dict_of(&value) {
                     self.observe_space(dict, resources, at);
                 } else {
-                    self.report(
-                        ICC_USE,
-                        at,
-                        Verdict::Indeterminate,
-                        "shading is not a dictionary or stream",
-                    );
+                    self.shading_unreadable(at, "shading is not a dictionary or stream");
                 }
             }
-            Err(error) => self.report(ICC_USE, object, Verdict::Indeterminate, error.message()),
+            Err(error) => self.shading_unreadable(object, error.message()),
         }
+    }
+
+    fn shading_unreadable(&mut self, object: u32, reason: &str) {
+        self.report(ICC_USE, object, Verdict::Indeterminate, reason);
+        self.report(DEVICE, object, Verdict::Indeterminate, reason);
     }
 
     fn stream(
@@ -513,11 +652,13 @@ impl<'a> Inspection<'a> {
         }
     }
 
+    /// Checks a pattern whose color space has this base, painted in `outer`.
     fn pattern(
         &mut self,
         resources: &Dict,
         name: &[u8],
-        mut state: State,
+        base: Option<&Space>,
+        outer: &State,
         object: u32,
         depth: usize,
     ) {
@@ -533,8 +674,41 @@ impl<'a> Inspection<'a> {
             self.incomplete(at, "pattern is not a dictionary or stream");
             return;
         };
+        // A colored tiling pattern starts with the initial color.
+        let mut state = outer.clone();
+        state.fill = Paint {
+            space: Ok(base.cloned().unwrap_or(Space::Device(Device::Gray))),
+            ..Paint::default()
+        };
+        state.stroke = state.fill.clone();
+        state.gray = None;
+        state.ink = None;
         match self.doc.get(dict, "PatternType") {
             Ok(Some(Object::Int(1))) => {
+                match self.doc.get(dict, "PaintType") {
+                    Ok(Some(Object::Int(1))) => {}
+                    Ok(Some(Object::Int(2))) => {
+                        let paint = Paint {
+                            space: base.cloned().ok_or_else(|| {
+                                Error::new("an uncolored pattern has no underlying color space")
+                            }),
+                            pattern: None,
+                            initial: false,
+                        };
+                        let ink = State {
+                            fill: paint.clone(),
+                            stroke: paint,
+                            ..state.clone()
+                        };
+                        state.ink = Some(Arc::new((ink, Dict::new())));
+                    }
+                    _ => self.report(
+                        DEVICE,
+                        at,
+                        Verdict::Indeterminate,
+                        "cannot read the PaintType of a tiling pattern",
+                    ),
+                }
                 let (Object::Stream(stream), Ok(Some(resources))) =
                     (&value, self.doc.get_dict(dict, "Resources"))
                 else {
@@ -556,10 +730,8 @@ impl<'a> Inspection<'a> {
                     .and_then(dict_of)
                 {
                     Some(shading) => self.observe_space(shading, resources, at),
-                    None => self.report(
-                        ICC_USE,
+                    None => self.shading_unreadable(
                         at,
-                        Verdict::Indeterminate,
                         "shading pattern has no readable Shading dictionary",
                     ),
                 }
@@ -712,7 +884,11 @@ impl<'a> Inspection<'a> {
             _ => state.font = Font::Unknown,
         }
         match self.doc.get_dict(dict, "SMask") {
-            Ok(Some(mask)) => self.mask(&mask, state, object, depth),
+            // The standard does not settle whether 6.4.3.2 covers the groups of
+            // soft masks (docs/adr/0150).
+            Ok(Some(mask)) => {
+                self.within(false, true, |check| check.mask(&mask, state, object, depth))
+            }
             Ok(None) => {}
             Err(error) => {
                 // /None is the defined named value and contains no group.
@@ -797,6 +973,7 @@ impl<'a> Inspection<'a> {
                     return (false, false);
                 };
                 let mut seen = [false; 256];
+                let mut ink = state.ink.clone();
                 for code in bytes {
                     if std::mem::replace(&mut seen[usize::from(code)], true) {
                         continue;
@@ -807,13 +984,24 @@ impl<'a> Inspection<'a> {
                     }
                     self.remaining_streams -= 1;
                     match type3.procedure(self.doc, u16::from(code)) {
-                        Ok(Some(procedure)) => self.walk(
-                            procedure.ops.iter().cloned(),
-                            type3.resources().unwrap_or(resources),
-                            state.clone(),
-                            object,
-                            depth + 1,
-                        ),
+                        Ok(Some(procedure)) => {
+                            let mut state = state.clone();
+                            if procedure.kind == GlyphKind::Uncolored {
+                                state.ink = Some(
+                                    ink.get_or_insert_with(|| {
+                                        Arc::new((state.clone(), resources.clone()))
+                                    })
+                                    .clone(),
+                                );
+                            }
+                            self.walk(
+                                procedure.ops.iter().cloned(),
+                                type3.resources().unwrap_or(resources),
+                                state,
+                                object,
+                                depth + 1,
+                            )
+                        }
                         Ok(None) => {}
                         Err(error) => self.incomplete(object, error.message()),
                     }
@@ -842,6 +1030,15 @@ impl<'a> Inspection<'a> {
         self.blend_resources(resources, object);
         let mut stack = Vec::new();
         let doc = self.doc;
+        state.gray.get_or_insert_with(|| {
+            space(
+                doc,
+                resources,
+                &Object::Name(b"DeviceGray".to_vec()),
+                true,
+                0,
+            )
+        });
         let mut spaces = BTreeMap::<Vec<u8>, Result<Space>>::new();
         let mut select = |name: &[u8]| {
             let selected = if let Some(selected) = spaces.get(name) {
@@ -854,6 +1051,7 @@ impl<'a> Inspection<'a> {
             Paint {
                 space: selected,
                 pattern: None,
+                initial: false,
             }
         };
         for op in ops {
@@ -969,17 +1167,10 @@ impl<'a> Inspection<'a> {
                 _ => (false, false),
             };
             if fill {
-                self.paint(&state.fill, state.op, &state, resources, object, depth);
+                self.paint(Side::Fill, &state, resources, object, depth);
             }
             if stroke {
-                self.paint(
-                    &state.stroke,
-                    state.op_stroke,
-                    &state,
-                    resources,
-                    object,
-                    depth,
-                );
+                self.paint(Side::Stroke, &state, resources, object, depth);
             }
         }
     }

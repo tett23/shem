@@ -30,6 +30,20 @@ impl Device {
         }
     }
 
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Gray => "DeviceGray",
+            Self::Rgb => "DeviceRGB",
+            Self::Cmyk => "DeviceCMYK",
+        }
+    }
+
+    /// Whether an output condition of this model allows the color space
+    /// (ISO 15930-7:2010 6.4.3.2, docs/adr/0150).
+    pub(super) fn matches(self, condition: [u8; 4]) -> bool {
+        condition == self.model() || (condition == *b"CMYK" && matches!(self, Self::Gray))
+    }
+
     pub(super) fn model(self) -> [u8; 4] {
         match self {
             Self::Gray => *b"GRAY",
@@ -55,6 +69,16 @@ impl Space {
         match self {
             Self::Icc { stream, .. } => Some(stream),
             Self::Indexed(base) | Self::Pattern(Some(base)) => base.profile(),
+            _ => None,
+        }
+    }
+
+    /// The device color space of the colors, which an Indexed space takes
+    /// from its base. A Pattern space has none of its own.
+    pub(super) fn device(&self) -> Option<Device> {
+        match self {
+            Self::Device(device) => Some(*device),
+            Self::Indexed(base) => base.device(),
             _ => None,
         }
     }

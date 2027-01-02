@@ -1,8 +1,10 @@
 //! Input rules shared by PDF/X-4 verification and RIP output (ADR 0092).
 
+mod annotations;
 mod color;
 mod graphics;
 mod metadata;
+mod optional_content;
 mod policy;
 mod tints;
 use tints::inspect_tints;
@@ -81,8 +83,18 @@ pub(crate) fn inspect_pages(doc: &Document, pages: &[Page]) -> InputReport {
     rules.extend(inspect_tints(doc, pages));
     rules.extend(inspect_extgstate(doc, pages));
     rules.extend(metadata::inspect(doc));
+    rules.extend(annotations::inspect(doc, pages));
+    rules.extend(optional_content::inspect(doc));
     rules.sort_by_key(|rule| (rule.id, rule.page, rule.object));
     InputReport { rules }
+}
+
+/// The object of the catalog, if the trailer refers to it.
+fn catalog_object(doc: &Document) -> Option<u32> {
+    match doc.trailer().get(b"Root".as_slice()) {
+        Some(Object::Ref(reference)) => Some(reference.num),
+        _ => None,
+    }
 }
 
 const EXTGSTATE_RULES: [Rule; 5] = [
