@@ -1,5 +1,5 @@
 //! PDF/X-4 files that show text, for the plates of the RIP (docs/adr/0139,
-//! 0140).
+//! 0140, 0150).
 
 // Different test crates use different parts of this fixture.
 #![allow(dead_code)]
@@ -21,8 +21,54 @@ pub struct Case {
 
 impl Case {
     pub fn pdf(&self, profile: &[u8]) -> Vec<u8> {
-        pdf_with(profile, &self.pages, &self.entries)
+        Parts {
+            entries: &format!("{BOXES} {}", self.entries),
+            ..Parts::default()
+        }
+        .pdf(profile, &self.pages)
     }
+}
+
+/// The boxes of the pages of [`cases`]. Annotations stay below the TrimBox
+/// (docs/adr/0150).
+const BOXES: &str = "/TrimBox [10 10 50 30]";
+
+/// What a file adds to, or has in place of, the parts of [`pdf`].
+pub struct Parts<'a> {
+    /// The boxes and other entries of the page dictionaries.
+    pub entries: &'a str,
+    /// More fonts.
+    pub fonts: &'a str,
+    /// More form and image XObjects.
+    pub xobjects: &'a str,
+    /// More patterns.
+    pub patterns: &'a str,
+    /// More categories of the resources.
+    pub resources: &'a str,
+    /// The entry `OCProperties` of the catalog.
+    pub layers: &'a str,
+    /// More objects, numbered from 23 in a file of one page.
+    pub objects: &'a [Vec<u8>],
+}
+
+impl Default for Parts<'_> {
+    fn default() -> Self {
+        Self {
+            entries: BOXES,
+            fonts: "",
+            xobjects: "",
+            patterns: "",
+            resources: "",
+            layers: "/OCProperties << /OCGs [8 0 R] /D << /Name (Default) /OFF [8 0 R] >> >>",
+            objects: &[],
+        }
+    }
+}
+
+/// A stream object with these entries.
+pub fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
+    let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
+    [head.as_bytes(), data, b"\nendstream"].concat()
 }
 
 /// Shows a string, with its delimiters, in a font of [`pdf`]. `Tj` is at
@@ -53,7 +99,7 @@ pub fn cases() -> Vec<Case> {
     };
     let annotation = |name, subtype: &str, entries: &str, error| Case {
         entries: format!(
-            "/Annots [<< /Type /Annot /Subtype /{subtype} /Rect [0 0 60 40] /F 4 {entries} \
+            "/Annots [<< /Type /Annot /Subtype /{subtype} /Rect [0 0 60 8] /F 4 {entries} \
              /AP << /N 20 0 R >> >>]"
         ),
         ..case(name, &[String::new()], error)
@@ -356,14 +402,17 @@ pub fn cases() -> Vec<Case> {
 ///   forms with CID 0, of which /O is hidden; /P0, a pattern, which the
 ///   separations do not support.
 pub fn pdf(profile: &[u8], pages: &[String]) -> Vec<u8> {
-    pdf_with(profile, pages, "")
+    Parts::default().pdf(profile, pages)
 }
 
-fn pdf_with(profile: &[u8], pages: &[String], entries: &str) -> Vec<u8> {
-    let stream = |entries: &str, data: &[u8]| {
-        let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
-        [head.as_bytes(), data, b"\nendstream"].concat()
-    };
+impl Parts<'_> {
+    /// The file of [`pdf`] with these parts.
+    pub fn pdf(&self, profile: &[u8], pages: &[String]) -> Vec<u8> {
+        pdf_with(profile, pages, self)
+    }
+}
+
+fn pdf_with(profile: &[u8], pages: &[String], parts: &Parts) -> Vec<u8> {
     let simple = |base: &str, encoding: &str| {
         format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding {encoding} >>")
     };
@@ -437,20 +486,23 @@ fn pdf_with(profile: &[u8], pages: &[String], entries: &str) -> Vec<u8> {
         .map(|i| format!("{} 0 R ", first + 2 * i))
         .collect();
     let mut objects = vec![
-        b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [9 0 R] /Metadata 11 0 R \
-          /OCProperties << /OCGs [8 0 R] /D << /OFF [8 0 R] >> >> >>"
-            .to_vec(),
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [9 0 R] /Metadata 11 0 R {} >>",
+            parts.layers
+        )
+        .into_bytes(),
         format!(
             "<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 60 40] /Resources 3 0 R >>",
             pages.len()
         )
         .into_bytes(),
         format!(
-            "<< /Font << {fonts} >> /Properties << /L 8 0 R >> \
-             /XObject << /F 7 0 R /O 19 0 R /V 20 0 R >> \
-             /Pattern << /P0 << /PatternType 2 /Shading \
+            "<< /Font << {fonts} {} >> {} /Properties << /L 8 0 R >> \
+             /XObject << /F 7 0 R /O 19 0 R /V 20 0 R {} >> \
+             /Pattern << {} /P0 << /PatternType 2 /Shading \
              << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 10 0] /Function \
-             << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >> >> >>"
+             << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >> >> >>",
+            parts.fonts, parts.resources, parts.xobjects, parts.patterns
         )
         .into_bytes(),
         stream(
@@ -503,13 +555,15 @@ fn pdf_with(profile: &[u8], pages: &[String], entries: &str) -> Vec<u8> {
     for (i, content) in pages.iter().enumerate() {
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R {entries} >>",
-                first + 2 * i + 1
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R {} >>",
+                first + 2 * i + 1,
+                parts.entries
             )
             .into_bytes(),
         );
         objects.push(stream("", content.as_bytes()));
     }
+    objects.extend_from_slice(parts.objects);
     write(&objects)
 }
 
