@@ -71,7 +71,7 @@ impl PageGeometry {
             ),
         ];
         let pdf_sha256 = doc
-            .sha256()
+            .sha256()?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();

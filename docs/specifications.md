@@ -718,7 +718,7 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 
 ブラウザ（Web Worker）と Deno で動かすために、ライブラリを `wasm32-unknown-unknown` で `shem.wasm` にビルドする（[ADR 0018](adr/0018-wasm-module-for-the-browser.md)）。
 
-- import はない。`WebAssembly.instantiate(module, {})` で読み込める。エクスポートは下の関数と `memory` だけである。ビルドには `rust-toolchain.toml` の版の stable の Rust を使う（古い nightly のリンカーは、ほかに二つのグローバルをエクスポートする）。
+- import は `shem.stop` だけである（[ADR 0152](adr/0152-stop-a-running-separation-from-the-host.md)）。引数のない関数で、0 でない数を返すと、走っている校正の計算を止める。止めないホストは `{ shem: { stop: () => 0 } }` を渡す。エクスポートは下の関数と `memory` だけである。ビルドには `rust-toolchain.toml` の版の stable の Rust を使う（古い nightly のリンカーは、ほかに二つのグローバルをエクスポートする）。
 - 関数は C の ABI で、引数と戻り値は 32 ビットの整数（線形メモリの中のポインタ、長さ、番号）である。
 
 | 関数 | 引数 | 戻り値 | 意味 |
@@ -749,6 +749,7 @@ WebGL2 を使えない場合とコンテキストを失った場合は、理由�
 - 画像の RGBA は、描いた RGB に不透明度 255 を足したもので、行は上から、画素は左からの順に並ぶ。画像は、同じ文書の次の `shem_render` か `shem_close` まで有効である。
 - `shem_render` は、描くページだけを検査して描く。`shem render` のように、すべてのページを先に検査することはしない。フォントは、文書ごとにページの間で使い回す。
 - 失敗した関数は 0 を返し、エラーの文は次の失敗まで読める。文は、`shem render` が標準エラーに書く文の `shem: <パス>: ` の後と同じである。番号の違う文書（`no such document: N`）、範囲の外のページ（`page N does not exist: the document has M pages`）、1 以上 1200 以下でない DPI（`dpi must be an integer from 1 to 1200: N`）、確保していない入力（`no such input: P`）、長すぎる長さ（`length L is more than the input of N bytes`）も同じく失敗にする。
+- `shem_proof_prepare`、`shem_proof_approx_prepare`、`shem_proof_render`（`shem_proof_render_paper_xyz` を含む）は、計算の間に `shem.stop` を何度も呼ぶ。0 でない数が返ると、0 を返し、エラーの文を `stopped by the host` にする。文書と、最後に分版したページと、最後に確定した画像は残り、同じ文書で続けて分版できる。一度頼まれた中断は、走っている関数が戻るまで取り消せない。ほかの関数は `shem.stop` を呼ばない。CLI とネイティブのライブラリに中断はない（[ADR 0152](adr/0152-stop-a-running-separation-from-the-host.md)）。
 - パニックはトラップ（`WebAssembly.RuntimeError`）になり、エラーとしては返せない。トラップしたインスタンスは捨てて、読み込みなおす。壊れた PDF 5,000 個でパニックしないことを、ネイティブのテストで確かめる。
 - 描く画素は、ネイティブの shem と同じである。CI の `wasm` のジョブは、Deno で `shem.wasm` を読み込み、kanikosen を 144 DPI で描いた 129 ページ（どれも 726 × 1032）の RGB が、ネイティブの PPM の画素とバイト単位で一致することを確かめる。
 

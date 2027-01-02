@@ -74,6 +74,9 @@ impl ProofProfile {
             ProofDirection::CmykToXyz => {
                 let mut bytes = Vec::with_capacity(17usize.pow(4) * 3 * 8);
                 for index in 0..17usize.pow(4) {
+                    if index % 256 == 0 {
+                        crate::stop::check()?;
+                    }
                     let input = coordinates::<4>(index, 17, Fixed::ONE);
                     for value in self.cmyk_fixed_to_xyz(input)? {
                         bytes.extend(value.raw().to_le_bytes());
@@ -90,6 +93,9 @@ impl ProofProfile {
                 let mut bytes = Vec::with_capacity(33usize.pow(3) * 4 * 2);
                 let max = Fixed::from_raw((65535i64 << 32) / 32768);
                 for index in 0..33usize.pow(3) {
+                    if index % 256 == 0 {
+                        crate::stop::check()?;
+                    }
                     let input = coordinates::<3>(index, 33, max);
                     for value in self.xyz_to_cmyk(input)? {
                         bytes.extend(value.to_le_bytes());

@@ -73,7 +73,8 @@ const names = [
 const module = await WebAssembly.compile(await Deno.readFile(wasmPath));
 
 const instance = async (): Promise<Exports> =>
-  (await WebAssembly.instantiate(module, {})).exports as unknown as Exports;
+  (await WebAssembly.instantiate(module, { shem: { stop: () => 0 } }))
+    .exports as unknown as Exports;
 
 const error = (ex: Exports): string =>
   new TextDecoder().decode(
@@ -114,9 +115,10 @@ const ppmPixels = (ppm: Uint8Array): Uint8Array => {
   return ppm.subarray(i);
 };
 
-Deno.test("the module has no imports and exports the functions", () => {
+Deno.test("ADR 0152 I4: the module imports shem.stop only, and exports the functions", () => {
   assert(
-    WebAssembly.Module.imports(module).length === 0,
+    JSON.stringify(WebAssembly.Module.imports(module)) ===
+      '[{"module":"shem","name":"stop","kind":"function"}]',
     JSON.stringify(WebAssembly.Module.imports(module)),
   );
   const exported = WebAssembly.Module.exports(module).map((e) => e.name).sort();
@@ -271,6 +273,36 @@ Deno.test("an input that cannot be allocated is 0 with a message", async () => {
   const ptr = ex.shem_alloc(16);
   assert(ptr !== 0, "a small input");
   ex.shem_free(ptr);
+});
+
+Deno.test("ADR 0152 I2, I3: a page stopped by the host is separated again on the same document", async () => {
+  let asked = 0;
+  let left = Infinity;
+  const ex = (await WebAssembly.instantiate(module, {
+    shem: { stop: () => (asked++, --left <= 0 ? 1 : 0) },
+  })).exports as unknown as Exports;
+  const doc = open(ex, proofPdf(), 72);
+  const profile = proofProfile();
+  const p = ex.shem_alloc(profile.length);
+  new Uint8Array(ex.memory.buffer, p, profile.length).set(profile);
+  const prepare = () => ex.shem_proof_prepare(doc, 0, p, profile.length);
+  assert(asked === 0, "asked while it opens the document");
+  left = 1;
+  assert(prepare() === 0, "not stopped");
+  assert(error(ex) === "stopped by the host", error(ex));
+  assert(ex.shem_proof_manifest_ptr(doc) === 0, "a page after a stop");
+  left = Infinity;
+  assert(prepare() === 1, error(ex));
+  left = 1;
+  assert(ex.shem_proof_approx_prepare(doc) === 0, "tables after a stop");
+  left = Infinity;
+  assert(ex.shem_proof_approx_prepare(doc) === 1, error(ex));
+  const mask = ex.shem_alloc(4);
+  new Uint8Array(ex.memory.buffer, mask, 4).fill(1);
+  left = 1;
+  assert(ex.shem_proof_render(doc, mask, 4, 0, 0) === 0, "pixels after a stop");
+  left = Infinity;
+  assert(ex.shem_proof_render(doc, mask, 4, 0, 0) !== 0, error(ex));
 });
 
 Deno.test("ADR 0086 I5, I7: Wasm returns fixed RGBA and a generation-matched PNG", async () => {

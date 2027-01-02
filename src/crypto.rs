@@ -3,6 +3,8 @@
 //! with the CBC mode, and SHA-256, SHA-384 and SHA-512 (FIPS 180-4). They
 //! use integer arithmetic only.
 
+use crate::error::Result;
+
 /// The message of a Merkle–Damgård hash, padded with `0x80`, zeros and
 /// the length in bits (`length` bytes, big or little endian), to a
 /// multiple of `block` bytes.
@@ -167,13 +169,39 @@ fn sha256_block(h: [u32; 8], block: &[u8; 64]) -> [u32; 8] {
 
 /// The SHA-256 digest of `data`.
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
-    let state = padded(data, 64, 8, true).as_chunks::<64>().0.iter().fold(
-        [
-            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-            0x5be0cd19,
-        ],
-        sha256_block,
-    );
+    let (blocks, rest) = data.as_chunks::<64>();
+    sha256_end(
+        blocks.iter().fold(SHA256_START, sha256_block),
+        rest,
+        data.len(),
+    )
+}
+
+/// The SHA-256 digest of `data`, with a check of [`crate::stop`] every MiB.
+pub(crate) fn sha256_or_stop(data: &[u8]) -> Result<[u8; 32]> {
+    let (blocks, rest) = data.as_chunks::<64>();
+    let state = blocks
+        .chunks(1 << 14)
+        .try_fold(SHA256_START, |state, part| {
+            crate::stop::check()?;
+            Ok(part.iter().fold(state, sha256_block))
+        })?;
+    Ok(sha256_end(state, rest, data.len()))
+}
+
+const SHA256_START: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// The digest after the whole blocks of a message of `len` bytes, whose
+/// bytes after them are `rest`.
+fn sha256_end(state: [u32; 8], rest: &[u8], len: usize) -> [u8; 32] {
+    let mut end = Vec::with_capacity(128);
+    end.extend_from_slice(rest);
+    end.push(0x80);
+    end.resize((rest.len() + 9).div_ceil(64) * 64 - 8, 0);
+    end.extend_from_slice(&(len as u64).wrapping_mul(8).to_be_bytes());
+    let state = end.as_chunks::<64>().0.iter().fold(state, sha256_block);
     let mut digest = [0; 32];
     digest
         .as_chunks_mut::<4>()

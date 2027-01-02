@@ -583,6 +583,7 @@ impl Renderer<'_> {
         {
             for l in l0..=l1 {
                 for k in k0..=k1 {
+                    crate::stop::check()?;
                     let Some((ox, oy)) = lattice.offset(k, l) else {
                         continue;
                     };
@@ -594,6 +595,7 @@ impl Renderer<'_> {
         // Pixel by pixel: the cells whose images hold each pixel, in the
         // order in which they are laid.
         for y in mask.y0..mask.y0 + mask.height {
+            crate::stop::check()?;
             for x in mask.x0..mask.x0 + mask.width {
                 let a = mask.get(x, y);
                 if a == 0 {

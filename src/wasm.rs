@@ -36,17 +36,36 @@ struct Opened {
 
 /// The state of the module: the inputs, the open documents and the last
 /// error.
-#[derive(Default)]
 pub struct Module {
+    /// Whether the host asks to stop the soft proof (docs/adr/0152).
+    stop: fn() -> bool,
     inputs: BTreeMap<usize, Vec<u8>>,
     docs: BTreeMap<u32, Opened>,
     last: u32,
     error: String,
 }
 
+impl Default for Module {
+    fn default() -> Module {
+        Module::new()
+    }
+}
+
 impl Module {
     pub fn new() -> Module {
-        Module::default()
+        Module::stopping(|| false)
+    }
+
+    /// A module whose soft proof ends at the first check where `stop`
+    /// returns true (docs/adr/0152).
+    pub fn stopping(stop: fn() -> bool) -> Module {
+        Module {
+            stop,
+            inputs: BTreeMap::new(),
+            docs: BTreeMap::new(),
+            last: 0,
+            error: String::new(),
+        }
     }
 
     /// Returns 0 after keeping the message of an error.
@@ -240,8 +259,14 @@ mod exports {
     use super::Module;
     use std::cell::RefCell;
 
+    #[link(wasm_import_module = "shem")]
+    unsafe extern "C" {
+        /// Not 0 to stop the soft proof that runs (docs/adr/0152).
+        safe fn stop() -> u32;
+    }
+
     thread_local! {
-        static MODULE: RefCell<Module> = RefCell::new(Module::new());
+        static MODULE: RefCell<Module> = RefCell::new(Module::stopping(|| stop() != 0));
     }
 
     fn with<T>(f: impl FnOnce(&mut Module) -> T) -> T {

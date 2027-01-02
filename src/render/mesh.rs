@@ -492,6 +492,7 @@ impl Raster<'_> {
         let (px0, px1) = (clamp(first(lo_x), x0, x1), clamp(last(hi_x) + 1, x0, x1));
         let (py0, py1) = (clamp(first(lo_y), y0, y1), clamp(last(hi_y) + 1, y0, y1));
         for py in py0..py1 {
+            crate::stop::check()?;
             let cy = ((py as i64) << FRACTION) + HALF;
             for px in px0..px1 {
                 let center = (((px as i64) << FRACTION) + HALF, cy);

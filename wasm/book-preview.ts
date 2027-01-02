@@ -90,7 +90,9 @@ function validateSettings(settings: ViewerSettings) {
 async function instantiateWasm(bytes: Uint8Array): Promise<BookPdfExports> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const { instance } = await WebAssembly.instantiate(copy, {});
+  const { instance } = await WebAssembly.instantiate(copy, {
+    shem: { stop: () => 0 },
+  });
   return instance.exports as unknown as BookPdfExports;
 }
 

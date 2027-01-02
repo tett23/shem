@@ -95,6 +95,7 @@ fn page_info(options: &Options, err: &mut dyn Write) -> Result<String, String> {
         .collect::<Result<_, _>>()?;
     let sha: String = doc
         .sha256()
+        .map_err(|error| error.to_string())?
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();

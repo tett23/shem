@@ -16,6 +16,9 @@ use std::collections::HashMap;
 /// (docs/adr/0141).
 const MAX_CONVERTED: usize = 1 << 20;
 
+/// The pixels converted between two checks of [`crate::stop`].
+const PIXELS_PER_CHECK: usize = 1 << 10;
+
 /// Converted colors by their raw samples, never iterated (docs/adr/0141).
 struct Converted {
     inks: HashMap<u64, [u16; 4]>,
@@ -60,6 +63,9 @@ fn convert_pixels(
         .map_err(|_| Error::new("the separated image is too large"))?;
     let mut components = [Fixed::ZERO; 4];
     for i in 0..count {
+        if i % PIXELS_PER_CHECK == 0 {
+            crate::stop::check()?;
+        }
         // At most four components of at most 16 bits.
         let key = (0..ranges.len()).fold(0, |key, k| key | u64::from(raw(i, k)) << (16 * k));
         inks.push(converted.ink(key, || {

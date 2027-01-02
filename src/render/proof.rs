@@ -177,6 +177,9 @@ impl ProofPage {
             .map_err(|_| Error::new("the proof image is too large"))?;
         let mut process = BTreeMap::new();
         for i in 0..pixels {
+            if i % 1024 == 0 {
+                crate::stop::check()?;
+            }
             let cmyk = [0, 1, 2, 3].map(|k| {
                 if visible[k] {
                     page.planes[k].samples[i]

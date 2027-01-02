@@ -1071,6 +1071,9 @@ fn for_each_block(
         (frame.mcus_x, frame.mcus_y)
     };
     for m in 0..mcus_x * mcus_y {
+        if m % mcus_x == 0 {
+            crate::stop::check()?;
+        }
         if restart_interval > 0 && m > 0 && m % restart_interval == 0 {
             let expected = 0xD0 + ((m / restart_interval - 1) % 8) as u8;
             f(frame, Step::Restart(expected))?;
@@ -1388,7 +1391,8 @@ fn plane(component: &mut Component, precision: u8, differential: bool) -> Result
     let stride = component.blocks_w * 8;
     let mut samples = vec![0u16; stride * component.blocks_h * 8];
     let coefs = std::mem::take(&mut component.coefs);
-    (0..component.blocks_h).for_each(|by| {
+    (0..component.blocks_h).try_for_each(|by| {
+        crate::stop::check()?;
         (0..component.blocks_w).for_each(|bx| {
             let at = (by * component.stride + bx) * 64;
             // The product is at most 2^31 for hostile data; it saturates where
@@ -1409,7 +1413,8 @@ fn plane(component: &mut Component, precision: u8, differential: bool) -> Result
                 samples[row..row + 8].copy_from_slice(&out[y * 8..y * 8 + 8]);
             });
         });
-    });
+        Ok::<(), Error>(())
+    })?;
     Ok(Plane {
         width: component.width,
         height: component.height,
@@ -1483,6 +1488,9 @@ pub(super) fn assemble_image(
     let mut rows = vec![vec![0u16; 2 * w + 2]; count];
     let mut samples = vec![0u8; w * h * count];
     (0..h).for_each(|y| {
+        if crate::stop::requested() {
+            return;
+        }
         planes
             .iter()
             .zip(&methods)

@@ -326,6 +326,7 @@ fn inflate(input: &mut BitReader, limit: usize) -> Result<Vec<u8>> {
         limit,
     };
     loop {
+        crate::stop::check()?;
         let last = input.bit()? == 1;
         match input.bits(2)? {
             0 => stored(input, &mut out)?,

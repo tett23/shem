@@ -367,9 +367,12 @@ impl Document {
     }
 
     /// The SHA-256 of the original PDF bytes. Computed on first request.
-    pub(crate) fn sha256(&self) -> &[u8; 32] {
-        self.sha256
-            .get_or_init(|| crate::crypto::sha256(&self.data))
+    pub(crate) fn sha256(&self) -> Result<&[u8; 32]> {
+        if let Some(digest) = self.sha256.get() {
+            return Ok(digest);
+        }
+        let digest = crate::crypto::sha256_or_stop(&self.data)?;
+        Ok(self.sha256.get_or_init(|| digest))
     }
 
     /// The normal appearance of an annotation (`N` of its `AP`), with the
@@ -436,7 +439,7 @@ impl Document {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(num)
-            .or_insert_with(|| load().map(Arc::new))
+            .or_insert_with(|| crate::stop::finish(load).map(Arc::new))
             .clone()
     }
 
@@ -662,8 +665,10 @@ impl Document {
     pub fn optional_content(&self) -> Result<&OptionalContent> {
         self.optional
             .get_or_init(|| {
-                self.catalog()
-                    .and_then(|catalog| OptionalContent::read(self, &catalog))
+                crate::stop::finish(|| {
+                    self.catalog()
+                        .and_then(|catalog| OptionalContent::read(self, &catalog))
+                })
             })
             .as_ref()
             .map_err(Clone::clone)
