@@ -14,9 +14,9 @@ use crate::pdf::Object;
 use crate::pdf::{Annotation, Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
 use crate::raster::{
-    Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch,
-    Stroke, StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
-    stroke_styled_into,
+    Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scan,
+    Scratch, Stroke, StrokeScratch, StrokeScratchOf, signed_area, stroke_into,
+    stroke_mapped_hairline, stroke_styled_into,
 };
 use crate::transparency::BlendMode;
 use std::borrow::Cow;
@@ -605,6 +605,45 @@ fn thousandth(value: Fixed) -> Result<Fixed> {
 
 fn outline_point_limit() -> Error {
     Error::new("text clip exceeds the outline point limit")
+}
+
+/// The outline without its contours of no area, whose points, and those of
+/// the curves, are on one line; `None` if it has none of them.
+fn with_area(outline: &[Segment]) -> Option<Vec<Segment>> {
+    let starts = |segment: &Segment| matches!(segment, Segment::Move(..));
+    let contours = || outline.chunk_by(|_, next| !starts(next));
+    contours().any(is_flat).then(|| {
+        contours()
+            .filter(|contour| !is_flat(contour))
+            .flatten()
+            .copied()
+            .collect()
+    })
+}
+
+fn is_flat(contour: &[Segment]) -> bool {
+    let mut points = contour.iter().flat_map(|segment| {
+        let (points, count) = match *segment {
+            Segment::Move(x, y) | Segment::Line(x, y) => ([(x, y); 3], 1),
+            Segment::Curve([x1, y1, x2, y2, x3, y3]) => ([(x1, y1), (x2, y2), (x3, y3)], 3),
+            Segment::Close => ([(Fixed::ZERO, Fixed::ZERO); 3], 0),
+        };
+        points.into_iter().take(count)
+    });
+    let Some((x0, y0)) = points.next() else {
+        return true;
+    };
+    // A contour too large for these differences is no mark of a font.
+    let from = |(x, y): (Fixed, Fixed)| {
+        let difference = |a: Fixed, b: Fixed| a.raw().checked_sub(b.raw()).map(i128::from);
+        Some((difference(x, x0)?, difference(y, y0)?))
+    };
+    let mut along = points.map(from).skip_while(|&d| d == Some((0, 0)));
+    match along.next() {
+        None => true,
+        Some(None) => false,
+        Some(Some((dx, dy))) => along.all(|d| d.is_some_and(|(x, y)| x * dy == y * dx)),
+    }
 }
 
 /// Specialized outline tracing for the common fitting non-clipping path
@@ -1637,6 +1676,12 @@ impl Renderer<'_> {
         let within = !stroke || affine || bounds_within(bounds, reach);
         let mut path = std::mem::take(&mut self.glyph);
         path.clear();
+        // The plates of a RIP job paint even a contour of no area, which a
+        // font does not mean to show: only its strokes do (docs/adr/0153).
+        let solid = match self.scratch.scan() {
+            Scan::Centers => with_area(outline),
+            Scan::Coverage => None,
+        };
         let result = (|| {
             if draw_outline && fits && within && !clipping {
                 trace_outline_fitting(outline, &mut path, &glyph_to_device, &frame, flatness);
@@ -1695,12 +1740,23 @@ impl Renderer<'_> {
                 )?;
             }
 
+            // The outline has passed the checks above, and this is a part of it.
+            let solid = solid.map(|solid| {
+                let mut path = Path::new();
+                // An empty clip is no clip, and an open point hides all.
+                if solid.is_empty() {
+                    path.move_to((0, 0));
+                }
+                trace_outline_fitting(&solid, &mut path, &glyph_to_device, &frame, flatness);
+                path
+            });
+            let inside = solid.as_ref().unwrap_or(&path);
             if clipping && self.hidden_from.is_none() {
-                self.text_clip.append(&path);
+                self.text_clip.append(inside);
             }
             if fill {
                 let paint = self.state.fill.clone();
-                self.painting(false, |r| r.fill(&path, paint))?;
+                self.painting(false, |r| r.fill(inside, paint))?;
             }
             if stroke {
                 let stroked = self.painting(true, |r| {
@@ -3318,11 +3374,18 @@ impl<'a> Session<'a> {
         let profile = separation::profile(self.doc, &dictionary, profile).map_err(at_page)?;
         let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
         let mut separation = Separation::new(&layout, profile).map_err(at_page)?;
-        if let Some(production) = production {
-            separation.configure_rip(production).map_err(at_page)?;
-        }
+        // Only the plates of a RIP job are scanned by the centers of the
+        // pixels (docs/adr/0151).
+        let scan = match production {
+            Some(production) => {
+                separation.configure_rip(production).map_err(at_page)?;
+                Scan::Centers
+            }
+            None => Scan::Coverage,
+        };
         let mut ws = Workspace {
             separation: Some(separation),
+            scratch: Scratch::scanning(scan),
             ..Workspace::default()
         };
         let layout = self.render_to_workspace(&mut ws, page)?;

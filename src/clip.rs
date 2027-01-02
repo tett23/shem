@@ -8,7 +8,7 @@
 //! thread's workspace, so that clipping allocates nothing per path
 //! (docs/adr/0013).
 
-use crate::raster::{FillRule, Path, Scratch, grid_bounds, visit_rows};
+use crate::raster::{FillRule, Path, Scratch, visit_rows};
 
 /// `div_round(a × b, 255)`: the product of two opacities or coverages. The
 /// quotient is never halfway, since 255 is odd, so the rounding is
@@ -84,22 +84,24 @@ impl Clip {
         // The pixels the path can cover: its rows, and the columns from
         // its first to the right edge of the canvas; within the previous
         // clip.
-        let rect = grid_bounds(path, width, height).and_then(|(row0, row1, col0, _)| {
-            let (x0, y0, x1, y1) = (
-                col0.max(0) as usize,
-                row0 as usize,
-                width,
-                row1 as usize + 1,
-            );
-            match previous {
-                None => Some((x0, y0, x1, y1)),
-                Some(p) => {
-                    let (px0, py0, px1, py1) = p.bounds()?;
-                    let (x0, y0, x1, y1) = (x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1));
-                    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+        let rect = scratch
+            .bounds(path, width, height)
+            .and_then(|(row0, row1, col0, _)| {
+                let (x0, y0, x1, y1) = (
+                    col0.max(0) as usize,
+                    row0 as usize,
+                    width,
+                    row1 as usize + 1,
+                );
+                match previous {
+                    None => Some((x0, y0, x1, y1)),
+                    Some(p) => {
+                        let (px0, py0, px1, py1) = p.bounds()?;
+                        let (x0, y0, x1, y1) = (x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1));
+                        (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+                    }
                 }
-            }
-        });
+            });
         let Some((x0, y0, x1, y1)) = rect else {
             self.set_empty();
             return;

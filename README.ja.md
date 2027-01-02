@@ -230,6 +230,8 @@ PDF の CMYK 出力インテントを使う。全ページ分の版 TIFF がそ�
 
 `shem rip-check` は、PDF/X-4 の計画で、同じ規則の判定を `inputConformance` に書く。正確な条件は [ADR 0150](docs/adr/0150-stop-rip-on-four-more-pdf-x4-violations.md) に記す。
 
+この版では、図形の縁の画素は塗るか塗らないかのどちらかになり、1 画素より細い線は、途切れずに 1 画素の幅で残る。`shem render` と `shem separate` は縁の画素を薄くするので、縁と細い線はこの版と違う。
+
 ### 版の書き出し
 
 現在のソースからビルドした版では、`shem separate` で、選んだページのプロセス版と特色の版を一つずつグレースケールの PNG に書く。`plates.json` とジョブのファイルは要らない。

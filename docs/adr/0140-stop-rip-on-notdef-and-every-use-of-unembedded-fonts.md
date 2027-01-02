@@ -1,6 +1,6 @@
 # ADR 0140: `shem rip` は、`.notdef` を使う PDF と、埋め込まれていないフォントを空白や非表示の内容だけに使う PDF でも止まる
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I2 のうち、rip の TIFF が separate と同じ計算の版と一致する条件","by":["docs/adr/0151-paint-rip-plates-by-pixel-centers-without-dropouts.md"],"kind":"replace"}]
 
 ## 文脈
 

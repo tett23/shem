@@ -929,6 +929,10 @@ fn blend(sample: &mut u16, target: u16, a: i128, total: i128) {
 }
 
 #[cfg(test)]
+mod adr0151_tests;
+#[cfg(test)]
+mod adr0153_tests;
+#[cfg(test)]
 mod shading_tests;
 #[cfg(test)]
 mod tests;
