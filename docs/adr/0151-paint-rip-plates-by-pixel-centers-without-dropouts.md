@@ -1,6 +1,6 @@
 # ADR 0151: `shem rip` の版は、画素の中心で塗り、細い部分が消えないように補う
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
