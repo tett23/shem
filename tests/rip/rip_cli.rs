@@ -392,3 +392,74 @@ fn adr0140_i3_the_first_code_is_reported() {
     assert_eq!(std::fs::read(output.join("kept")).unwrap(), b"kept");
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn adr0151_i7_rip_check_passes_the_plates_of_rip() {
+    const IMAGE: &str = "BI /W 1 /H 1 /BPC 8 /CS /CMYK /F /AHx ID FF000000> EI";
+    let directory = scratch("thin-lines");
+    let contents = [
+        // Lines, the letters of a font, a clip and a narrow image.
+        format!(
+            "0 0 0 1 K .01 w 1 1 m 50 33 l S 0 w 3.3 1 m 3.3 39 l S \
+             {} q 20.3 2 0 30 re W n 0 1 0 0 k 0 0 60 40 re f Q \
+             q .05 0 0 30 40.7 5 cm {IMAGE} Q",
+            production_text::show("E", "(A)")
+        ),
+        format!(
+            "q {} 0 0 1 0 k 0 0 60 40 re f Q",
+            production_text::show_in_mode(7, "E", "(A)")
+        ),
+    ];
+    let input = text_inputs(&directory, &text_pdf(&contents));
+    let output = directory.join("output");
+    let (status, _, err) = rip(&input, &output);
+    assert_eq!(status, 0, "{err}");
+    let plate = |page: &str, name: &str| {
+        let tiff = std::fs::read(output.join(page).join(name)).unwrap();
+        let samples = strip(&tiff).to_vec();
+        // Every sample is paper or ink.
+        assert!(
+            samples.iter().all(|s| [0, 255].contains(s)),
+            "{page} {name}"
+        );
+        samples.iter().filter(|&&s| s == 255).count()
+    };
+    assert_eq!(plate("1", "43.tiff"), 30);
+    assert_eq!(plate("1", "4d.tiff"), 30);
+    assert!(plate("1", "4b.tiff") > 49 + 38);
+    assert!(plate("2", "59.tiff") > 0);
+
+    let plan = directory.join("plan.json");
+    std::fs::write(
+        &plan,
+        r#"{"version":1,"mode":"pdfx4","plates":["C","M","Y","K"],"tacPercent":400,
+            "checks":[{"id":"set","kind":"plateSet","stage":"input","expected":4}]}"#,
+    )
+    .unwrap();
+    let check = || {
+        shem(&[
+            "rip-check",
+            &input[0],
+            "--plates",
+            &input[1],
+            "--job",
+            &input[2],
+            "--plan",
+            plan.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+    };
+    let (status, out, err) = check();
+    assert_eq!((status, err.as_str()), (0, ""), "{out}");
+
+    // The comparison sees one sample that differs.
+    let path = output.join("1/43.tiff");
+    let mut tiff = std::fs::read(&path).unwrap();
+    let at = tiff.len() - strip(&tiff).len();
+    assert_eq!(&tiff[at..], strip(&tiff));
+    tiff[at] ^= 255;
+    std::fs::write(&path, tiff).unwrap();
+    assert_eq!(check().0, 1);
+    std::fs::remove_dir_all(directory).unwrap();
+}

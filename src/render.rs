@@ -14,9 +14,9 @@ use crate::pdf::Object;
 use crate::pdf::{Annotation, Dict, Document, Page, Ref, Stream};
 use crate::picture::{self, Mapping, Picture, PictureCache, PictureKey};
 use crate::raster::{
-    Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scratch,
-    Stroke, StrokeScratch, StrokeScratchOf, signed_area, stroke_into, stroke_mapped_hairline,
-    stroke_styled_into,
+    Canvas, Cap, Capture, Coord, DASH_UNIT, FillRule, Frame, Join, Path, PathOf, Point, Scan,
+    Scratch, Stroke, StrokeScratch, StrokeScratchOf, signed_area, stroke_into,
+    stroke_mapped_hairline, stroke_styled_into,
 };
 use crate::transparency::BlendMode;
 use std::borrow::Cow;
@@ -3318,11 +3318,18 @@ impl<'a> Session<'a> {
         let profile = separation::profile(self.doc, &dictionary, profile).map_err(at_page)?;
         let layout = PageLayout::new(source, self.dpi).map_err(at_page)?;
         let mut separation = Separation::new(&layout, profile).map_err(at_page)?;
-        if let Some(production) = production {
-            separation.configure_rip(production).map_err(at_page)?;
-        }
+        // Only the plates of a RIP job are scanned by the centers of the
+        // pixels (docs/adr/0151).
+        let scan = match production {
+            Some(production) => {
+                separation.configure_rip(production).map_err(at_page)?;
+                Scan::Centers
+            }
+            None => Scan::Coverage,
+        };
         let mut ws = Workspace {
             separation: Some(separation),
+            scratch: Scratch::scanning(scan),
             ..Workspace::default()
         };
         let layout = self.render_to_workspace(&mut ws, page)?;

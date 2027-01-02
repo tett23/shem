@@ -688,6 +688,31 @@ mod pdf_production {
     }
 
     #[test]
+    fn adr0151_i1_a_thin_line_on_a_finishing_plate() {
+        let profile = fixture_proof_profile();
+        let resources =
+            format!("/ColorSpace << /Finish [/Separation /Finish /DeviceCMYK {MAGENTA}] >>");
+        let pdf = page_pdf(
+            "0 0 4 1",
+            &resources,
+            "/Finish cs 1 scn 2.7 0 .01 1 re f",
+            &[],
+        );
+        let manifest = platefile(
+            &pdf,
+            r#"{"name":"Finish","role":"varnish","cmyk":[0,65535,0,0],"maxUm":null}"#,
+        );
+        let options = PdfRipOptions {
+            profile: Some(&profile),
+            ..Default::default()
+        };
+        let pages = tiff_job(&[b"Finish"])
+            .render_pdf(&pdf, Some(manifest.as_bytes()), options)
+            .unwrap();
+        assert_eq!(output_pixels(&pages[0].plates[4].tiff), &[0, 0, 255, 0]);
+    }
+
+    #[test]
     fn adr0087_i3_plate_file_rejects_bad_height_and_duplicate_fields() {
         let pdf = b"test digest";
         let valid = platefile(
@@ -720,7 +745,7 @@ mod pdf_production {
             let pdf = case.pdf(&profile);
             let doc = crate::pdf::Document::parse(&pdf).unwrap();
             let session = crate::render::Session::new(&doc, 72).unwrap();
-            let expected: Vec<_> = (0..case.pages.len())
+            let mut expected: Vec<_> = (0..case.pages.len())
                 .map(|page| {
                     let (planar, geometry) =
                         session.render_separations(page, Some(&profile)).unwrap();
@@ -749,6 +774,22 @@ mod pdf_production {
                     ..Default::default()
                 };
                 let pages = job.render_pdf(&pdf, None, options);
+                // Where an edge has a share of the ink on the separations,
+                // the RIP has all of it or none (docs/adr/0151).
+                let plates = pages.iter().flatten().flat_map(|page| &page.plates);
+                for (edged, plate) in expected
+                    .iter_mut()
+                    .flat_map(|page| &mut page.plates)
+                    .zip(plates)
+                {
+                    let start = edged.tiff.len() - output_pixels(&edged.tiff).len();
+                    assert_eq!(&edged.tiff[start..], output_pixels(&edged.tiff));
+                    for (sample, &new) in edged.tiff[start..].iter_mut().zip(&plate.tiff[start..]) {
+                        if (1..255).contains(sample) && [0, 255].contains(&new) {
+                            *sample = new;
+                        }
+                    }
+                }
                 assert!(pages.as_ref() == Ok(&expected), "{}: {mode:?}", case.name);
             }
         }

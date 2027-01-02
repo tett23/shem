@@ -963,12 +963,25 @@ fn alpha(value: i64, rule: FillRule) -> u8 {
     ((v * 255 + FULL / 2) / FULL) as u8
 }
 
+/// How a path becomes the opacities of pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scan {
+    /// The share of each pixel that the path covers (docs/adr/0003).
+    #[default]
+    Coverage,
+    /// Whole pixels, by their centers, without losing what lies between the
+    /// centers: the plates of a RIP job (docs/adr/0151).
+    Centers,
+}
+
 /// The buffers of filling: the cells, the dense grid of a small path (zero
 /// between fills) and the touched span of each of its rows, the pixels, and
 /// the opacities of one row, kept between the fills of a page (docs/adr/0013,
-/// 0014).
+/// 0014), and how the paths are scanned.
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
+    scan: Scan,
+    centers: centers::Buffers,
     cells: Vec<Cell>,
     grid: Vec<(i32, i32)>,
     spans: Vec<(i64, i64)>,
@@ -980,6 +993,28 @@ pub struct Scratch {
 }
 
 impl Scratch {
+    /// The buffers of a page whose paths are scanned by `scan`.
+    pub(crate) fn scanning(scan: Scan) -> Scratch {
+        Scratch {
+            scan,
+            ..Scratch::default()
+        }
+    }
+
+    /// The rows and the columns of the pixels that a path can paint, as
+    /// [`grid_bounds`] gives them for its cells.
+    pub(crate) fn bounds(
+        &self,
+        path: &Path,
+        width: usize,
+        height: usize,
+    ) -> Option<(i64, i64, i64, i64)> {
+        match self.scan {
+            Scan::Coverage => grid_bounds(path, width, height),
+            Scan::Centers => bounds_of(path, width, height, centers::paints),
+        }
+    }
+
     pub(crate) fn take_canvas_fill_ns(&mut self) -> u64 {
         std::mem::take(&mut self.canvas_fill_ns)
     }
@@ -1023,9 +1058,19 @@ pub(crate) fn grid_bounds(
     width: usize,
     height: usize,
 ) -> Option<(i64, i64, i64, i64)> {
+    bounds_of(path, width, height, |s| s.points.len() > 1)
+}
+
+/// [`grid_bounds`] of the subpaths that `paints` holds.
+fn bounds_of(
+    path: &Path,
+    width: usize,
+    height: usize,
+    paints: impl Fn(&Subpath) -> bool,
+) -> Option<(i64, i64, i64, i64)> {
     let (min, max) = path
         .subpaths()
-        .filter(|s| s.points.len() > 1)
+        .filter(paints)
         .flat_map(|s| s.points.iter())
         .fold(None, |acc: Option<(Point, Point)>, &(x, y)| {
             Some(match acc {
@@ -1162,7 +1207,8 @@ fn visit_sparse_rows(
 
 /// Calls `visit(y, x, opacities)` with the pixels of [`coverage`] by runs of
 /// a row: the pixels from `x` have the opacities, 0 included, in order. The
-/// runs come in the order of the pixels, and no run is empty.
+/// runs come in the order of the pixels, and no run is empty. With
+/// [`Scan::Centers`], the opacities are 255 (docs/adr/0151).
 pub(crate) fn visit_rows(
     path: &Path,
     rule: FillRule,
@@ -1171,6 +1217,9 @@ pub(crate) fn visit_rows(
     scratch: &mut Scratch,
     mut visit: impl FnMut(usize, usize, &[u8]),
 ) {
+    if scratch.scan == Scan::Centers {
+        return centers::visit(path, rule, (width, height), &mut scratch.centers, visit);
+    }
     let Scratch {
         cells,
         grid,
@@ -2042,6 +2091,7 @@ impl Canvas {
     /// `(i32, i32)` dense grid when within limits, or falling back to the
     /// `i64` sparse path; the same pixels as [`Canvas::paint`] of the coverage.
     pub fn fill(&mut self, path: &Path, rule: FillRule, rgb: [u8; 3], scratch: &mut Scratch) {
+        debug_assert_eq!(scratch.scan, Scan::Coverage, "a plate has no canvas");
         let timer = crate::profile::DetailTimer::start();
         let (width, height) = (self.width, self.height);
         // Black, the color of most fills, has no term of its own: the
@@ -2368,6 +2418,8 @@ fn paint_black(p: &mut [u8], a: u8) {
         _ => (*r, *g, *b) = (over(*r), over(*g), over(*b)),
     }
 }
+
+mod centers;
 
 #[cfg(test)]
 mod reference;
