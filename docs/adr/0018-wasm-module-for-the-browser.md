@@ -1,6 +1,6 @@
 # ADR 0018: ブラウザで動かす wasm のモジュールを作り、リリースに添付する
 
-Status: accepted
+Status: superseded [{"part":"import は空にする","by":["docs/adr/0152-stop-a-running-separation-from-the-host.md"]}]
 
 ## 文脈
 
