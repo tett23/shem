@@ -1,6 +1,6 @@
 # ADR 0152: 走っている分版を、ホストから止められるようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
