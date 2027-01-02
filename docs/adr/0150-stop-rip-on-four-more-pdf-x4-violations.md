@@ -1,6 +1,6 @@
 # ADR 0150: `shem rip` は、印刷条件と合わない装置の色、紙面にかかる注釈、レイヤーの `AS`、DeviceN の重複した色材名で止まる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
